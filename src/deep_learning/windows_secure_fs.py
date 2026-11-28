@@ -1559,6 +1559,74 @@ class WindowsSecureDirectory:
             expected_identity=expected_identity,
         )
 
+    def mkdir_exclusive(self, relative_path) -> None:
+        """Create and validate one directory below a pinned parent."""
+        child = None
+        identity = None
+
+        with self._parent_handle(
+            relative_path,
+            directory_access=self._FILE_ADD_SUBDIRECTORY,
+        ) as (directory_name, parent_handle):
+            child = self._nt_open(
+                directory_name,
+                parent_handle,
+                directory=True,
+                create=True,
+            )
+
+            try:
+                identity = self._identity(child, object_type="directory")
+                self._inspect_directory(child)
+                self._validate_root_dacl(child)
+
+            except BaseException as primary:
+                try:
+                    self._close_handles([child], "new directory handle")
+                except BaseException as close_error:
+                    self._report_cleanup_failure(
+                        primary,
+                        f"New directory handle close failed: {close_error}",
+                    )
+                child = None
+
+                if identity is not None:
+                    try:
+                        self.delete_directory(
+                            relative_path, expected_identity=identity
+                        )
+                    except BaseException as cleanup:
+                        self._report_cleanup_failure(
+                            primary,
+                            f"New directory rollback failed: {cleanup}",
+                        )
+                else:
+                    self._report_cleanup_failure(
+                        primary,
+                        "New directory rollback skipped: "
+                        "identity could not be established; "
+                        "the directory may remain.",
+                    )
+                raise
+
+            try:
+                self._close_handles([child], "new directory handle")
+            except BaseException as primary:
+                child = None
+                if identity is not None:
+                    try:
+                        self.delete_directory(
+                            relative_path, expected_identity=identity
+                        )
+                    except BaseException as cleanup:
+                        self._report_cleanup_failure(
+                            primary,
+                            f"New directory rollback failed: {cleanup}",
+                        )
+                raise
+
+            child = None
+
     def delete_directory(
         self,
         relative_path,
