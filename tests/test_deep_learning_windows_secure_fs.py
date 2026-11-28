@@ -821,3 +821,52 @@ def test_open_file_rejects_directory_replacement_during_resolution(monkeypatch):
 
     assert len(opened) == 2
     assert {handle.value for handle in closed} == {201, 202}
+
+
+def test_atomic_write_rolls_back_destination_if_rename_published_before_error(
+    monkeypatch,
+):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    identity = SimpleNamespace(
+        backend="windows",
+        volume_id=1,
+        file_id=789,
+        object_type="file",
+    )
+    deleted = []
+    temporary_paths = []
+
+    monkeypatch.setattr(
+        secure,
+        "create_exclusive",
+        lambda path: temporary_paths.append(path) or 444,
+    )
+    monkeypatch.setattr(secure, "get_file_identity", lambda handle: identity)
+    monkeypatch.setattr(secure, "write_file", lambda handle, data: len(data))
+    monkeypatch.setattr(secure, "flush_file", lambda handle: None)
+    monkeypatch.setattr(secure, "close_file", lambda handle: None)
+
+    def rename_then_fail(source, destination, *, replace, expected_identity):
+        assert source == temporary_paths[0]
+        assert destination == "datasets/final.bin"
+        assert expected_identity == identity
+        raise IdentityMismatchError("simulated post-rename verification failure")
+
+    monkeypatch.setattr(secure, "rename", rename_then_fail)
+
+    def delete_file(path, *, expected_identity=None):
+        deleted.append((path, expected_identity))
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(secure, "delete_file", delete_file)
+
+    with pytest.raises(
+        IdentityMismatchError,
+        match="post-rename verification failure",
+    ):
+        secure.atomic_write("datasets/final.bin", b"payload")
+
+    assert deleted == [
+        ("datasets/final.bin", identity),
+        (temporary_paths[0], identity),
+    ]
