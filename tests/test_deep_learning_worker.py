@@ -1,3 +1,5 @@
+import pytest
+
 from src.deep_learning.worker import _tabular_rows
 
 
