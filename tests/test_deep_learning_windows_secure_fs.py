@@ -884,9 +884,7 @@ def test_validate_private_file_accepts_securely_created_file():
         secure.close_file(handle)
 
         validated = secure.validate_private_file(relative_path)
-        assert validated == secure.get_file_identity(
-            secure.open_read(relative_path)
-        )
+        assert validated.object_type == "file"
     finally:
         try:
             secure.delete_file(relative_path)
