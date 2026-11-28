@@ -247,7 +247,8 @@ class WindowsSecureDirectory:
             current = self._nt_open(
                 "\\??\\" + drive + "\\",
                 directory_access=(
-                    self._FILE_ADD_SUBDIRECTORY if create_missing
+                    self._FILE_ADD_FILE | self._FILE_ADD_SUBDIRECTORY
+                    if create_missing
                     else self._FILE_ADD_FILE if not components else 0
                 ),
             )
@@ -257,7 +258,9 @@ class WindowsSecureDirectory:
             for index, component in enumerate(components):
                 is_storage_root = index == len(components) - 1
                 directory_access = (
-                    self._FILE_ADD_SUBDIRECTORY if create_missing
+                    self._FILE_ADD_FILE | self._FILE_ADD_SUBDIRECTORY
+                    if create_missing and is_storage_root
+                    else self._FILE_ADD_SUBDIRECTORY if create_missing
                     else self._FILE_ADD_FILE if is_storage_root else 0
                 )
                 try:
