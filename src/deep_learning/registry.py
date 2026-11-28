@@ -533,6 +533,7 @@ class DeepLearningRegistry:
         metadata = json.loads(row["metadata_json"] or "{}")
         recovery = metadata.get("recovery") or {}
         intent = metadata.get("artifact_intent") or {}
+        artifact_identity_payload = metadata.get("artifact_identity")
         cleanup = metadata.get("artifact_cleanup") or {}
 
         if require_verified_recovery:
@@ -603,6 +604,43 @@ class DeepLearningRegistry:
             self._set_artifact_cleanup_state(job_id, "blocked_unsafe_path")
             return "blocked_unsafe_path"
 
+        expected_identity = None
+        if isinstance(artifact_identity_payload, dict):
+            backend = artifact_identity_payload.get("backend")
+            volume_id = artifact_identity_payload.get("volume_id")
+            file_id = artifact_identity_payload.get("file_id")
+            object_type = artifact_identity_payload.get("object_type")
+            if (
+                backend in {"posix", "windows"}
+                and isinstance(volume_id, int)
+                and not isinstance(volume_id, bool)
+                and isinstance(file_id, int)
+                and not isinstance(file_id, bool)
+                and object_type == "file"
+            ):
+                expected_identity = FileIdentity(
+                    backend=backend,
+                    volume_id=volume_id,
+                    file_id=file_id,
+                    object_type=object_type,
+                )
+
+        if expected_identity is None:
+            # A crash may occur after intent but before publication/identity
+            # persistence. Missing files need no deletion; existing files
+            # without a recorded identity are preserved rather than guessed at.
+            try:
+                with open_dataset_storage() as storage:
+                    storage.file_identity(relative_artifact_path)
+            except FileNotFoundError:
+                self._set_artifact_cleanup_state(job_id, "removed_or_missing")
+                return "removed_or_missing"
+            except (OSError, SecureFilesystemError):
+                self._set_artifact_cleanup_state(job_id, "blocked_unsafe_path")
+                return "blocked_unsafe_path"
+            self._set_artifact_cleanup_state(job_id, "blocked_missing_identity")
+            return "blocked_missing_identity"
+
         now = _now()
 
         # Atomic serialization point: create_model() uses the same write lock.
@@ -619,11 +657,13 @@ class DeepLearningRegistry:
 
             current_metadata = json.loads(current["metadata_json"] or "{}")
             current_intent = current_metadata.get("artifact_intent") or {}
+            current_identity = current_metadata.get("artifact_identity")
             current_cleanup = current_metadata.get("artifact_cleanup") or {}
 
             if (
                 current["dataset_id"] != dataset_id
                 or current_intent != intent
+                or current_identity != artifact_identity_payload
                 or current_cleanup.get("status") not in {"pending", "retry"}
             ):
                 return "intent_changed"
@@ -704,9 +744,18 @@ class DeepLearningRegistry:
 
             try:
                 with open_dataset_storage() as storage:
-                    storage.delete_file(relative_artifact_path)
+                    storage.delete_file(
+                        relative_artifact_path,
+                        expected_identity=expected_identity,
+                    )
             except FileNotFoundError:
                 state = "removed_or_missing"
+            except IdentityMismatchError:
+                self._set_artifact_cleanup_state(
+                    job_id,
+                    "blocked_identity_mismatch",
+                )
+                return "blocked_identity_mismatch"
             else:
                 state = "removed"
             self._set_artifact_cleanup_state(job_id, state)
