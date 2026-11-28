@@ -29,7 +29,7 @@ def _make_candidate_model_for_approval(tmp_path, monkeypatch, suffix="APPROVAL")
     with open_dataset_storage() as storage:
         storage.ensure_directory_tree("processed/" + dataset["dataset_id"])
         storage.atomic_write(relative, b"candidate-model-artifact")
-        artifact_identity = storage.file_identity(relative)
+        artifact_identity, artifact_sha256 = storage.file_integrity(relative)
         artifact_path = str(storage.root / relative)
     registry.record_artifact_intent(
         job["job_id"], owner_id="alice", workspace_id="team-a",
@@ -40,6 +40,7 @@ def _make_candidate_model_for_approval(tmp_path, monkeypatch, suffix="APPROVAL")
         job["job_id"], owner_id="alice", workspace_id="team-a",
         dataset_id=dataset["dataset_id"], model_id=model_id,
         version=1, identity=artifact_identity,
+        sha256=artifact_sha256,
     )
     registry.register_model_and_complete_job(
         job_id=job["job_id"], model_id=model_id, version=1,
@@ -767,7 +768,7 @@ def test_cleanup_pending_artifact_removes_exact_published_file(tmp_path, monkeyp
     with open_dataset_storage() as storage:
         storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
         storage.atomic_write(relative_path, b'{"temporary_model": true}')
-        artifact_identity = storage.file_identity(relative_path)
+        artifact_identity, artifact_sha256 = storage.file_integrity(relative_path)
 
     registry.record_artifact_intent(
         job["job_id"],
@@ -903,7 +904,7 @@ def test_model_registration_rolls_back_when_job_completion_fails(tmp_path, monke
         artifact_identity = storage.file_identity(relative)
         artifact_path = str(storage.root / relative)
     registry.record_artifact_intent(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, artifact_path=artifact_path)
-    registry.record_artifact_identity(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, identity=artifact_identity)
+    registry.record_artifact_identity(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, identity=artifact_identity, sha256=artifact_sha256)
     with registry.connect() as conn:
         conn.execute("CREATE TRIGGER reject_completion BEFORE UPDATE OF status ON dl_training_jobs WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT, 'synthetic completion failure'); END")
     with pytest.raises(Exception, match="synthetic completion failure"):
@@ -929,10 +930,10 @@ def test_model_registration_rejects_replaced_artifact_identity(tmp_path, monkeyp
     with open_dataset_storage() as storage:
         storage.ensure_directory_tree("processed/" + dataset["dataset_id"])
         storage.atomic_write(relative, b"original-artifact")
-        original_identity = storage.file_identity(relative)
+        original_identity, original_sha256 = storage.file_integrity(relative)
         artifact_path = str(storage.root / relative)
     registry.record_artifact_intent(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, artifact_path=artifact_path)
-    registry.record_artifact_identity(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, identity=original_identity)
+    registry.record_artifact_identity(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, identity=original_identity, sha256=original_sha256)
     with open_dataset_storage() as storage:
         storage.atomic_write(relative, b"replacement-artifact", replace=True)
     with pytest.raises(Exception, match="identity changed"):
