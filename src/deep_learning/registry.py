@@ -106,6 +106,13 @@ class DeepLearningRegistry:
                 self._db_identity = self._storage.file_identity(
                     self.db_path.name
                 )
+            validated_identity = self._storage.validate_private_file(
+                self.db_path.name
+            )
+            if validated_identity != self._db_identity:
+                raise SecureFilesystemError(
+                    "Registry database identity changed during permission validation."
+                )
             self.initialize()
         except BaseException:
             self._storage.close()
