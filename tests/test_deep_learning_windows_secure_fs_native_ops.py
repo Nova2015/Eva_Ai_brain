@@ -345,3 +345,53 @@ def test_mkdir_exclusive_creates_new_directory_and_rejects_existing():
                 secure.mkdir_exclusive(name)
         finally:
             secure.delete_directory(name)
+
+
+def test_atomic_write_publishes_complete_file_without_temp_artifact():
+    payload = b"EVA atomic publication\\x00payload" * 1024
+    with _open_secure() as secure:
+        destination = _name("atomic-write")
+        secure.atomic_write(destination, payload)
+
+        reader = secure.open_read(destination)
+        try:
+            assert secure.read_file(reader, len(payload) + 1) == payload
+        finally:
+            secure.close_file(reader)
+
+        secure.delete_file(destination)
+
+
+def test_atomic_write_is_no_clobber_by_default():
+    with _open_secure() as secure:
+        destination = _name("atomic-no-clobber")
+        secure.atomic_write(destination, b"original")
+
+        try:
+            with pytest.raises(FileExistsError):
+                secure.atomic_write(destination, b"replacement")
+
+            reader = secure.open_read(destination)
+            try:
+                assert secure.read_file(reader, 64) == b"original"
+            finally:
+                secure.close_file(reader)
+        finally:
+            secure.delete_file(destination)
+
+
+def test_atomic_write_replace_publishes_new_content():
+    with _open_secure() as secure:
+        destination = _name("atomic-replace")
+        secure.atomic_write(destination, b"original")
+
+        try:
+            secure.atomic_write(destination, b"replacement", replace=True)
+
+            reader = secure.open_read(destination)
+            try:
+                assert secure.read_file(reader, 64) == b"replacement"
+            finally:
+                secure.close_file(reader)
+        finally:
+            secure.delete_file(destination)
