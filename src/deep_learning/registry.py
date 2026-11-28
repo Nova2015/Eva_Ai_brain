@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import socket
@@ -48,6 +49,13 @@ def _process_start_time(pid: int) -> float | None:
 
 def _is_recorded_process_alive(pid: int, expected_start_time: float) -> bool | None:
     """True=recorded process alive, False=dead/PID reused, None=unknown."""
+    try:
+        pid = int(pid)
+        expected_start_time = float(expected_start_time)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if pid <= 0 or not math.isfinite(expected_start_time) or expected_start_time <= 0:
+        return None
     try:
         import psutil
     except ImportError:
@@ -965,8 +973,14 @@ class DeepLearningRegistry:
                     continue
                 if row["worker_pid"] is None or row["worker_process_started_at"] is None:
                     continue
+                try:
+                    recorded_pid = int(row["worker_pid"])
+                    recorded_start_time = float(row["worker_process_started_at"])
+                except (TypeError, ValueError, OverflowError):
+                    # Corrupt or legacy process identity is not proof of death.
+                    continue
                 process_alive = _is_recorded_process_alive(
-                    int(row["worker_pid"]), float(row["worker_process_started_at"])
+                    recorded_pid, recorded_start_time
                 )
                 if process_alive is not False:
                     continue
