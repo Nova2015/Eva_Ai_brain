@@ -639,7 +639,10 @@ def test_atomic_write_removes_temporary_file_after_write_failure(monkeypatch):
         secure.atomic_write("datasets/model.bin", b"payload")
 
     assert closed == [333]
-    assert deleted == [(temporary_paths[0], identity)]
+    assert deleted == [
+        ("datasets/model.bin", identity),
+        (temporary_paths[0], identity),
+    ]
     assert temporary_paths[0].startswith("datasets/.secure-")
 
 
