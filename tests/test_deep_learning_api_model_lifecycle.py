@@ -102,3 +102,54 @@ def test_model_lifecycle_api_maps_unauthorized_and_integrity_failures(monkeypatc
         ))
     assert conflict.value.status_code == 409
     assert conflict.value.detail == "artifact identity changed"
+
+
+
+def test_model_lifecycle_history_api_is_scoped_to_authenticated_owner(monkeypatch):
+    class _HistoryRegistry(_LifecycleRegistry):
+        def list_model_lifecycle_events(self, model_id, **kwargs):
+            self.calls.append(("history", model_id, None, kwargs))
+            return [{"action": "approve", "actor_id": kwargs["owner_id"]}]
+
+    registry = _HistoryRegistry()
+    monkeypatch.setattr(api, "registry", registry)
+    router = api.build_router(lambda: "alice")
+    endpoint = next(
+        route.endpoint for route in router.routes
+        if route.path == "/models/{model_id}/lifecycle-events"
+        and "GET" in route.methods
+    )
+
+    response = asyncio.run(endpoint(
+        model_id="EVA-MODEL-" + "D" * 32,
+        workspace_id="engineering", user_id="alice",
+    ))
+
+    assert response["ok"] is True
+    assert response["events"] == [{"action": "approve", "actor_id": "alice"}]
+    assert registry.calls == [(
+        "history", "EVA-MODEL-" + "D" * 32, None,
+        {"owner_id": "alice", "workspace_id": "engineering"},
+    )]
+
+
+def test_model_lifecycle_history_api_hides_invalid_model_id(monkeypatch):
+    class _InvalidHistoryRegistry(_LifecycleRegistry):
+        def list_model_lifecycle_events(self, model_id, **kwargs):
+            raise ValueError("private validation detail")
+
+    monkeypatch.setattr(api, "registry", _InvalidHistoryRegistry())
+    router = api.build_router(lambda: "alice")
+    endpoint = next(
+        route.endpoint for route in router.routes
+        if route.path == "/models/{model_id}/lifecycle-events"
+        and "GET" in route.methods
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(endpoint(
+            model_id="../other-owner", workspace_id="engineering",
+            user_id="alice",
+        ))
+    assert error.value.status_code == 400
+    assert error.value.detail == "Invalid model ID"
