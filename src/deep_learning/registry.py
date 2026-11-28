@@ -155,6 +155,12 @@ class DeepLearningRegistry:
         try:
             self._assert_database_identity_and_permissions(phase="during SQLite open")
             conn.row_factory = sqlite3.Row
+            journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            if str(journal_mode).lower() != "delete":
+                raise SecureFilesystemError(
+                    "Registry requires SQLite DELETE journal mode; "
+                    f"found {journal_mode!r}."
+                )
             conn.execute("PRAGMA foreign_keys=ON")
             yield conn
             conn.commit()
