@@ -395,3 +395,72 @@ def test_atomic_write_replace_publishes_new_content():
                 secure.close_file(reader)
         finally:
             secure.delete_file(destination)
+
+
+def test_concurrent_exclusive_creation_has_single_winner():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    workers = 12
+    barrier = Barrier(workers)
+
+    with _open_secure() as secure:
+        destination = _name("concurrent-create")
+
+        def create(index):
+            barrier.wait()
+            try:
+                handle = secure.create_exclusive(destination)
+            except FileExistsError:
+                return None
+            try:
+                secure.write_file(handle, f"worker-{index}".encode())
+                secure.flush_file(handle)
+            finally:
+                secure.close_file(handle)
+            return index
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            winners = [result for result in pool.map(create, range(workers)) if result is not None]
+
+        assert len(winners) == 1
+        reader = secure.open_read(destination)
+        try:
+            assert secure.read_file(reader, 128).startswith(b"worker-")
+        finally:
+            secure.close_file(reader)
+        secure.delete_file(destination)
+
+
+def test_concurrent_atomic_publication_has_single_winner():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    workers = 12
+    barrier = Barrier(workers)
+
+    with _open_secure() as secure:
+        destination = _name("concurrent-atomic")
+
+        def publish(index):
+            barrier.wait()
+            try:
+                secure.atomic_write(
+                    destination,
+                    f"worker-{index}".encode(),
+                    replace=False,
+                )
+            except FileExistsError:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(publish, range(workers)))
+
+        assert sum(results) == 1
+        reader = secure.open_read(destination)
+        try:
+            assert secure.read_file(reader, 128).startswith(b"worker-")
+        finally:
+            secure.close_file(reader)
+        secure.delete_file(destination)
