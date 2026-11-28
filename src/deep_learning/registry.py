@@ -1097,8 +1097,27 @@ class DeepLearningRegistry:
                 or intent.get("artifact_path") != artifact_path
                 or identity.get("object_type") != "file"
                 or identity.get("backend") not in {"posix", "windows"}
+                or isinstance(identity.get("volume_id"), bool)
+                or not isinstance(identity.get("volume_id"), int)
+                or isinstance(identity.get("file_id"), bool)
+                or not isinstance(identity.get("file_id"), int)
             ):
                 raise ValueError("Model artifact does not match its recorded publication identity")
+            # Re-open the published artifact through the secure storage backend
+            # immediately before registration. A stale identity in job metadata
+            # must never authorize a missing or replaced filesystem object.
+            relative_artifact = dataset_relative_path(artifact_path)
+            with open_dataset_storage() as storage:
+                current_identity = storage.file_identity(relative_artifact)
+            if (
+                current_identity.object_type != "file"
+                or current_identity.backend != identity["backend"]
+                or current_identity.volume_id != identity["volume_id"]
+                or current_identity.file_id != identity["file_id"]
+            ):
+                raise IdentityMismatchError(
+                    "Published model artifact identity changed before registration."
+                )
             claim = conn.execute(
                 """SELECT job_id FROM dl_artifact_cleanup_claims
                    WHERE model_id=? AND version=? LIMIT 1""",
