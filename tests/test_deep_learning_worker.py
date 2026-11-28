@@ -239,19 +239,20 @@ def _build_worker_failure_scenario(tmp_path, monkeypatch):
     )
 
     artifact_dir = data_root / "processed" / dataset["dataset_id"]
-    artifact_dir.mkdir(parents=True)
-    (artifact_dir / "prepared.json").write_text(
-        json.dumps({
-            "source_sha256": source_hash,
-            "tables": [[
-                ["measurement", "defect"],
-                [1, "no"],
-                [2, "yes"],
-            ]],
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
+    from src.deep_learning.storage import open_dataset_storage
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
+        storage.atomic_write(
+            f"processed/{dataset['dataset_id']}/prepared.json",
+            json.dumps({
+                "source_sha256": source_hash,
+                "tables": [[
+                    ["measurement", "defect"],
+                    [1, "no"],
+                    [2, "yes"],
+                ]],
+            }).encode("utf-8"),
+        )
 
     from src import data_governance
 
