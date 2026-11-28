@@ -53,7 +53,7 @@ def test_xlsx_datetime_cells_are_json_serializable(tmp_path):
 def test_csv_processing_accepts_bytes_from_secure_storage():
     import hashlib
 
-    payload = b"part_id,diameter,defect\\nA-1,12.5,no\\nA-2,13.0,yes\\nA-3,,no\\n"
+    payload = b"part_id,diameter,defect\nA-1,12.5,no\nA-2,13.0,yes\nA-3,,no\n"
     result = process_dataset(
         "memory.csv",
         source_bytes=payload,
