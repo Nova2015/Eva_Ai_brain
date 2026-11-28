@@ -277,8 +277,17 @@ def _train_tabular(prepared: dict[str, Any], review: dict[str, Any], device: str
             raise RuntimeError("Installed XGBoost build does not support CUDA")
         free_bytes, _total_bytes = torch.cuda.mem_get_info()
         minimum_vram = int(os.getenv("EVA_DL_MIN_FREE_VRAM_MB", "1024"))
-        if free_bytes < minimum_vram * 1024 * 1024:
-            raise RuntimeError("Free GPU memory fell below the training safety threshold")
+        try:
+            reserved_vram = int(os.getenv("EVA_DL_RESERVED_VRAM_MB", "512"))
+        except (TypeError, ValueError):
+            reserved_vram = 512
+        if reserved_vram < 0:
+            reserved_vram = 512
+        required_vram = minimum_vram + reserved_vram
+        if free_bytes < required_vram * 1024 * 1024:
+            raise RuntimeError(
+                "Free GPU memory fell below the minimum plus reserved headroom"
+            )
         minimum_ram = int(os.getenv("EVA_DL_MIN_AVAILABLE_RAM_MB", "2048"))
         try:
             import psutil
