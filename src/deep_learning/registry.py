@@ -92,6 +92,7 @@ class DeepLearningRegistry:
         self._storage = SecureStorageDirectory(
             self.db_path.parent, create_missing=True
         )
+        self._closed = False
         try:
             try:
                 # Exclusive creation is the primary existence check: it never
@@ -110,11 +111,27 @@ class DeepLearningRegistry:
             self._storage.close()
             raise
 
+    def close(self) -> None:
+        """Release the pinned registry directory handle."""
+        if not self._closed:
+            self._storage.close()
+            self._closed = True
+
+    def __enter__(self) -> "DeepLearningRegistry":
+        if self._closed:
+            raise SecureFilesystemError("Registry is closed.")
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         # mode=rw prevents SQLite from silently recreating a database that was
         # removed after secure bootstrap. as_uri() correctly quotes spaces and
         # platform-specific path characters.
+        if self._closed:
+            raise SecureFilesystemError("Registry is closed.")
         if self._storage.file_identity(self.db_path.name) != self._db_identity:
             raise SecureFilesystemError(
                 "Registry database identity changed after secure bootstrap."
