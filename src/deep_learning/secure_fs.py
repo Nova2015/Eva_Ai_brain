@@ -106,8 +106,15 @@ class SecureDirectory:
     Its mode must not permit group/other writes (normally 0700).
     """
 
-    def __init__(self, root: str | os.PathLike[str]) -> None:
+    def __init__(
+        self,
+        root: str | os.PathLike[str],
+        *,
+        create_missing: bool = False,
+    ) -> None:
         _require_posix()
+        if not isinstance(create_missing, bool):
+            raise SecureFilesystemError("create_missing must be a boolean.")
 
         candidate = Path(root)
         if not candidate.is_absolute():
@@ -121,7 +128,18 @@ class SecureDirectory:
 
         try:
             for component in candidate.parts[1:]:
-                next_fd = os.open(component, flags, dir_fd=fd)
+                try:
+                    next_fd = os.open(component, flags, dir_fd=fd)
+                except FileNotFoundError:
+                    if not create_missing:
+                        raise
+                    try:
+                        os.mkdir(component, mode=0o700, dir_fd=fd)
+                    except FileExistsError:
+                        # Another creator won the race. The no-follow open
+                        # below still verifies the object we actually use.
+                        pass
+                    next_fd = os.open(component, flags, dir_fd=fd)
                 os.close(fd)
                 fd = next_fd
 
