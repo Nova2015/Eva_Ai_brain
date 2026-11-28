@@ -545,3 +545,31 @@ def test_concurrent_no_clobber_rename_has_single_winner(secure_root):
             os.close(fd)
 
         assert content.startswith(b"payload-")
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_create_missing_root_components_without_path_based_mkdir(tmp_path):
+    root = tmp_path / "new-parent" / "new-root" / "datasets"
+
+    with SecureDirectory(root, create_missing=True) as secure:
+        assert root.is_dir()
+        assert (root.stat().st_mode & 0o777) == 0o700
+        fd = secure.create_exclusive("created.bin")
+        os.write(fd, b"secure")
+        os.close(fd)
+
+    assert (root / "created.bin").read_bytes() == b"secure"
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_create_missing_root_rejects_symlink_component(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    link = tmp_path / "linked-parent"
+    link.symlink_to(outside, target_is_directory=True)
+    root = link / "new-root"
+
+    with pytest.raises(OSError):
+        SecureDirectory(root, create_missing=True)
+
+    assert not (outside / "new-root").exists()
