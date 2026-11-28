@@ -686,3 +686,64 @@ def test_worker_publishes_real_model_through_secure_storage(tmp_path, monkeypatc
     if parent_root is not None and root_name is not None:
         with SecureStorageDirectory(parent_root) as parent_storage:
             parent_storage.delete_directory(root_name)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_type", "message"),
+    [
+        ("training_approval", "pending", PermissionError,
+         "Explicit Data Governance training approval is required"),
+        ("owner_id", "mallory", PermissionError,
+         "Governed dataset scope verification failed"),
+        ("workspace_id", "other-team", PermissionError,
+         "Governed dataset scope verification failed"),
+        ("sha256", "0" * 64, ValueError,
+         "Dataset source version changed"),
+        ("version", 2, ValueError,
+         "Dataset source version changed"),
+    ],
+)
+def test_worker_fails_closed_when_governance_approval_or_identity_is_invalid(
+    tmp_path, monkeypatch, field, value, error_type, message
+):
+    import pytest
+    from src import data_governance
+
+    worker, registry, job, _artifact_dir = _build_worker_failure_scenario(
+        tmp_path, monkeypatch
+    )
+    dataset = registry.get_dataset(
+        job["dataset_id"], owner_id="alice", workspace_id="team-a"
+    )
+    governed = {
+        "data_id": dataset["data_id"],
+        "owner_id": "alice",
+        "workspace_id": "team-a",
+        "training_approval": "approved",
+        "sha256": dataset["sha256"],
+        "version": dataset["source_version"],
+    }
+    governed[field] = value
+    monkeypatch.setattr(data_governance, "get_record", lambda _data_id: governed)
+
+    training_called = False
+
+    def unexpected_training(*_args, **_kwargs):
+        nonlocal training_called
+        training_called = True
+        raise AssertionError("Training must not start without valid governance")
+
+    monkeypatch.setattr(worker, "_train_tabular", unexpected_training)
+
+    with pytest.raises(error_type, match=message):
+        worker.run_training_job(
+            job["job_id"], owner_id="alice", workspace_id="team-a"
+        )
+
+    persisted = registry.get_job(
+        job["job_id"], owner_id="alice", workspace_id="team-a"
+    )
+    assert persisted["status"] == "failed"
+    assert persisted["error_code"] == error_type.__name__
+    assert training_called is False
+    assert registry.list_models(owner_id="alice", workspace_id="team-a") == []
