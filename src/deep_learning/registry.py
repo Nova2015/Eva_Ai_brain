@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 from .config import get_dataset_root, get_registry_db_path
 from .path_security import _is_unsafe_path_entry, validate_path
-from .secure_fs import SecureFilesystemError
+from .secure_fs import (
+    FileIdentity,
+    IdentityMismatchError,
+    SecureFilesystemError,
+)
 from .storage import dataset_relative_path, open_dataset_storage
 
 
@@ -402,6 +406,75 @@ class DeepLearningRegistry:
                     "Artifact intent could not be persisted; refusing artifact creation"
                 )
 
+
+    def record_artifact_identity(
+        self,
+        job_id: str,
+        *,
+        owner_id: str,
+        workspace_id: str,
+        dataset_id: str,
+        model_id: str,
+        version: int,
+        identity: FileIdentity,
+    ) -> None:
+        """Persist the exact file identity after secure artifact publication."""
+        if not isinstance(identity, FileIdentity) or identity.object_type != "file":
+            raise ValueError("A verified regular-file identity is required")
+        if (
+            not isinstance(identity.backend, str)
+            or not identity.backend
+            or isinstance(identity.volume_id, bool)
+            or not isinstance(identity.volume_id, int)
+            or isinstance(identity.file_id, bool)
+            or not isinstance(identity.file_id, int)
+        ):
+            raise ValueError("Artifact file identity is invalid")
+
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """SELECT dataset_id, status, metadata_json
+                   FROM dl_training_jobs
+                   WHERE job_id=? AND owner_id=? AND workspace_id=?""",
+                (job_id, owner_id, workspace_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Training job not found")
+            if row["status"] != "running" or row["dataset_id"] != dataset_id:
+                raise ValueError("Artifact identity does not match the running job")
+
+            metadata = json.loads(row["metadata_json"] or "{}")
+            intent = metadata.get("artifact_intent") or {}
+            if (
+                intent.get("model_id") != model_id
+                or intent.get("version") != version
+                or intent.get("dataset_id") != dataset_id
+            ):
+                raise ValueError("Artifact identity does not match the recorded intent")
+
+            metadata["artifact_identity"] = {
+                "backend": identity.backend,
+                "volume_id": identity.volume_id,
+                "file_id": identity.file_id,
+                "object_type": identity.object_type,
+            }
+            cursor = conn.execute(
+                """UPDATE dl_training_jobs
+                   SET metadata_json=?, updated_at=?
+                   WHERE job_id=? AND owner_id=? AND workspace_id=?
+                     AND status='running' AND dataset_id=?""",
+                (
+                    json.dumps(metadata, sort_keys=True),
+                    _now(),
+                    job_id,
+                    owner_id,
+                    workspace_id,
+                    dataset_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("Artifact identity could not be persisted")
 
     def _set_artifact_cleanup_state(
         self, job_id: str, state: str, *, error: str | None = None,
