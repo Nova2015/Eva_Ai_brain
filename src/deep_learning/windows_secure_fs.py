@@ -1307,6 +1307,106 @@ class WindowsSecureDirectory:
             if descriptor.value:
                 self._local_free(descriptor, "security descriptor")
 
+    def validate_private_file(self, relative_path) -> FileIdentity:
+        """Require a regular file with no broad write grants and user read/write access."""
+        handle = self._open_file(
+            relative_path, create=False, file_access=self._FILE_READ_DATA
+        )
+        wrapped = wintypes.HANDLE(handle)
+        owner = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        descriptor = ctypes.c_void_p()
+        try:
+            status = self._advapi32.GetSecurityInfo(
+                wrapped,
+                self._SE_FILE_OBJECT,
+                self._OWNER_SECURITY_INFORMATION | self._DACL_SECURITY_INFORMATION,
+                ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                ctypes.byref(descriptor),
+            )
+            if status:
+                raise SecureFilesystemUnavailable(
+                    f"GetSecurityInfo for private file failed: WinError {status}"
+                )
+            if not owner.value or not dacl.value:
+                raise SecureFilesystemError(
+                    "Private file must have an owner and an explicit non-NULL DACL."
+                )
+            self._sid_string(owner)
+            size_info = _ACL_SIZE_INFORMATION()
+            if not self._advapi32.GetAclInformation(
+                dacl, ctypes.byref(size_info), ctypes.sizeof(size_info),
+                self._ACL_SIZE_INFORMATION_CLASS,
+            ):
+                raise SecureFilesystemUnavailable(
+                    "Could not inspect private-file ACL entries."
+                )
+            for index in range(size_info.AceCount):
+                ace = ctypes.c_void_p()
+                if not self._advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                    raise SecureFilesystemUnavailable(
+                        "Could not read a private-file ACL entry."
+                    )
+                address = ace.value
+                ace_type = ctypes.c_ubyte.from_address(address).value
+                ace_flags = ctypes.c_ubyte.from_address(address + 1).value
+                if ace_type not in (0, 1):
+                    raise SecureFilesystemUnavailable(
+                        f"Unsupported private-file ACL ACE type: {ace_type}"
+                    )
+                if ace_type == 1 or not self._ace_applies_to_object(ace_flags):
+                    continue
+                mask = ctypes.c_uint32.from_address(address + 4).value
+                sid_text = self._sid_string(ctypes.c_void_p(address + 8))
+                if sid_text in self._BROAD_SIDS and mask & self._WRITE_MASK:
+                    raise SecureFilesystemError(
+                        "Private file grants write/security-modification rights "
+                        f"to a broad principal: {sid_text}, mask=0x{mask:08X}"
+                    )
+
+            desired = self._FILE_READ_DATA | self._FILE_WRITE_DATA
+            with self._impersonation_token() as token:
+                buffer_size = 1024
+                for _ in range(3):
+                    privilege_buffer = ctypes.create_string_buffer(buffer_size)
+                    privilege_length = wintypes.DWORD(buffer_size)
+                    granted_access = wintypes.DWORD()
+                    access_status = wintypes.BOOL()
+                    ok = self._advapi32.AccessCheck(
+                        descriptor, token, desired,
+                        ctypes.byref(self._FILE_GENERIC_MAPPING),
+                        ctypes.cast(privilege_buffer, ctypes.c_void_p),
+                        ctypes.byref(privilege_length),
+                        ctypes.byref(granted_access), ctypes.byref(access_status),
+                    )
+                    if ok:
+                        if not access_status.value or (granted_access.value & desired) != desired:
+                            raise SecureFilesystemError(
+                                "Current process token lacks read/write access to "
+                                "the private registry file."
+                            )
+                        break
+                    error = ctypes.get_last_error()
+                    if error == 122 and privilege_length.value > buffer_size:
+                        if privilege_length.value > 65536:
+                            raise SecureFilesystemUnavailable(
+                                "AccessCheck requested an unexpectedly large privilege buffer."
+                            )
+                        buffer_size = privilege_length.value
+                        continue
+                    raise SecureFilesystemUnavailable(
+                        f"Private-file AccessCheck failed: WinError {error}"
+                    )
+                else:
+                    raise SecureFilesystemUnavailable(
+                        "Private-file AccessCheck exhausted its retries."
+                    )
+            return self.get_file_identity(handle)
+        finally:
+            if descriptor.value:
+                self._local_free(descriptor, "private-file security descriptor")
+            self.close_file(handle)
+
     def _ensure_open(self) -> None:
         if self._closed:
             raise SecureFilesystemError("Directory handle is closed.")
