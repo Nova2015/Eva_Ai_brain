@@ -17,7 +17,7 @@ from .secure_fs import (
     IdentityMismatchError,
     SecureFilesystemError,
 )
-from .storage import dataset_relative_path, open_dataset_storage
+from .storage import SecureStorageDirectory, dataset_relative_path, open_dataset_storage
 
 
 
@@ -76,17 +76,60 @@ def _parse_utc(value: str) -> datetime | None:
 
 class DeepLearningRegistry:
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
-        self.db_path = Path(
+        configured_path = Path(
             db_path if db_path is not None else get_registry_db_path()
-            ).expanduser()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.initialize()
+        ).expanduser()
+        if not configured_path.is_absolute():
+            configured_path = Path.cwd() / configured_path
+        if configured_path.name in {"", ".", ".."}:
+            raise SecureFilesystemError("Registry database path must name a file.")
+
+        self.db_path = configured_path
+        # Pin and validate the registry directory before SQLite is allowed to
+        # create or open anything. SQLite's own VFS remains path-based, so the
+        # private directory and identity checks are defense-in-depth rather
+        # than a claim of protection from a same-user process racing the path.
+        self._storage = SecureStorageDirectory(
+            self.db_path.parent, create_missing=True
+        )
+        try:
+            try:
+                self._db_identity = self._storage.file_identity(self.db_path.name)
+            except FileNotFoundError:
+                try:
+                    self._db_identity = self._storage.create_file_exclusive(
+                        self.db_path.name
+                    )
+                except FileExistsError:
+                    # A concurrent initializer created it; verify the object
+                    # through the already-pinned directory handle.
+                    self._db_identity = self._storage.file_identity(
+                        self.db_path.name
+                    )
+            self.initialize()
+        except BaseException:
+            self._storage.close()
+            raise
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=30)
-        conn.row_factory = sqlite3.Row
+        # mode=rw prevents SQLite from silently recreating a database that was
+        # removed after secure bootstrap. as_uri() correctly quotes spaces and
+        # platform-specific path characters.
+        if self._storage.file_identity(self.db_path.name) != self._db_identity:
+            raise SecureFilesystemError(
+                "Registry database identity changed after secure bootstrap."
+            )
+        conn = sqlite3.connect(
+            self.db_path.as_uri() + "?mode=rw", uri=True, timeout=30
+        )
         try:
+            if self._storage.file_identity(self.db_path.name) != self._db_identity:
+                conn.close()
+                raise SecureFilesystemError(
+                    "Registry database identity changed while SQLite opened it."
+                )
+            conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             yield conn
             conn.commit()
