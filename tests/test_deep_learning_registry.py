@@ -60,6 +60,10 @@ def test_model_approval_requires_explicit_actor_and_records_approval(tmp_path, m
         registry.approve_model(
             model_id, 1, owner_id="alice", workspace_id="team-a", approved_by=" "
         )
+    with pytest.raises(PermissionError, match="scoped dataset owner"):
+        registry.approve_model(
+            model_id, 1, owner_id="alice", workspace_id="team-a", approved_by="mallory"
+        )
     approved = registry.approve_model(
         model_id, 1, owner_id="alice", workspace_id="team-a",
         approved_by="alice",
