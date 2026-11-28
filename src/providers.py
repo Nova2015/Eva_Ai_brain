@@ -497,15 +497,15 @@ def _call_gemini(messages: List[Dict[str, str]], model: str,
 
 def _call_local(messages: List[Dict[str, str]], model: str,
                 max_tokens: int, temperature: Optional[float]) -> str:
-    # Local Ollama via its OpenAI-compatible API at {OLLAMA_URL}/v1. The openai
-    # SDK speaks that contract with a base_url override; Ollama ignores the key,
-    # so any non-empty value satisfies the header.
+    # Local Ollama inference shares the host GPU reservation with EVA training.
     import openai
+    from src.deep_learning.gpu_coordinator import gpu_resource_reservation
     base = os.getenv("OLLAMA_URL", "").rstrip("/")
     client = openai.OpenAI(api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
                            base_url=f"{base}/v1")
-    resp = client.chat.completions.create(
-        **_messages_with_optional_temperature(model, messages, max_tokens, temperature))
+    with gpu_resource_reservation():
+        resp = client.chat.completions.create(
+            **_messages_with_optional_temperature(model, messages, max_tokens, temperature))
     return resp.choices[0].message.content or ""
 
 
@@ -553,10 +553,12 @@ def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
     # others  which left local calls with no telemetry at all. The config
     # guards above raise BEFORE this point on purpose: a provider that was never
     # contacted must not count as a failed request.
+    from src.deep_learning.gpu_coordinator import gpu_resource_reservation
     t0 = time.time()
     try:
-        resp = client.chat.completions.create(
-            **_messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature))
+        with gpu_resource_reservation():
+            resp = client.chat.completions.create(
+                **_messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature))
     except Exception as exc:
         print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
         _code = classify_error(exc)
