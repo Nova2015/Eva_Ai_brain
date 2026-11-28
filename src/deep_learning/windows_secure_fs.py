@@ -1650,8 +1650,22 @@ class WindowsSecureDirectory:
                 )
             raise
 
-    def mkdir_exclusive(self, relative_path) -> None:
-        """Create and validate one directory below a pinned parent."""
+    def mkdir_exclusive(self, relative_path, mode: int = 0o700) -> None:
+        """Create and validate one directory below a pinned parent.
+
+        mode is accepted for POSIX API compatibility. On Windows, the
+        validated private-root DACL and inherited ACLs govern permissions.
+        """
+        if (
+            not isinstance(mode, int)
+            or isinstance(mode, bool)
+            or mode < 0
+            or mode > 0o777
+        ):
+            raise SecureFilesystemError(
+                "mode must be a valid permission-bit integer."
+            )
+
         child = None
         identity = None
         created = False
