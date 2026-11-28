@@ -46,7 +46,14 @@ def _relative_parts(value: str | os.PathLike[str]) -> tuple[str, ...]:
 class SecureStorageDirectory:
     """Small common API over the POSIX and native Windows secure backends."""
 
-    def __init__(self, root: str | os.PathLike[str]) -> None:
+    def __init__(
+        self,
+        root: str | os.PathLike[str],
+        *,
+        create_missing: bool = False,
+    ) -> None:
+        if not isinstance(create_missing, bool):
+            raise SecureFilesystemError("create_missing must be a boolean.")
         candidate = Path(root).expanduser()
         if not candidate.is_absolute():
             raise SecureFilesystemError("Secure storage root must be absolute.")
@@ -56,9 +63,9 @@ class SecureStorageDirectory:
         if os.name == "nt":
             from .windows_secure_fs import WindowsSecureDirectory
 
-            self._backend: Any = WindowsSecureDirectory(candidate)
+            self._backend: Any = WindowsSecureDirectory(\n                candidate, create_missing=create_missing\n            )
         elif os.name == "posix":
-            self._backend = SecureDirectory(candidate)
+            self._backend = SecureDirectory(\n                candidate, create_missing=create_missing\n            )
         else:
             raise SecureFilesystemUnavailable(
                 "No secure filesystem backend is available for this platform."
@@ -252,5 +259,7 @@ def open_dataset_storage() -> SecureStorageDirectory:
         raise SecureFilesystemError("Dataset storage root contains traversal.")
     if not root.is_absolute():
         root = Path.cwd() / root
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return SecureStorageDirectory(root)
+    # Create missing components relative to pinned native directory handles.
+    # Do not use Path.mkdir/makedirs here: those follow path components and
+    # introduce a race before the secure backend pins the root.
+    return SecureStorageDirectory(root, create_missing=True)
