@@ -544,3 +544,27 @@ def run_training_job_safely(job_id: str, *, owner_id: str, workspace_id: str) ->
             return
         _execute_job_safely(queued["job_id"], owner_id=queued["owner_id"],
                             workspace_id=queued["workspace_id"], already_claimed=True)
+
+def resume_queued_training_jobs() -> None:
+    """Recover verified dead workers, then resume persisted local queue entries.
+
+    Called once by the API process at startup. Only atomically claimed queued
+    jobs are executed; a job owned by another live worker is left untouched.
+    """
+    recovery = getattr(registry, "recover_stale_jobs", None)
+    if callable(recovery):
+        recovery()
+    while True:
+        queued = registry.get_next_queued_job()
+        if queued is None:
+            return
+        claimed = registry.claim_job(
+            queued["job_id"], owner_id=queued["owner_id"],
+            workspace_id=queued["workspace_id"],
+        )
+        if not claimed:
+            return
+        _execute_job_safely(
+            queued["job_id"], owner_id=queued["owner_id"],
+            workspace_id=queued["workspace_id"], already_claimed=True,
+        )
