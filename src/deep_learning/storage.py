@@ -216,6 +216,25 @@ class SecureStorageDirectory:
         _relative_parts(relative_path)
         self._backend.delete_directory(relative_path)
 
+    def create_file_exclusive(
+        self, relative_path: str | os.PathLike[str], *, mode: int = 0o600
+    ):
+        """Create one regular file without following links or overwriting."""
+        self._ensure_open()
+        _relative_parts(relative_path)
+        handle = self._backend.create_exclusive(relative_path, mode=mode)
+        try:
+            if os.name == "nt":
+                return self._backend.get_file_identity(handle)
+            info = os.fstat(handle)
+            from .secure_fs import SecureDirectory
+            return SecureDirectory._identity_from_stat(info)
+        finally:
+            if os.name == "nt":
+                self._backend.close_file(handle)
+            else:
+                os.close(handle)
+
     def file_identity(self, relative_path: str | os.PathLike[str]):
         """Return the identity of one regular file without following links."""
         self._ensure_open()
