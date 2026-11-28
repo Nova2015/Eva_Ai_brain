@@ -599,40 +599,42 @@ def stream_eva_local(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
     machine_key = _eva_local_machine_key(cfg["machine"])
     max_tokens = min(max_tokens, _eva_local_max_tokens())
     client = _eva_local_client(cfg["base_url"])
-    kwargs = _messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature)
-    kwargs["stream"] = True
-    # Step 12: one health record per stream  success when it completes having
-    # produced content, EMPTY_RESPONSE when it completes having produced none,
-    # and a classify_error code when it raises (before or mid-stream). Failure
-    # is still re-raised, so the caller's error event and the no-failover /
-    # no-cloud-fallback rule are unchanged.
-    t0 = time.time()
-    produced = False
-    try:
-        stream = client.chat.completions.create(**kwargs)
-        for chunk in stream:
-            choices = getattr(chunk, "choices", None) or []
-            if not choices:
-                continue                   # role/finish/keepalive frames carry no content
-            delta = getattr(choices[0], "delta", None)
-            content = getattr(delta, "content", None) if delta is not None else None
-            if content:
-                produced = True
-                yield content
-    except Exception as exc:
-        print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
-        _code = classify_error(exc)
-        _ms = int((time.time() - t0) * 1000)
-        _record_health(machine_key, ok=False, code=_code, latency_ms=_ms)
-        record("eva_local", ok=False, code=_code, latency_ms=_ms)
-        raise
-    latency_ms = int((time.time() - t0) * 1000)
-    if produced:
-        _record_health(machine_key, ok=True, latency_ms=latency_ms)
-        record("eva_local", ok=True, latency_ms=latency_ms)
-    else:
-        _record_health(machine_key, ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
-        record("eva_local", ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
+    from src.deep_learning.gpu_coordinator import gpu_resource_reservation
+    with gpu_resource_reservation():
+        kwargs = _messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature)
+        kwargs["stream"] = True
+        # Step 12: one health record per stream  success when it completes having
+        # produced content, EMPTY_RESPONSE when it completes having produced none,
+        # and a classify_error code when it raises (before or mid-stream). Failure
+        # is still re-raised, so the caller's error event and the no-failover /
+        # no-cloud-fallback rule are unchanged.
+        t0 = time.time()
+        produced = False
+        try:
+            stream = client.chat.completions.create(**kwargs)
+            for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue                   # role/finish/keepalive frames carry no content
+                delta = getattr(choices[0], "delta", None)
+                content = getattr(delta, "content", None) if delta is not None else None
+                if content:
+                    produced = True
+                    yield content
+        except Exception as exc:
+            print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
+            _code = classify_error(exc)
+            _ms = int((time.time() - t0) * 1000)
+            _record_health(machine_key, ok=False, code=_code, latency_ms=_ms)
+            record("eva_local", ok=False, code=_code, latency_ms=_ms)
+            raise
+        latency_ms = int((time.time() - t0) * 1000)
+        if produced:
+            _record_health(machine_key, ok=True, latency_ms=latency_ms)
+            record("eva_local", ok=True, latency_ms=latency_ms)
+        else:
+            _record_health(machine_key, ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
+            record("eva_local", ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
 
 
 
