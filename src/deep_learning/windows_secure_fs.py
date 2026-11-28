@@ -678,8 +678,21 @@ class WindowsSecureDirectory:
             file_access=self._FILE_READ_DATA,
         )
 
-    def create_exclusive(self, relative_path) -> int:
-        """Create a new regular file without overwriting an existing entry."""
+    def create_exclusive(self, relative_path, mode: int = 0o600) -> int:
+        """Create a new regular file without overwriting an existing entry.
+
+        mode is accepted for POSIX API compatibility. On Windows, the
+        validated private-root DACL and inherited ACLs govern permissions.
+        """
+        if (
+            not isinstance(mode, int)
+            or isinstance(mode, bool)
+            or mode < 0
+            or mode > 0o777
+        ):
+            raise SecureFilesystemError(
+                "mode must be a valid permission-bit integer."
+            )
         return self._open_file(
             relative_path,
             create=True,
