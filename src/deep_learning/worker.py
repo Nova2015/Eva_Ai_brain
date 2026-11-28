@@ -86,6 +86,71 @@ def _tabular_rows(prepared: dict[str, Any]) -> tuple[list[str], list[dict[str, A
     return headers, records
 
 
+
+def _predict_tabular(model: Any, preprocessing: dict[str, Any],
+                     records: list[dict[str, Any]], task_type: str) -> list[Any]:
+    """Apply the exact persisted training transforms before Booster prediction."""
+    import xgboost as xgb
+
+    features = preprocessing.get("feature_columns")
+    kinds = preprocessing.get("feature_kinds")
+    medians = preprocessing.get("missing_value_medians")
+    encoders = preprocessing.get("categorical_encoders") or {}
+    if (not isinstance(features, list) or not features
+            or not isinstance(kinds, dict) or not isinstance(medians, dict)):
+        raise ValueError("Model preprocessing metadata is invalid")
+    matrix = []
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("Each prediction record must be an object")
+        row = []
+        for name in features:
+            if name not in record:
+                raise ValueError(f"Prediction record is missing feature: {name}")
+            value = record[name]
+            if value is None or (isinstance(value, str) and not value.strip()):
+                try:
+                    encoded = float(medians[name])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError("Model missing-value metadata is invalid") from exc
+            elif kinds.get(name) == "numeric":
+                try:
+                    encoded = float(value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(f"Feature {name} must be numeric") from exc
+                if not math.isfinite(encoded):
+                    raise ValueError(f"Feature {name} must be finite")
+            elif kinds.get(name) == "categorical":
+                mapping = encoders.get(name)
+                if not isinstance(mapping, dict) or str(value) not in mapping:
+                    raise ValueError(f"Feature {name} contains an unknown category")
+                encoded = float(mapping[str(value)])
+            else:
+                raise ValueError("Model feature type metadata is invalid")
+            row.append(encoded)
+        matrix.append(row)
+
+    predictions = model.predict(xgb.DMatrix(np.asarray(matrix, dtype=np.float32)))
+    if task_type == "regression":
+        values = np.asarray(predictions, dtype=float).reshape(-1)
+        if not np.isfinite(values).all():
+            raise RuntimeError("Model produced non-finite predictions")
+        return [float(value) for value in values]
+    if task_type != "classification":
+        raise ValueError("Unsupported model task type")
+    label_mapping = preprocessing.get("label_mapping")
+    if not isinstance(label_mapping, dict) or not label_mapping:
+        raise ValueError("Classification label metadata is invalid")
+    inverse = {int(index): label for label, index in label_mapping.items()}
+    if len(inverse) == 2:
+        indices = (np.asarray(predictions).reshape(-1) >= 0.5).astype(int)
+    else:
+        indices = np.asarray(predictions).reshape(-1, len(inverse)).argmax(axis=1)
+    if any(int(index) not in inverse for index in indices):
+        raise RuntimeError("Model returned an unknown class index")
+    return [inverse[int(index)] for index in indices]
+
+
 def _train_tabular(prepared: dict[str, Any], review: dict[str, Any], device: str) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         import xgboost as xgb
