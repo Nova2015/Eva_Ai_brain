@@ -427,3 +427,131 @@ def test_constructor_cleanup_preserves_primary_error_and_retries_failed_handle(
     assert close_attempts == [602]
     assert secure._handles == []
     assert secure._orphan_handles == []
+
+def _mkdir_secure_test_instance(monkeypatch):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    identity = SimpleNamespace(
+        backend="windows",
+        volume_id=1,
+        file_id=123,
+        object_type="directory",
+    )
+    child = wintypes.HANDLE(222)
+    closed = []
+    deleted = []
+
+    @contextmanager
+    def parent_handle(relative_path, *, directory_access=0):
+        assert relative_path == "datasets"
+        assert directory_access == WindowsSecureDirectory._FILE_ADD_SUBDIRECTORY
+        yield "datasets", wintypes.HANDLE(111)
+
+    monkeypatch.setattr(secure, "_parent_handle", parent_handle)
+    monkeypatch.setattr(
+        secure,
+        "_nt_open",
+        lambda name, parent, **kwargs: child,
+    )
+    monkeypatch.setattr(secure, "_identity", lambda handle, object_type: identity)
+    monkeypatch.setattr(secure, "_inspect_directory", lambda handle: None)
+    monkeypatch.setattr(secure, "_validate_root_dacl", lambda handle: None)
+    monkeypatch.setattr(
+        secure,
+        "delete_directory",
+        lambda path, *, expected_identity=None: deleted.append(
+            (path, expected_identity)
+        ),
+    )
+    secure._ntdll = SimpleNamespace(NtClose=lambda handle: closed.append(handle) or 0)
+    secure._orphan_handles = []
+
+    original_close_handles = secure._close_handles
+
+    def tracked_close_handles(handles, resource):
+        materialized = list(handles)
+        closed.extend(materialized)
+        return original_close_handles(materialized, resource)
+
+    monkeypatch.setattr(secure, "_close_handles", tracked_close_handles)
+    return secure, identity, closed, deleted
+
+
+def test_mkdir_exclusive_validates_and_closes_new_directory(monkeypatch):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+
+    assert secure.mkdir_exclusive("datasets") is None
+    assert len(closed) == 2
+    assert deleted == []
+
+
+def test_mkdir_exclusive_rolls_back_when_dacl_validation_fails(monkeypatch):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+    monkeypatch.setattr(
+        secure,
+        "_validate_root_dacl",
+        lambda handle: (_ for _ in ()).throw(
+            SecureFilesystemError("unsafe DACL")
+        ),
+    )
+
+    with pytest.raises(SecureFilesystemError, match="unsafe DACL"):
+        secure.mkdir_exclusive("datasets")
+
+    assert deleted == [("datasets", identity)]
+
+
+def test_mkdir_exclusive_does_not_blindly_delete_without_identity(monkeypatch):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+    monkeypatch.setattr(
+        secure,
+        "_identity",
+        lambda handle, object_type: (_ for _ in ()).throw(
+            SecureFilesystemError("identity unavailable")
+        ),
+    )
+
+    with pytest.raises(SecureFilesystemError, match="identity unavailable"):
+        secure.mkdir_exclusive("datasets")
+
+    assert deleted == []
+    assert len(closed) == 2
+
+
+def test_mkdir_exclusive_rolls_back_on_real_close_cleanup_failure(monkeypatch):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+    monkeypatch.setattr(
+        secure,
+        "_nt_close_status",
+        lambda handle, resource: "simulated native close failure",
+    )
+
+    with pytest.raises(
+        SecureFilesystemUnavailable,
+        match="Windows handle cleanup failed",
+    ):
+        secure.mkdir_exclusive("datasets")
+
+    assert secure._orphan_handles == [wintypes.HANDLE(222)]
+    assert deleted == [("datasets", identity)]
+
+
+def test_mkdir_exclusive_preserves_validation_error_if_rollback_fails(monkeypatch):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+
+    def fail_rollback(path, *, expected_identity=None):
+        raise SecureFilesystemUnavailable("rollback failed")
+
+    monkeypatch.setattr(secure, "delete_directory", fail_rollback)
+    monkeypatch.setattr(
+        secure,
+        "_validate_root_dacl",
+        lambda handle: (_ for _ in ()).throw(
+            SecureFilesystemError("unsafe DACL")
+        ),
+    )
+
+    with pytest.raises(SecureFilesystemError, match="unsafe DACL") as caught:
+        secure.mkdir_exclusive("datasets")
+
+    cleanup_errors = getattr(caught.value, "_eva_cleanup_errors", [])
+    assert any("rollback failed" in str(error) for error in cleanup_errors)
