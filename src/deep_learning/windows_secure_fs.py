@@ -246,22 +246,15 @@ class WindowsSecureDirectory:
 
             current = self._nt_open(
                 "\\??\\" + drive + "\\",
-                directory_access=(
-                    self._FILE_ADD_FILE | self._FILE_ADD_SUBDIRECTORY
-                    if create_missing
-                    else self._FILE_ADD_FILE if not components else 0
-                ),
+                directory_access=self._FILE_ADD_FILE if not components else 0,
             )
             self._handles.append(current)
             self._inspect_directory(current)
 
             for index, component in enumerate(components):
                 is_storage_root = index == len(components) - 1
-                directory_access = (
-                    self._FILE_ADD_FILE | self._FILE_ADD_SUBDIRECTORY
-                    if create_missing and is_storage_root
-                    else self._FILE_ADD_SUBDIRECTORY if create_missing
-                    else self._FILE_ADD_FILE if is_storage_root else 0
+                directory_access=(
+                    self._FILE_ADD_FILE if is_storage_root else 0
                 )
                 try:
                     child = self._nt_open(
