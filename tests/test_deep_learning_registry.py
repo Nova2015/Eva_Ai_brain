@@ -633,3 +633,72 @@ def test_registry_persists_its_application_id(tmp_path):
         assert application_id == registry.SQLITE_APPLICATION_ID
     finally:
         registry.close()
+
+
+def test_cleanup_pending_artifacts_retries_regular_failed_jobs(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "cleanup-retry.sqlite3")
+    dataset = registry.create_dataset(
+        data_id="EVA-DATA-CLEANUP-RETRY", owner_id="alice",
+        workspace_id="team-a", file_name="data.csv",
+        file_path=str(tmp_path / "data.csv"), file_type=".csv",
+        size_bytes=1, sha256="a" * 64, classification="internal",
+    )
+    job = registry.approve_dataset(
+        dataset["dataset_id"], owner_id="alice", workspace_id="team-a",
+        device="cpu", environment="local",
+    )
+    registry.update_job(
+        job["job_id"], owner_id="alice", workspace_id="team-a",
+        status="running", stage="training", progress=20,
+    )
+    registry.update_job(
+        job["job_id"], owner_id="alice", workspace_id="team-a",
+        status="failed", stage="failed", progress=0,
+        error_code="OSError",
+        metadata={"artifact_cleanup": {"status": "pending"}},
+    )
+
+    calls = []
+    registry.cleanup_failed_job_artifact = (
+        lambda job_id, *, require_verified_recovery=False:
+        calls.append((job_id, require_verified_recovery))
+    )
+    registry.cleanup_pending_artifacts()
+
+    assert calls == [(job["job_id"], False)]
+
+
+def test_cleanup_pending_artifacts_preserves_verified_recovery_gate(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "cleanup-recovery.sqlite3")
+    dataset = registry.create_dataset(
+        data_id="EVA-DATA-CLEANUP-RECOVERY", owner_id="alice",
+        workspace_id="team-a", file_name="data.csv",
+        file_path=str(tmp_path / "data.csv"), file_type=".csv",
+        size_bytes=1, sha256="b" * 64, classification="internal",
+    )
+    job = registry.approve_dataset(
+        dataset["dataset_id"], owner_id="alice", workspace_id="team-a",
+        device="cpu", environment="local",
+    )
+    registry.update_job(
+        job["job_id"], owner_id="alice", workspace_id="team-a",
+        status="running", stage="training", progress=20,
+    )
+    registry.update_job(
+        job["job_id"], owner_id="alice", workspace_id="team-a",
+        status="failed", stage="failed", progress=0,
+        error_code="WorkerProcessLost",
+        metadata={
+            "artifact_cleanup": {"status": "pending"},
+            "recovery": {"reason": "verified_worker_process_not_alive"},
+        },
+    )
+
+    calls = []
+    registry.cleanup_failed_job_artifact = (
+        lambda job_id, *, require_verified_recovery=False:
+        calls.append((job_id, require_verified_recovery))
+    )
+    registry.cleanup_pending_artifacts()
+
+    assert calls == [(job["job_id"], True)]
