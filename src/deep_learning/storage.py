@@ -5,6 +5,7 @@ The adapter never falls back to ordinary path-based reads or writes.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from pathlib import Path
@@ -245,6 +246,46 @@ class SecureStorageDirectory:
                 "This platform cannot validate private file permissions."
             )
         return validator(relative_path)
+
+    def file_integrity(self, relative_path: str | os.PathLike[str]):
+        """Return a regular file's native identity and SHA-256 from one handle."""
+        self._ensure_open()
+        _relative_parts(relative_path)
+        handle = self._backend.open_read(relative_path)
+        digest = hashlib.sha256()
+        try:
+            if os.name == "nt":
+                before = self._backend.get_file_identity(handle)
+                while True:
+                    chunk = self._backend.read_file(handle, _READ_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                after = self._backend.get_file_identity(handle)
+            else:
+                before_info = os.fstat(handle)
+                if not stat.S_ISREG(before_info.st_mode):
+                    raise SecureFilesystemError("Target is not a regular file.")
+                from .secure_fs import SecureDirectory
+                before = SecureDirectory._identity_from_stat(before_info)
+                while True:
+                    chunk = os.read(handle, _READ_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                after_info = os.fstat(handle)
+                if not stat.S_ISREG(after_info.st_mode):
+                    raise SecureFilesystemError("Target is not a regular file.")
+                after = SecureDirectory._identity_from_stat(after_info)
+            if before != after:
+                from .secure_fs import IdentityMismatchError
+                raise IdentityMismatchError("File identity changed while hashing.")
+            return before, digest.hexdigest()
+        finally:
+            if os.name == "nt":
+                self._backend.close_file(handle)
+            else:
+                os.close(handle)
 
     def file_identity(self, relative_path: str | os.PathLike[str]):
         """Return the identity of one regular file without following links."""
