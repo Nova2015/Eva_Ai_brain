@@ -94,18 +94,17 @@ class DeepLearningRegistry:
         )
         try:
             try:
-                self._db_identity = self._storage.file_identity(self.db_path.name)
-            except FileNotFoundError:
-                try:
-                    self._db_identity = self._storage.create_file_exclusive(
-                        self.db_path.name
-                    )
-                except FileExistsError:
-                    # A concurrent initializer created it; verify the object
-                    # through the already-pinned directory handle.
-                    self._db_identity = self._storage.file_identity(
-                        self.db_path.name
-                    )
+                # Exclusive creation is the primary existence check: it never
+                # follows a pre-existing symlink and never truncates a database.
+                self._db_identity = self._storage.create_file_exclusive(
+                    self.db_path.name
+                )
+            except FileExistsError:
+                # Existing or concurrently-created entry: open without
+                # following links and require a regular file identity.
+                self._db_identity = self._storage.file_identity(
+                    self.db_path.name
+                )
             self.initialize()
         except BaseException:
             self._storage.close()
