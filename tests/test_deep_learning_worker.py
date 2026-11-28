@@ -544,6 +544,8 @@ def test_worker_drains_next_queued_job_after_previous_job_fails(
 def test_worker_publishes_real_model_through_secure_storage(tmp_path, monkeypatch):
     import hashlib
     import json
+    import os
+    import uuid
     from pathlib import Path
 
     import xgboost as xgb
@@ -551,10 +553,25 @@ def test_worker_publishes_real_model_through_secure_storage(tmp_path, monkeypatc
     from src import data_governance
     from src.deep_learning import worker
     from src.deep_learning.registry import DeepLearningRegistry
-    from src.deep_learning.storage import open_dataset_storage
+    from src.deep_learning.storage import (
+        SecureStorageDirectory,
+        open_dataset_storage,
+    )
 
-    data_root = tmp_path / "datasets"
-    data_root.mkdir(mode=0o700)
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        assert local, "LOCALAPPDATA is required for the Windows secure storage test"
+        parent_root = Path(local) / "EVA" / "DeepLearning"
+        root_name = ".pytest-worker-" + uuid.uuid4().hex
+        with SecureStorageDirectory(parent_root) as parent_storage:
+            parent_storage.ensure_directory(root_name)
+        data_root = parent_root / root_name
+    else:
+        parent_root = None
+        root_name = None
+        data_root = tmp_path / "datasets"
+        data_root.mkdir(mode=0o700)
+
     monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
 
     source = data_root / "training.csv"
@@ -568,7 +585,8 @@ def test_worker_publishes_real_model_through_secure_storage(tmp_path, monkeypatc
         + "\n".join(f"{row[0]},{row[1]}" for row in rows[1:])
         + "\n"
     ).encode("utf-8")
-    source.write_bytes(source_payload)
+    with open_dataset_storage() as storage:
+        storage.atomic_write("training.csv", source_payload)
     source_hash = hashlib.sha256(source_payload).hexdigest()
 
     registry = DeepLearningRegistry(tmp_path / "worker-secure.sqlite3")
@@ -645,3 +663,26 @@ def test_worker_publishes_real_model_through_secure_storage(tmp_path, monkeypatc
     reloaded = xgb.Booster()
     reloaded.load_model(bytearray(artifact_bytes))
     assert reloaded.num_boosted_rounds() > 0
+
+    with open_dataset_storage() as storage:
+        for relative_path in (
+            artifact_relative,
+            f"processed/{dataset['dataset_id']}/prepared.json",
+            "training.csv",
+        ):
+            try:
+                storage.delete_file(relative_path)
+            except FileNotFoundError:
+                pass
+        for relative_path in (
+            f"processed/{dataset['dataset_id']}",
+            "processed",
+        ):
+            try:
+                storage.delete_directory(relative_path)
+            except FileNotFoundError:
+                pass
+
+    if parent_root is not None and root_name is not None:
+        with SecureStorageDirectory(parent_root) as parent_storage:
+            parent_storage.delete_directory(root_name)
