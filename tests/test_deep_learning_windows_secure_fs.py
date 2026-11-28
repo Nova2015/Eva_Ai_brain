@@ -575,3 +575,27 @@ def test_mkdir_exclusive_rolls_back_when_parent_handle_cleanup_fails(monkeypatch
         secure.mkdir_exclusive("datasets")
 
     assert deleted == [("datasets", identity)]
+
+
+def test_atomic_write_reports_unverified_temp_file_cleanup(monkeypatch):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    closed = []
+    diagnostics = []
+
+    def fail_identity(handle):
+        raise SecureFilesystemError("identity lookup failed")
+
+    monkeypatch.setattr(secure, "create_exclusive", lambda path: 222)
+    monkeypatch.setattr(secure, "get_file_identity", fail_identity)
+    monkeypatch.setattr(secure, "close_file", lambda handle: closed.append(handle))
+    monkeypatch.setattr(
+        secure,
+        "_report_cleanup_failure",
+        lambda primary, message: diagnostics.append(message),
+    )
+
+    with pytest.raises(SecureFilesystemError, match="identity lookup failed"):
+        secure.atomic_write("datasets/model.bin", b"payload")
+
+    assert closed == [222]
+    assert any("identity could not be established" in item for item in diagnostics)
