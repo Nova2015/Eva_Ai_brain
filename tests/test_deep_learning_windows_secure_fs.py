@@ -599,3 +599,45 @@ def test_atomic_write_reports_unverified_temp_file_cleanup(monkeypatch):
 
     assert closed == [222]
     assert any("identity could not be established" in item for item in diagnostics)
+
+
+def test_atomic_write_removes_temporary_file_after_write_failure(monkeypatch):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    identity = SimpleNamespace(
+        backend="windows",
+        volume_id=1,
+        file_id=456,
+        object_type="file",
+    )
+    closed = []
+    deleted = []
+    temporary_paths = []
+
+    monkeypatch.setattr(
+        secure,
+        "create_exclusive",
+        lambda path: temporary_paths.append(path) or 333,
+    )
+    monkeypatch.setattr(secure, "get_file_identity", lambda handle: identity)
+    monkeypatch.setattr(
+        secure,
+        "write_file",
+        lambda handle, data: (_ for _ in ()).throw(
+            SecureFilesystemError("simulated write failure")
+        ),
+    )
+    monkeypatch.setattr(secure, "close_file", lambda handle: closed.append(handle))
+    monkeypatch.setattr(
+        secure,
+        "delete_file",
+        lambda path, *, expected_identity=None: deleted.append(
+            (path, expected_identity)
+        ),
+    )
+
+    with pytest.raises(SecureFilesystemError, match="simulated write failure"):
+        secure.atomic_write("datasets/model.bin", b"payload")
+
+    assert closed == [333]
+    assert deleted == [(temporary_paths[0], identity)]
+    assert temporary_paths[0].startswith("datasets/.secure-")
