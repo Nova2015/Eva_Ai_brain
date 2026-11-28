@@ -39,8 +39,6 @@ def gpu_resource_reservation(*, timeout: float | None = None) -> Iterator[None]:
         raise ValueError("GPU reservation timeout must be finite and positive")
 
     lock_path = get_registry_db_path().expanduser().parent / _LOCK_NAME
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-
     # Reuse the same private-directory policy as the Deep Learning registry.
     with SecureStorageDirectory(lock_path.parent, create_missing=True) as secure:
         try:
