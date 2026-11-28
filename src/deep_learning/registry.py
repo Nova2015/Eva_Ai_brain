@@ -1297,6 +1297,15 @@ class DeepLearningRegistry:
             )
             if cursor.rowcount != 1:
                 raise RuntimeError("Model approval lost its candidate-state claim")
+            conn.execute(
+                """INSERT INTO dl_model_lifecycle_events
+                   (model_id,version,owner_id,workspace_id,action,actor_id,reason,
+                    previous_status,new_status,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (model_id, version, owner_id, workspace_id, "approve",
+                 approved_by.strip(), "owner_approval", "candidate", "approved",
+                 approved_at),
+            )
             approved = conn.execute(
                 """SELECT * FROM dl_models
                    WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?""",
