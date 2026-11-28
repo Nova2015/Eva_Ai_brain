@@ -958,3 +958,28 @@ def test_create_model_cannot_bypass_explicit_approval(tmp_path):
             preprocessing={},
             status="approved",
         )
+
+def test_approving_new_version_supersedes_previous_approved_version(tmp_path, monkeypatch):
+    registry, model_id, _ = _make_candidate_model_for_approval(
+        tmp_path, monkeypatch, suffix="VERSION2"
+    )
+    with registry.connect() as conn:
+        conn.execute(
+            "INSERT INTO dl_models "
+            "(model_id,version,dataset_id,data_id,owner_id,workspace_id,"
+            "model_family,task_type,artifact_path,metrics_json,"
+            "preprocessing_json,status,created_at,approved_by,approved_at) "
+            "SELECT model_id,0,dataset_id,data_id,owner_id,workspace_id,"
+            "model_family,task_type,artifact_path,metrics_json,"
+            "preprocessing_json,'approved',created_at,'alice',created_at "
+            "FROM dl_models WHERE model_id=? AND version=1",
+            (model_id,),
+        )
+    approved = registry.approve_model(
+        model_id, 1, owner_id="alice", workspace_id="team-a", approved_by="alice"
+    )
+    assert approved["status"] == "approved"
+    versions = {m["version"]: m["status"] for m in registry.list_models(
+        owner_id="alice", workspace_id="team-a"
+    )}
+    assert versions == {0: "superseded", 1: "approved"}
