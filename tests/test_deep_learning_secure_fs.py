@@ -57,7 +57,18 @@ def test_exclusive_create_does_not_overwrite(secure_root):
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX backend test")
-@pytest.mark.parametrize("unsafe", ["../outside.txt", "/absolute.txt", "a/../b", "a//b", "a\\b"])
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "../outside.txt",
+        "/absolute.txt",
+        "a/../b",
+        "a//b",
+        "a\\b",
+        "C:/absolute.txt",
+        "file.txt:alternate-stream",
+    ],
+)
 def test_rejects_unsafe_relative_paths(secure_root, unsafe):
     with SecureDirectory(secure_root) as secure:
         with pytest.raises(SecureFilesystemError):
