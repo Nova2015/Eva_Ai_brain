@@ -1,6 +1,16 @@
 """Tests for process-local Deep Learning GPU training reservations."""
 
+from contextlib import nullcontext
+
+import pytest
+
 from src.deep_learning import worker
+
+
+@pytest.fixture(autouse=True)
+def _stub_shared_coordinator(monkeypatch):
+    monkeypatch.setattr(worker, "gpu_resource_reservation",
+                        lambda **kwargs: nullcontext())
 
 
 class _TrackingLock:
