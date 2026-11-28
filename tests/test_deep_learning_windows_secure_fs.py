@@ -689,3 +689,21 @@ def test_mkdir_exclusive_rejects_invalid_mode(monkeypatch, mode):
 
     assert closed == []
     assert deleted == []
+
+
+@pytest.mark.parametrize("mode", [-1, 0o1000, True, "600", None])
+def test_atomic_write_rejects_invalid_mode(mode):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    with pytest.raises(SecureFilesystemError, match="mode must be"):
+        secure.atomic_write("datasets/model.bin", b"payload", mode=mode)
+
+
+@pytest.mark.parametrize("replace", [1, "yes", None])
+def test_atomic_write_rejects_non_boolean_replace(replace):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    with pytest.raises(SecureFilesystemError, match="replace must be"):
+        secure.atomic_write(
+            "datasets/model.bin",
+            b"payload",
+            replace=replace,
+        )
