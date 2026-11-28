@@ -58,7 +58,7 @@ def test_upload_endpoint_stores_bytes_securely_and_registers_governance(
     test_registry = DeepLearningRegistry(tmp_path / "registry.sqlite3")
     monkeypatch.setattr(api, "registry", test_registry)
 
-    payload = b"part,diameter\\nA-1,12.5\\nA-2,13.0\\n"
+    payload = b"part,diameter\nA-1,12.5\nA-2,13.0\n"
 
     class FakeUpload:
         filename = "parts.csv"
