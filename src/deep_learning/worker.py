@@ -285,7 +285,6 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
 
     heartbeat = None
     artifact_path: Path | None = None
-    model_registered = False
 
     try:
         lease_getter = getattr(registry, "get_worker_lease", None)
@@ -397,7 +396,8 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
             status="running", stage="evaluating", progress=85,
         )
 
-        registry.create_model(
+        return registry.register_model_and_complete_job(
+            job_id=job_id,
             model_id=model_id,
             version=version,
             dataset_id=dataset["dataset_id"],
@@ -409,19 +409,8 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
             artifact_path=str(artifact_path),
             metrics=result["metrics"],
             preprocessing=result["preprocessing"],
+            execution=result["execution"],
             status="candidate",
-        )
-        model_registered = True
-
-        return registry.update_job(
-            job_id, owner_id=owner_id, workspace_id=workspace_id,
-            status="completed", stage="completed", progress=100,
-            metadata={
-                "model_id": model_id,
-                "model_version": version,
-                "metrics": result["metrics"],
-                "execution": result["execution"],
-            },
         )
 
     except Exception as exc:
