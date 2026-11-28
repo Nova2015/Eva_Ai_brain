@@ -271,6 +271,21 @@ class DeepLearningRegistry:
                     created_at TEXT NOT NULL, approved_by TEXT, approved_at TEXT,
                     PRIMARY KEY(model_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS dl_model_lifecycle_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    model_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    previous_status TEXT NOT NULL,
+                    new_status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dl_model_lifecycle_scope
+                    ON dl_model_lifecycle_events(model_id, owner_id, workspace_id, created_at);
                 CREATE TABLE IF NOT EXISTS dl_artifact_cleanup_claims (
                     model_id TEXT NOT NULL,
                     version INTEGER NOT NULL,
@@ -1292,6 +1307,147 @@ class DeepLearningRegistry:
         item["preprocessing"] = json.loads(item.pop("preprocessing_json"))
         item.pop("artifact_path", None)
         return item
+
+    def rollback_model(
+        self, model_id: str, version: int, *, owner_id: str,
+        workspace_id: str, actor_id: str, reason: str,
+    ) -> dict[str, Any]:
+        """Restore a verified superseded model version with an audit event."""
+        if not _is_valid_eva_id(model_id, "EVA-MODEL-"):
+            raise ValueError("Invalid model ID")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError("Model version must be a positive integer")
+        if not isinstance(actor_id, str) or actor_id.strip() != owner_id:
+            raise PermissionError("Only the scoped dataset owner may roll back a model")
+        if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 2000:
+            raise ValueError("A rollback reason of 1-2000 characters is required")
+
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            target = conn.execute(
+                """SELECT * FROM dl_models
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?""",
+                (model_id, version, owner_id, workspace_id),
+            ).fetchone()
+            if target is None:
+                raise KeyError("Model version not found")
+            if target["status"] != "superseded":
+                raise ValueError("Only a superseded model version can be restored")
+            active = conn.execute(
+                """SELECT version FROM dl_models
+                   WHERE model_id=? AND owner_id=? AND workspace_id=? AND status='approved'""",
+                (model_id, owner_id, workspace_id),
+            ).fetchone()
+            if active is None:
+                raise ValueError("No currently approved model version exists to roll back from")
+
+            dataset = conn.execute(
+                """SELECT status, data_id FROM dl_datasets
+                   WHERE dataset_id=? AND owner_id=? AND workspace_id=?""",
+                (target["dataset_id"], owner_id, workspace_id),
+            ).fetchone()
+            if dataset is None or dataset["status"] != "approved" or dataset["data_id"] != target["data_id"]:
+                raise ValueError("Source dataset is not approved for this model version")
+            jobs = conn.execute(
+                """SELECT metadata_json FROM dl_training_jobs
+                   WHERE dataset_id=? AND data_id=? AND owner_id=? AND workspace_id=?
+                     AND status='completed' ORDER BY updated_at DESC""",
+                (target["dataset_id"], target["data_id"], owner_id, workspace_id),
+            ).fetchall()
+            publication = None
+            for job in jobs:
+                metadata = json.loads(job["metadata_json"] or "{}")
+                intent = metadata.get("artifact_intent") or {}
+                identity = metadata.get("artifact_identity") or {}
+                if intent.get("model_id") == model_id and intent.get("version") == version:
+                    publication = (intent, identity)
+                    break
+            if publication is None:
+                raise ValueError("Completed training provenance is missing for this model version")
+            intent, identity = publication
+            if (intent.get("dataset_id") != target["dataset_id"]
+                    or intent.get("artifact_path") != target["artifact_path"]
+                    or identity.get("object_type") != "file"
+                    or identity.get("backend") not in {"posix", "windows"}
+                    or isinstance(identity.get("volume_id"), bool)
+                    or not isinstance(identity.get("volume_id"), int)
+                    or isinstance(identity.get("file_id"), bool)
+                    or not isinstance(identity.get("file_id"), int)):
+                raise ValueError("Model publication identity is invalid")
+            expected_sha256 = identity.get("sha256")
+            if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in expected_sha256)):
+                raise ValueError("Model artifact SHA-256 is missing or invalid")
+            with open_dataset_storage() as storage:
+                current_identity, current_sha256 = storage.file_integrity(
+                    dataset_relative_path(target["artifact_path"])
+                )
+            if (current_identity.object_type != "file"
+                    or current_identity.backend != identity["backend"]
+                    or current_identity.volume_id != identity["volume_id"]
+                    or current_identity.file_id != identity["file_id"]):
+                raise IdentityMismatchError("Model artifact identity changed before rollback.")
+            if current_sha256 != expected_sha256:
+                raise IdentityMismatchError("Model artifact content changed before rollback.")
+
+            timestamp = _now()
+            old_version = int(active["version"])
+            changed = conn.execute(
+                """UPDATE dl_models SET status='superseded'
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?
+                     AND status='approved'""",
+                (model_id, old_version, owner_id, workspace_id),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("Active model changed during rollback")
+            restored = conn.execute(
+                """UPDATE dl_models SET status='approved'
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?
+                     AND status='superseded'""",
+                (model_id, version, owner_id, workspace_id),
+            )
+            if restored.rowcount != 1:
+                raise RuntimeError("Target model changed during rollback")
+            conn.execute(
+                """INSERT INTO dl_model_lifecycle_events
+                   (model_id,version,owner_id,workspace_id,action,actor_id,reason,
+                    previous_status,new_status,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (model_id, version, owner_id, workspace_id, "rollback",
+                 actor_id.strip(), reason.strip(), "superseded", "approved", timestamp),
+            )
+            conn.execute(
+                """INSERT INTO dl_model_lifecycle_events
+                   (model_id,version,owner_id,workspace_id,action,actor_id,reason,
+                    previous_status,new_status,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (model_id, old_version, owner_id, workspace_id, "rollback_superseded",
+                 actor_id.strip(), reason.strip(), "approved", "superseded", timestamp),
+            )
+            row = conn.execute(
+                """SELECT * FROM dl_models
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?""",
+                (model_id, version, owner_id, workspace_id),
+            ).fetchone()
+        item = dict(row)
+        item["metrics"] = json.loads(item.pop("metrics_json"))
+        item["preprocessing"] = json.loads(item.pop("preprocessing_json"))
+        item.pop("artifact_path", None)
+        return item
+
+    def list_model_lifecycle_events(
+        self, model_id: str, *, owner_id: str, workspace_id: str,
+    ) -> list[dict[str, Any]]:
+        if not _is_valid_eva_id(model_id, "EVA-MODEL-"):
+            raise ValueError("Invalid model ID")
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM dl_model_lifecycle_events
+                   WHERE model_id=? AND owner_id=? AND workspace_id=?
+                   ORDER BY event_id ASC""",
+                (model_id, owner_id, workspace_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def create_model(self, *, model_id: str, version: int, dataset_id: str, data_id: str,
                      owner_id: str, workspace_id: str, model_family: str, task_type: str,
