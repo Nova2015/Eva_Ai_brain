@@ -124,7 +124,6 @@ class DeepLearningRegistry:
         )
         try:
             if self._storage.file_identity(self.db_path.name) != self._db_identity:
-                conn.close()
                 raise SecureFilesystemError(
                     "Registry database identity changed while SQLite opened it."
                 )
