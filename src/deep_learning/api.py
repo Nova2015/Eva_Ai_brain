@@ -8,11 +8,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, Query, UploadFile
 
 from .config import get_runtime_policy
 from .registry import registry
-from .secure_fs import SecureFilesystemError
+from .secure_fs import IdentityMismatchError, SecureFilesystemError
 from .storage import dataset_relative_path, open_dataset_storage
 
 try:
@@ -382,5 +382,47 @@ def build_router(auth_dependency) -> APIRouter:
         user_id: str = Depends(auth_dependency),
     ):
         return {"ok": True, "models": registry.list_models(owner_id=user_id, workspace_id=workspace_id)}
+
+    @router.post("/models/{model_id}/{version}/approve")
+    async def approve_model(
+        model_id: str,
+        version: int,
+        workspace_id: str = Query("default"),
+        user_id: str = Depends(auth_dependency),
+    ):
+        try:
+            model = registry.approve_model(
+                model_id, version, owner_id=user_id,
+                workspace_id=workspace_id, approved_by=user_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Model version not found") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="Model approval is not authorized") from exc
+        except (ValueError, RuntimeError, SecureFilesystemError, OSError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"ok": True, "model": model}
+
+    @router.post("/models/{model_id}/{version}/rollback")
+    async def rollback_model(
+        model_id: str,
+        version: int,
+        reason: str = Body(..., embed=True),
+        workspace_id: str = Query("default"),
+        user_id: str = Depends(auth_dependency),
+    ):
+        try:
+            model = registry.rollback_model(
+                model_id, version, owner_id=user_id, workspace_id=workspace_id,
+                actor_id=user_id, reason=reason,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Model version not found") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="Model rollback is not authorized") from exc
+        except (ValueError, RuntimeError, IdentityMismatchError,
+                SecureFilesystemError, OSError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"ok": True, "model": model}
 
     return router
