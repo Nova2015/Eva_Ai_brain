@@ -416,9 +416,17 @@ def build_router(auth_dependency) -> APIRouter:
                     or hashlib.sha256(artifact_bytes).hexdigest() != expected_identity["sha256"]
                     or current_sha256 != expected_identity["sha256"]):
                 raise IdentityMismatchError("Approved model artifact identity or content changed.")
+        except (SecureFilesystemError, IdentityMismatchError, OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Approved model artifact failed integrity validation") from exc
+
+        try:
             import xgboost as xgb
             booster = xgb.Booster()
             booster.load_model(bytearray(artifact_bytes))
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail="Approved model artifact could not be loaded") from exc
+
+        try:
             from .worker import _predict_tabular
             predictions = _predict_tabular(
                 booster, model_record["preprocessing"], records,
@@ -426,10 +434,8 @@ def build_router(auth_dependency) -> APIRouter:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except (SecureFilesystemError, IdentityMismatchError, OSError) as exc:
-            raise HTTPException(status_code=409, detail="Approved model artifact failed integrity validation") from exc
         except Exception as exc:
-            raise HTTPException(status_code=409, detail="Approved model could not be loaded safely") from exc
+            raise HTTPException(status_code=409, detail="Approved model prediction failed safely") from exc
         return {
             "ok": True, "model_id": model_id, "version": version,
             "task_type": model_record["task_type"], "predictions": predictions,
