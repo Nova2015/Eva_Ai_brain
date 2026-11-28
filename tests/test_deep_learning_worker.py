@@ -544,6 +544,7 @@ def test_worker_drains_next_queued_job_after_previous_job_fails(
 def test_worker_publishes_real_model_through_secure_storage(tmp_path, monkeypatch):
     import hashlib
     import json
+    from pathlib import Path
 
     import xgboost as xgb
 
