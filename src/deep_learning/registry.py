@@ -1333,13 +1333,15 @@ class DeepLearningRegistry:
                 raise KeyError("Model version not found")
             if target["status"] != "superseded":
                 raise ValueError("Only a superseded model version can be restored")
-            active = conn.execute(
+            active_versions = conn.execute(
                 """SELECT version FROM dl_models
                    WHERE model_id=? AND owner_id=? AND workspace_id=? AND status='approved'""",
                 (model_id, owner_id, workspace_id),
-            ).fetchone()
-            if active is None:
-                raise ValueError("No currently approved model version exists to roll back from")
+            ).fetchall()
+            if len(active_versions) != 1:
+                raise ValueError(
+                    "Rollback requires exactly one currently approved model version"
+                )
 
             dataset = conn.execute(
                 """SELECT status, data_id FROM dl_datasets
@@ -1391,7 +1393,7 @@ class DeepLearningRegistry:
                 raise IdentityMismatchError("Model artifact content changed before rollback.")
 
             timestamp = _now()
-            old_version = int(active["version"])
+            old_version = int(active_versions[0]["version"])
             changed = conn.execute(
                 """UPDATE dl_models SET status='superseded'
                    WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?
