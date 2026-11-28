@@ -1586,10 +1586,12 @@ class WindowsSecureDirectory:
         )
         temporary_handle = None
         temporary_identity = None
+        temporary_created = False
         published = False
 
         try:
             temporary_handle = self.create_exclusive(temporary_path)
+            temporary_created = True
             temporary_identity = self.get_file_identity(temporary_handle)
             self.write_file(temporary_handle, data)
             self.flush_file(temporary_handle)
@@ -1627,6 +1629,12 @@ class WindowsSecureDirectory:
                         primary,
                         f"Atomic-write temporary file cleanup failed: {cleanup}",
                     )
+            elif temporary_created and not published:
+                self._report_cleanup_failure(
+                    primary,
+                    "Atomic-write temporary file cleanup skipped because "
+                    "its identity could not be established; the file may remain.",
+                )
             raise
 
     def mkdir_exclusive(self, relative_path) -> None:
