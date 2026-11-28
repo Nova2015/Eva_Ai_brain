@@ -88,9 +88,8 @@ def test_upload_endpoint_stores_bytes_securely_and_registers_governance(
     assert dataset["owner_id"] == "alice"
     assert dataset["workspace_id"] == "engineering"
     assert dataset["status"] == "awaiting_training_approval"
-    assert _read_dataset_bytes(dataset["file_path"]) == payload
-
     governed = get_record(dataset["data_id"])
+    assert _read_dataset_bytes(governed["file_path"]) == payload
     assert governed["sha256"] == hashlib.sha256(payload).hexdigest()
     assert governed["size_bytes"] == len(payload)
     assert governed["training_approval"] == "pending"
