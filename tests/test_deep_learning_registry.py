@@ -1164,3 +1164,29 @@ def test_approving_new_version_supersedes_previous_approved_version(tmp_path, mo
         owner_id="alice", workspace_id="team-a"
     )}
     assert versions == {0: "superseded", 1: "approved"}
+
+
+def test_model_lifecycle_history_isolated_by_owner_and_workspace(tmp_path, monkeypatch):
+    registry, model_id, _ = _make_candidate_model_for_approval(
+        tmp_path, monkeypatch, suffix="HISTORY_SCOPE"
+    )
+    registry.approve_model(
+        model_id, 1, owner_id="alice", workspace_id="team-a",
+        approved_by="alice",
+    )
+
+    owner_events = registry.list_model_lifecycle_events(
+        model_id, owner_id="mallory", workspace_id="team-a",
+    )
+    workspace_events = registry.list_model_lifecycle_events(
+        model_id, owner_id="alice", workspace_id="team-b",
+    )
+    scoped_events = registry.list_model_lifecycle_events(
+        model_id, owner_id="alice", workspace_id="team-a",
+    )
+
+    assert owner_events == []
+    assert workspace_events == []
+    assert len(scoped_events) == 1
+    assert scoped_events[0]["actor_id"] == "alice"
+    assert scoped_events[0]["action"] == "approve"
