@@ -127,6 +127,11 @@ def test_legacy_registry_schema_gets_additive_lease_migration(tmp_path):
             )"""
         )
 
+    # The legacy fixture represents an existing private Registry database.
+    # Keep its permissions compatible with the Registry's fail-closed policy.
+    if os.name != "nt":
+        db_path.chmod(0o600)
+
     DeepLearningRegistry(db_path)
     with sqlite3.connect(db_path) as conn:
         columns = {
