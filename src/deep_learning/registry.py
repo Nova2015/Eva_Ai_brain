@@ -132,25 +132,28 @@ class DeepLearningRegistry:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
 
+    def _assert_database_identity_and_permissions(self, *, phase: str) -> None:
+        """Revalidate the pinned database file and its private access policy."""
+        identity = self._storage.validate_private_file(self.db_path.name)
+        if identity != self._db_identity:
+            raise SecureFilesystemError(
+                f"Registry database identity or permissions changed {phase}."
+            )
+
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         # mode=rw prevents SQLite from silently recreating a database that was
         # removed after secure bootstrap. as_uri() correctly quotes spaces and
-        # platform-specific path characters.
+        # platform-specific path characters. Recheck both identity and access
+        # policy around each path-based SQLite open.
         if self._closed:
             raise SecureFilesystemError("Registry is closed.")
-        if self._storage.file_identity(self.db_path.name) != self._db_identity:
-            raise SecureFilesystemError(
-                "Registry database identity changed after secure bootstrap."
-            )
+        self._assert_database_identity_and_permissions(phase="before SQLite open")
         conn = sqlite3.connect(
             self.db_path.as_uri() + "?mode=rw", uri=True, timeout=30
         )
         try:
-            if self._storage.file_identity(self.db_path.name) != self._db_identity:
-                raise SecureFilesystemError(
-                    "Registry database identity changed while SQLite opened it."
-                )
+            self._assert_database_identity_and_permissions(phase="during SQLite open")
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             yield conn
