@@ -484,3 +484,38 @@ def test_nested_parent_path_revalidation_allows_stable_directory():
             secure.delete_file(destination)
         finally:
             secure.delete_directory(parent)
+
+
+def test_file_and_directory_symlinks_are_rejected_without_following(tmp_path):
+    with _open_secure() as secure:
+        root = _storage_root()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret = outside / "secret.txt"
+        secret.write_text("outside-secret", encoding="utf-8")
+
+        file_link = root / _name("file-link")
+        directory_link = root / (".pytest-directory-link-" + uuid.uuid4().hex)
+
+        try:
+            os.symlink(secret, file_link)
+            os.symlink(outside, directory_link, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            if file_link.is_symlink():
+                file_link.unlink()
+            if directory_link.is_symlink() or directory_link.exists():
+                os.rmdir(directory_link)
+            pytest.skip(f"Windows symlink creation is unavailable: {exc}")
+
+        try:
+            with pytest.raises(SecureFilesystemError):
+                secure.open_read(file_link.name)
+
+            with pytest.raises(SecureFilesystemError):
+                secure.open_read(directory_link.name + "/secret.txt")
+
+            assert secret.read_text(encoding="utf-8") == "outside-secret"
+            assert not (outside / "escaped.txt").exists()
+        finally:
+            file_link.unlink()
+            os.rmdir(directory_link)
