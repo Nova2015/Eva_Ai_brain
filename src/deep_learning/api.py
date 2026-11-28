@@ -383,6 +383,58 @@ def build_router(auth_dependency) -> APIRouter:
     ):
         return {"ok": True, "models": registry.list_models(owner_id=user_id, workspace_id=workspace_id)}
 
+    @router.post("/models/{model_id}/{version}/predict")
+    async def predict_model(
+        model_id: str,
+        version: int,
+        records: list[dict[str, Any]] = Body(..., embed=True),
+        workspace_id: str = Query("default"),
+        user_id: str = Depends(auth_dependency),
+    ):
+        if not records or len(records) > 500:
+            raise HTTPException(status_code=422, detail="Provide between 1 and 500 prediction records")
+        try:
+            model_record = registry.get_approved_model(
+                model_id, version, owner_id=user_id, workspace_id=workspace_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid model identity or version") from exc
+        except (SecureFilesystemError, OSError) as exc:
+            raise HTTPException(status_code=409, detail="Approved model integrity metadata is unavailable") from exc
+        if model_record is None:
+            raise HTTPException(status_code=404, detail="Approved model version not found")
+        try:
+            relative_artifact = dataset_relative_path(model_record["artifact_path"])
+            with open_dataset_storage() as storage:
+                artifact_bytes = storage.read_bytes(relative_artifact, max_bytes=256 * 1024 * 1024)
+                current_identity, current_sha256 = storage.file_integrity(relative_artifact)
+            expected_identity = model_record["artifact_identity"]
+            if (current_identity.object_type != "file"
+                    or current_identity.backend != expected_identity["backend"]
+                    or current_identity.volume_id != expected_identity["volume_id"]
+                    or current_identity.file_id != expected_identity["file_id"]
+                    or hashlib.sha256(artifact_bytes).hexdigest() != expected_identity["sha256"]
+                    or current_sha256 != expected_identity["sha256"]):
+                raise IdentityMismatchError("Approved model artifact identity or content changed.")
+            import xgboost as xgb
+            booster = xgb.Booster()
+            booster.load_model(bytearray(artifact_bytes))
+            from .worker import _predict_tabular
+            predictions = _predict_tabular(
+                booster, model_record["preprocessing"], records,
+                model_record["task_type"],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except (SecureFilesystemError, IdentityMismatchError, OSError) as exc:
+            raise HTTPException(status_code=409, detail="Approved model artifact failed integrity validation") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail="Approved model could not be loaded safely") from exc
+        return {
+            "ok": True, "model_id": model_id, "version": version,
+            "task_type": model_record["task_type"], "predictions": predictions,
+        }
+
     @router.get("/models/{model_id}/lifecycle-events")
     async def model_lifecycle_events(
         model_id: str,
