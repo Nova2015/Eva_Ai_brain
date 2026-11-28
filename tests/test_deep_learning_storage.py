@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from src.deep_learning.secure_fs import SecureFilesystemError
-from src.deep_learning.storage import SecureStorageDirectory
+from src.deep_learning.storage import SecureStorageDirectory, open_dataset_storage
 
 
 @pytest.fixture
@@ -103,3 +103,18 @@ def test_secure_storage_rejects_read_size_outside_contract(storage_root):
     with SecureStorageDirectory(storage_root) as storage:
         with pytest.raises(ValueError, match="max_bytes"):
             storage.read_bytes(_prefix() + ".bin", max_bytes=-1)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX storage bootstrap test")
+def test_open_dataset_storage_creates_missing_root_securely(tmp_path, monkeypatch):
+    import src.deep_learning.storage as storage_module
+
+    root = tmp_path / "new-storage-parent" / "datasets"
+    monkeypatch.setattr(storage_module, "get_dataset_root", lambda: root)
+
+    with open_dataset_storage() as storage:
+        assert storage.root == root
+        assert root.is_dir()
+        assert (root.stat().st_mode & 0o777) == 0o700
+        storage.atomic_write("bootstrap-check.bin", b"ready")
+        assert storage.read_bytes("bootstrap-check.bin") == b"ready"
