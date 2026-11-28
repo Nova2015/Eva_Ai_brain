@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -163,11 +164,40 @@ def register_import(
     permissions: Optional[dict[str, Any]] = None,
     project_id: Optional[str] = None,
     component_id: Optional[str] = None,
+    content_sha256: Optional[str] = None,
+    content_size_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Register an existing local file as a new, independently identified item."""
-    path = Path(file_path).expanduser().resolve(strict=True)
-    if not path.is_file():
-        raise ValueError("file_path must point to a regular file")
+    """Register a local file, optionally using bytes already verified by the caller."""
+    path = Path(file_path).expanduser()
+    if content_sha256 is None or content_size_bytes is None:
+        path = path.resolve(strict=True)
+        if not path.is_file():
+            raise ValueError("file_path must point to a regular file")
+        digest = sha256_file(path)
+        size = path.stat().st_size
+    else:
+        path = Path(os.path.abspath(os.fspath(path)))
+        try:
+            file_info = os.lstat(path)
+        except OSError as exc:
+            raise ValueError("file_path must point to an existing regular file") from exc
+        if not stat.S_ISREG(file_info.st_mode):
+            raise ValueError("file_path must point to a regular file, not a link")
+        if (
+            not isinstance(content_sha256, str)
+            or len(content_sha256) != 64
+            or any(character not in "0123456789abcdefABCDEF" for character in content_sha256)
+        ):
+            raise ValueError("content_sha256 must be a 64-character hexadecimal digest")
+        if (
+            isinstance(content_size_bytes, bool)
+            or not isinstance(content_size_bytes, int)
+            or content_size_bytes < 0
+        ):
+            raise ValueError("content_size_bytes must be a non-negative integer")
+        digest = content_sha256.lower()
+        size = content_size_bytes
+
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported classification: {classification}")
     for field, value in (("source", source), ("owner_id", owner_id),
@@ -175,8 +205,6 @@ def register_import(
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{field} is required")
 
-    digest = sha256_file(path)
-    size = path.stat().st_size
     now = _now()
     data_id = _data_id()
     permission_data = permissions or {"read": [owner_id], "write": [owner_id]}
