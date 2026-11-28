@@ -210,6 +210,27 @@ class SecureStorageDirectory:
                 os.close(handle)
 
 
+def dataset_relative_path(file_path: str | os.PathLike[str]) -> str:
+    """Map a recorded absolute dataset path to a safe root-relative path."""
+    root = Path(get_dataset_root()).expanduser()
+    candidate = Path(file_path).expanduser()
+    if not root.is_absolute():
+        root = Path.cwd() / root
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+
+    root = Path(os.path.abspath(os.fspath(root)))
+    candidate = Path(os.path.abspath(os.fspath(candidate)))
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError as exc:
+        raise SecureFilesystemError(
+            "Recorded dataset path is outside the configured storage root."
+        ) from exc
+
+    return "/".join(_relative_parts(relative.as_posix()))
+
+
 def open_dataset_storage() -> SecureStorageDirectory:
     """Create the configured dataset root if absent, then open it securely."""
     root = Path(get_dataset_root()).expanduser()
