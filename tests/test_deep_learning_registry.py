@@ -938,3 +938,23 @@ def test_model_registration_rejects_replaced_artifact_identity(tmp_path, monkeyp
     with pytest.raises(Exception, match="identity changed"):
         registry.register_model_and_complete_job(job_id=job["job_id"], model_id=model_id, version=1, dataset_id=dataset["dataset_id"], data_id=dataset["data_id"], owner_id="alice", workspace_id="team-a", model_family="XGBoost", task_type="classification", artifact_path=artifact_path, metrics={"accuracy": 0.9}, preprocessing={}, execution={"actual_device": "cpu"})
     assert registry.list_models(owner_id="alice", workspace_id="team-a") == []
+
+def test_create_model_cannot_bypass_explicit_approval(tmp_path):
+    import pytest
+
+    registry = DeepLearningRegistry(tmp_path / "no-direct-approval.sqlite3")
+    with pytest.raises(ValueError, match="registered as candidates"):
+        registry.create_model(
+            model_id="EVA-MODEL-" + "B" * 32,
+            version=1,
+            dataset_id="EVA-DSET-" + "C" * 32,
+            data_id="EVA-DATA-DIRECT-APPROVAL",
+            owner_id="alice",
+            workspace_id="team-a",
+            model_family="XGBoost",
+            task_type="classification",
+            artifact_path=str(tmp_path / "unverified.json"),
+            metrics={},
+            preprocessing={},
+            status="approved",
+        )
