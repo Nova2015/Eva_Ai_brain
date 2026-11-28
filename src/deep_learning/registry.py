@@ -568,10 +568,14 @@ class DeepLearningRegistry:
         model_id: str,
         version: int,
         identity: FileIdentity,
+        sha256: str,
     ) -> None:
-        """Persist the exact file identity after secure artifact publication."""
+        """Persist the exact file identity and content digest after publication."""
         if not isinstance(identity, FileIdentity) or identity.object_type != "file":
             raise ValueError("A verified regular-file identity is required")
+        if (not isinstance(sha256, str) or len(sha256) != 64
+                or any(char not in "0123456789abcdef" for char in sha256)):
+            raise ValueError("A lowercase SHA-256 artifact digest is required")
         if (
             not isinstance(identity.backend, str)
             or not identity.backend
@@ -609,6 +613,7 @@ class DeepLearningRegistry:
                 "volume_id": identity.volume_id,
                 "file_id": identity.file_id,
                 "object_type": identity.object_type,
+                "sha256": sha256,
             }
             cursor = conn.execute(
                 """UPDATE dl_training_jobs
@@ -1115,9 +1120,13 @@ class DeepLearningRegistry:
             # Re-open the published artifact through the secure storage backend
             # immediately before registration. A stale identity in job metadata
             # must never authorize a missing or replaced filesystem object.
+            expected_sha256 = identity.get("sha256")
+            if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in expected_sha256)):
+                raise ValueError("Published model artifact SHA-256 is missing or invalid")
             relative_artifact = dataset_relative_path(artifact_path)
             with open_dataset_storage() as storage:
-                current_identity = storage.file_identity(relative_artifact)
+                current_identity, current_sha256 = storage.file_integrity(relative_artifact)
             if (
                 current_identity.object_type != "file"
                 or current_identity.backend != identity["backend"]
@@ -1126,6 +1135,10 @@ class DeepLearningRegistry:
             ):
                 raise IdentityMismatchError(
                     "Published model artifact identity changed before registration."
+                )
+            if current_sha256 != expected_sha256:
+                raise IdentityMismatchError(
+                    "Published model artifact content changed before registration."
                 )
             claim = conn.execute(
                 """SELECT job_id FROM dl_artifact_cleanup_claims
@@ -1226,9 +1239,13 @@ class DeepLearningRegistry:
                 or not isinstance(identity.get("file_id"), int)
             ):
                 raise ValueError("Model publication identity is invalid")
+            expected_sha256 = identity.get("sha256")
+            if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in expected_sha256)):
+                raise ValueError("Model artifact SHA-256 is missing or invalid")
             relative_artifact = dataset_relative_path(model["artifact_path"])
             with open_dataset_storage() as storage:
-                current_identity = storage.file_identity(relative_artifact)
+                current_identity, current_sha256 = storage.file_integrity(relative_artifact)
             if (
                 current_identity.object_type != "file"
                 or current_identity.backend != identity["backend"]
@@ -1236,6 +1253,8 @@ class DeepLearningRegistry:
                 or current_identity.file_id != identity["file_id"]
             ):
                 raise IdentityMismatchError("Model artifact identity changed before approval.")
+            if current_sha256 != expected_sha256:
+                raise IdentityMismatchError("Model artifact content changed before approval.")
 
             # Keep one approved version per model identity. The prior version
             # remains registered for audit/rollback, but is no longer active.
