@@ -1049,6 +1049,94 @@ class DeepLearningRegistry:
             updated = conn.execute("SELECT * FROM dl_training_jobs WHERE job_id=?", (job_id,)).fetchone()
         return self._public_job(dict(updated))
 
+    def register_model_and_complete_job(
+        self, *, job_id: str, model_id: str, version: int, dataset_id: str,
+        data_id: str, owner_id: str, workspace_id: str, model_family: str,
+        task_type: str, artifact_path: str, metrics: dict[str, Any],
+        preprocessing: dict[str, Any], execution: dict[str, Any],
+        status: str = "candidate",
+    ) -> dict[str, Any]:
+        """Atomically register a verified artifact and complete its training job."""
+        if not _is_valid_eva_id(model_id, "EVA-MODEL-"):
+            raise ValueError("Invalid model ID")
+        if not _is_valid_eva_id(dataset_id, "EVA-DSET-"):
+            raise ValueError("Invalid dataset ID")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError("Model version must be a positive integer")
+        if not isinstance(artifact_path, str) or not artifact_path:
+            raise ValueError("Model artifact path is required")
+
+        item = {
+            "model_id": model_id, "version": version, "dataset_id": dataset_id,
+            "data_id": data_id, "owner_id": owner_id, "workspace_id": workspace_id,
+            "model_family": model_family, "task_type": task_type,
+            "artifact_path": artifact_path,
+            "metrics_json": json.dumps(metrics, sort_keys=True),
+            "preprocessing_json": json.dumps(preprocessing, sort_keys=True),
+            "status": status, "created_at": _now(),
+        }
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            job = conn.execute(
+                """SELECT dataset_id, data_id, status, metadata_json
+                   FROM dl_training_jobs
+                   WHERE job_id=? AND owner_id=? AND workspace_id=?""",
+                (job_id, owner_id, workspace_id),
+            ).fetchone()
+            if job is None:
+                raise KeyError("Training job not found")
+            if job["status"] != "running" or job["dataset_id"] != dataset_id or job["data_id"] != data_id:
+                raise ValueError("Model registration does not match the running job")
+            metadata = json.loads(job["metadata_json"] or "{}")
+            intent = metadata.get("artifact_intent") or {}
+            identity = metadata.get("artifact_identity") or {}
+            if (
+                intent.get("model_id") != model_id
+                or intent.get("version") != version
+                or intent.get("dataset_id") != dataset_id
+                or intent.get("artifact_path") != artifact_path
+                or identity.get("object_type") != "file"
+                or identity.get("backend") not in {"posix", "windows"}
+            ):
+                raise ValueError("Model artifact does not match its recorded publication identity")
+            claim = conn.execute(
+                """SELECT job_id FROM dl_artifact_cleanup_claims
+                   WHERE model_id=? AND version=? LIMIT 1""",
+                (model_id, version),
+            ).fetchone()
+            if claim:
+                raise RuntimeError("Model artifact cleanup has claimed this model identity")
+            conn.execute(
+                """INSERT INTO dl_models
+                   (model_id,version,dataset_id,data_id,owner_id,workspace_id,
+                    model_family,task_type,artifact_path,metrics_json,
+                    preprocessing_json,status,created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (item["model_id"], item["version"], item["dataset_id"], item["data_id"],
+                 item["owner_id"], item["workspace_id"], item["model_family"],
+                 item["task_type"], item["artifact_path"], item["metrics_json"],
+                 item["preprocessing_json"], item["status"], item["created_at"]),
+            )
+            metadata.update({
+                "model_id": model_id,
+                "model_version": version,
+                "metrics": metrics,
+                "execution": execution,
+            })
+            cursor = conn.execute(
+                """UPDATE dl_training_jobs
+                   SET status='completed', stage='completed', progress=100,
+                       error_code=NULL, updated_at=?, metadata_json=?
+                   WHERE job_id=? AND owner_id=? AND workspace_id=? AND status='running'""",
+                (_now(), json.dumps(metadata, sort_keys=True), job_id, owner_id, workspace_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("Training job completion lost its running-state claim")
+            completed = conn.execute(
+                "SELECT * FROM dl_training_jobs WHERE job_id=?", (job_id,)
+            ).fetchone()
+        return self._public_job(dict(completed))
+
     def create_model(self, *, model_id: str, version: int, dataset_id: str, data_id: str,
                      owner_id: str, workspace_id: str, model_family: str, task_type: str,
                      artifact_path: str, metrics: dict[str, Any],
