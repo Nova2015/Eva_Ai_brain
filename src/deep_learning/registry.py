@@ -1176,6 +1176,8 @@ class DeepLearningRegistry:
             raise ValueError("Model version must be a positive integer")
         if not isinstance(approved_by, str) or not approved_by.strip():
             raise ValueError("An explicit approver identity is required")
+        if approved_by.strip() != owner_id:
+            raise PermissionError("Only the scoped dataset owner may approve this model")
 
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
