@@ -161,6 +161,22 @@ class DeepLearningRegistry:
                     "Registry requires SQLite DELETE journal mode; "
                     f"found {journal_mode!r}."
                 )
+            # Do not allow schema objects in a user-controlled database to
+            # invoke application-defined functions through trusted schema.
+            conn.execute("PRAGMA trusted_schema=OFF")
+            trusted_schema = conn.execute("PRAGMA trusted_schema").fetchone()[0]
+            if int(trusted_schema) != 0:
+                raise SecureFilesystemError(
+                    "Registry requires SQLite trusted_schema=OFF."
+                )
+            # Overwrite deleted cell content where SQLite supports it. This
+            # reduces recovery of removed metadata from free database pages.
+            conn.execute("PRAGMA secure_delete=ON")
+            secure_delete = conn.execute("PRAGMA secure_delete").fetchone()[0]
+            if int(secure_delete) != 1:
+                raise SecureFilesystemError(
+                    "Registry requires SQLite secure_delete=ON."
+                )
             conn.execute("PRAGMA foreign_keys=ON")
             yield conn
             conn.commit()
