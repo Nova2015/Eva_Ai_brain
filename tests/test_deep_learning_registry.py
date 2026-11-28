@@ -483,6 +483,27 @@ def test_registry_rejects_existing_database_with_broad_posix_permissions(tmp_pat
         DeepLearningRegistry(database)
 
 
+def test_registry_rejects_permissions_weakened_after_bootstrap(tmp_path):
+    import os
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    if os.name != "posix":
+        pytest.skip("POSIX file-mode validation test")
+
+    database = tmp_path / "registry-permission-change.sqlite3"
+    registry = DeepLearningRegistry(database)
+    try:
+        database.chmod(0o644)
+        with pytest.raises(
+            SecureFilesystemError, match="group or other-user access"
+        ):
+            with registry.connect():
+                pass
+    finally:
+        registry.close()
+
+
 def test_registry_creates_database_with_private_posix_permissions(tmp_path):
     import os
     import pytest
