@@ -1496,6 +1496,70 @@ class DeepLearningRegistry:
         item.pop("artifact_path", None)
         return item
 
+    def get_approved_model(
+        self, model_id: str, version: int, *, owner_id: str,
+        workspace_id: str,
+    ) -> dict[str, Any] | None:
+        """Return an owner-scoped approved model with verified publication metadata."""
+        if not _is_valid_eva_id(model_id, "EVA-MODEL-"):
+            raise ValueError("Invalid model ID")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError("Model version must be a positive integer")
+        with self.connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM dl_models
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?
+                     AND status='approved'""",
+                (model_id, version, owner_id, workspace_id),
+            ).fetchone()
+            if row is None:
+                return None
+            dataset = conn.execute(
+                """SELECT status, data_id FROM dl_datasets
+                   WHERE dataset_id=? AND owner_id=? AND workspace_id=?""",
+                (row["dataset_id"], owner_id, workspace_id),
+            ).fetchone()
+            if (dataset is None or dataset["status"] != "approved"
+                    or dataset["data_id"] != row["data_id"]):
+                raise SecureFilesystemError(
+                    "Approved model source dataset is no longer approved."
+                )
+            jobs = conn.execute(
+                """SELECT metadata_json FROM dl_training_jobs
+                   WHERE dataset_id=? AND data_id=? AND owner_id=? AND workspace_id=?
+                     AND status='completed' ORDER BY updated_at DESC""",
+                (row["dataset_id"], row["data_id"], owner_id, workspace_id),
+            ).fetchall()
+        publication = None
+        for job in jobs:
+            metadata = json.loads(job["metadata_json"] or "{}")
+            intent = metadata.get("artifact_intent") or {}
+            identity = metadata.get("artifact_identity") or {}
+            if intent.get("model_id") == model_id and intent.get("version") == version:
+                publication = (intent, identity)
+                break
+        if publication is None:
+            raise SecureFilesystemError("Approved model publication provenance is missing.")
+        intent, identity = publication
+        expected_sha256 = identity.get("sha256")
+        if (intent.get("dataset_id") != row["dataset_id"]
+                or intent.get("artifact_path") != row["artifact_path"]
+                or identity.get("object_type") != "file"
+                or identity.get("backend") not in {"posix", "windows"}
+                or isinstance(identity.get("volume_id"), bool)
+                or not isinstance(identity.get("volume_id"), int)
+                or isinstance(identity.get("file_id"), bool)
+                or not isinstance(identity.get("file_id"), int)
+                or not isinstance(expected_sha256, str)
+                or len(expected_sha256) != 64
+                or any(char not in "0123456789abcdef" for char in expected_sha256)):
+            raise SecureFilesystemError("Approved model publication metadata is invalid.")
+        item = dict(row)
+        item["metrics"] = json.loads(item.pop("metrics_json"))
+        item["preprocessing"] = json.loads(item.pop("preprocessing_json"))
+        item["artifact_identity"] = identity
+        return item
+
     def list_models(self, *, owner_id: str, workspace_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute("""SELECT * FROM dl_models
