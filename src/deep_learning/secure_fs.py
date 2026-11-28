@@ -368,6 +368,35 @@ class SecureDirectory:
             object_type=object_type,
         )
 
+    def validate_private_file(self, relative_path: str) -> FileIdentity:
+        """Require an existing regular file owned by this user with private mode."""
+        with self._parent(relative_path) as (parent_fd, name):
+            try:
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=parent_fd,
+                )
+            except OSError as exc:
+                raise SecureFilesystemError(
+                    "Could not securely open private file for validation."
+                ) from exc
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise SecureFilesystemError("Target is not a regular file.")
+                if info.st_uid != os.geteuid():
+                    raise SecureFilesystemError(
+                        "Private file is not owned by this user."
+                    )
+                if stat.S_IMODE(info.st_mode) & 0o077:
+                    raise SecureFilesystemError(
+                        "Private file grants group or other-user access."
+                    )
+                return self._identity_from_stat(info)
+            finally:
+                os.close(fd)
+
     def verify_directory(self, relative_path: str) -> FileIdentity:
         """Verify one existing private directory without following links."""
         with self._parent(relative_path) as (parent_fd, name):
