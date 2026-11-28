@@ -112,11 +112,10 @@ def _extract_pdf(
     pages: list[dict[str, Any]] = []
     tables: list[list[Any]] = []
     images: list[dict[str, Any]] = []
-    safe_assets_dir = None
-    if assets_dir is not None:
-        safe_assets_dir = validate_path(assets_dir, directory=True)
-        safe_assets_dir.mkdir(parents=True, exist_ok=True)
-        safe_assets_dir = validate_path(safe_assets_dir, must_exist=True, directory=True)
+    if assets_dir is not None and asset_writer is None:
+        raise SecureFilesystemError(
+            "PDF assets must be published through the secure asset_writer."
+        )
     try:
         from pypdf import PdfReader
         reader = PdfReader(io.BytesIO(source_bytes), strict=False)
@@ -162,9 +161,7 @@ def _extract_pdf(
                         pages[index] = {"page": index+1, "text": ocr, "extraction": "ocr"}
             except ImportError:
                 warnings.append("Scanned PDF OCR unavailable: install Pillow and pytesseract with local Tesseract.")
-        if safe_assets_dir is not None or asset_writer is not None:
-            if safe_assets_dir is not None:
-                validate_path(safe_assets_dir, must_exist=True, directory=True)
+        if asset_writer is not None:
             total_bytes = 0
             for page_index, page in enumerate(document[:MAX_PDF_PAGES]):
                 for image_index, image_info in enumerate(page.get_images(full=True)):
@@ -183,12 +180,7 @@ def _extract_pdf(
                         warnings.append(f"Skipped invalid/oversized PDF image on page {page_index+1}.")
                         continue
                     asset_name = f"page_{page_index+1:03d}_image_{image_index+1:03d}.{extension}"
-                    if asset_writer is not None:
-                        asset_writer(asset_name, image_bytes)
-                    else:
-                        asset_path = validate_path(safe_assets_dir / asset_name)
-                        validate_path(safe_assets_dir, must_exist=True, directory=True)
-                        asset_path.write_bytes(image_bytes)
+                    asset_writer(asset_name, image_bytes)
                     total_bytes += len(image_bytes)
                     images.append({"page": page_index+1, "asset_name": asset_name,
                                    "width": width, "height": height, "format": extension,
@@ -227,8 +219,10 @@ def process_dataset(
         source = Path(source_name)
         raw_bytes = source_bytes
 
-    if assets_dir is not None:
-        assets_dir = validate_path(assets_dir, directory=True)
+    if assets_dir is not None and asset_writer is None:
+        raise SecureFilesystemError(
+            "PDF assets must be published through the secure asset_writer."
+        )
     suffix = Path(source_name).suffix.lower()
     warnings: list[str] = []
     text_parts: list[dict[str, Any]] = []
