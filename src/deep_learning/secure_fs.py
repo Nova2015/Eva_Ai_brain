@@ -350,6 +350,28 @@ class SecureDirectory:
             object_type=object_type,
         )
 
+    def verify_directory(self, relative_path: str) -> FileIdentity:
+        """Verify one existing private directory without following links."""
+        with self._parent(relative_path) as (parent_fd, name):
+            try:
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=parent_fd,
+                )
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise SecureFilesystemError(
+                        "Target is not a safe directory."
+                    ) from exc
+                raise
+
+            try:
+                _check_private_directory(fd)
+                return self._identity_from_stat(os.fstat(fd))
+            finally:
+                os.close(fd)
+
     def get_identity(self, relative_path: str) -> FileIdentity:
         """Return identity after opening the object without following symlinks."""
         with self._parent(relative_path) as (parent_fd, name):
