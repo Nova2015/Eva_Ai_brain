@@ -529,3 +529,26 @@ def test_recovery_does_not_delete_replacement_artifact_identity(
         ).fetchone()
     metadata = json.loads(row["metadata_json"])
     assert metadata["artifact_cleanup"]["status"] == "blocked_identity_mismatch"
+
+def test_recovery_skips_malformed_process_identity_without_crashing(tmp_path):
+    registry, _dataset, job = _running_job(tmp_path)
+    _make_heartbeat_stale(registry, job["job_id"])
+    with registry.connect() as conn:
+        conn.execute(
+            "UPDATE dl_training_jobs SET worker_pid=?, worker_process_started_at=? WHERE job_id=?",
+            ("not-a-pid", "not-a-start-time", job["job_id"]),
+        )
+
+    assert registry.recover_stale_jobs(stale_after_seconds=1) == []
+    current = registry.get_job(
+        job["job_id"], owner_id="owner", workspace_id="workspace"
+    )
+    assert current["status"] == "running"
+
+
+def test_process_liveness_rejects_invalid_pid_and_non_finite_start_time():
+    assert registry_module._is_recorded_process_alive(0, 1.0) is None
+    assert registry_module._is_recorded_process_alive(-1, 1.0) is None
+    assert registry_module._is_recorded_process_alive(os.getpid(), float("nan")) is None
+    assert registry_module._is_recorded_process_alive(os.getpid(), float("inf")) is None
+
