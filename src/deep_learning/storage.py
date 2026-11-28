@@ -186,10 +186,18 @@ class SecureStorageDirectory:
                 os.close(handle)
         return b"".join(chunks)
 
-    def delete_file(self, relative_path: str | os.PathLike[str]) -> None:
+    def delete_file(
+        self,
+        relative_path: str | os.PathLike[str],
+        *,
+        expected_identity=None,
+    ) -> None:
         self._ensure_open()
         _relative_parts(relative_path)
-        self._backend.delete_file(relative_path)
+        self._backend.delete_file(
+            relative_path,
+            expected_identity=expected_identity,
+        )
 
     def delete_directory(self, relative_path: str | os.PathLike[str]) -> None:
         """Delete one empty directory through the native secure backend."""
