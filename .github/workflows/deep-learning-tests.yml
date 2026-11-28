@@ -22,6 +22,8 @@ on:
     paths:
       - "src/deep_learning/**"
       - "src/data_governance/**"
+      - "src/providers.py"
+      - "src/test_providers.py"
       - "tests/test_deep_learning_*.py"
       - ".github/workflows/deep-learning-tests.yml"
 
