@@ -1,8 +1,10 @@
+import hashlib
 import os
 from pathlib import Path
 
 import pytest
 
+from src.deep_learning.storage import SecureStorageDirectory
 from src.deep_learning.secure_fs import (
     SecureDirectory,
     SecureFilesystemError,
@@ -19,6 +21,16 @@ def secure_root(tmp_path):
     root.mkdir(mode=0o700)
     root.chmod(0o700)
     return root
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_storage_file_integrity_uses_secure_handle_and_sha256(secure_root):
+    with SecureStorageDirectory(secure_root) as storage:
+        storage.atomic_write("artifact.bin", b"eva-model-artifact")
+        identity, digest = storage.file_integrity("artifact.bin")
+        assert identity.object_type == "file"
+        assert identity.backend == "posix"
+        assert digest == hashlib.sha256(b"eva-model-artifact").hexdigest()
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX backend test")
