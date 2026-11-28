@@ -48,3 +48,19 @@ def test_xlsx_datetime_cells_are_json_serializable(tmp_path):
     result = process_dataset(source)
     encoded = json.dumps(result, ensure_ascii=False)
     assert "2026-11-23T10:30:00" in encoded
+
+
+def test_csv_processing_accepts_bytes_from_secure_storage():
+    import hashlib
+
+    payload = b"part_id,diameter,defect\\nA-1,12.5,no\\nA-2,13.0,yes\\nA-3,,no\\n"
+    result = process_dataset(
+        "memory.csv",
+        source_bytes=payload,
+        source_name="memory.csv",
+    )
+
+    assert result["source_name"] == "memory.csv"
+    assert result["source_type"] == ".csv"
+    assert result["source_sha256"] == hashlib.sha256(payload).hexdigest()
+    assert result["tables"][0][1] == ["A-1", "12.5", "no"]
