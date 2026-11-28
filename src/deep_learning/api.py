@@ -134,38 +134,39 @@ def build_router(auth_dependency) -> APIRouter:
         if governed.get("sha256") != dataset["sha256"] or int(governed.get("version", 0)) != int(dataset["source_version"]):
             raise HTTPException(status_code=409, detail="Dataset source revision changed; revalidate before preparation")
         try:
-            source_path = validate_path(dataset["file_path"], must_exist=True, regular_file=True)
-        except PathSecurityError as exc:
+            source_bytes = _read_dataset_bytes(dataset["file_path"])
+        except (SecureFilesystemError, OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail="Dataset source path is unsafe or missing") from exc
-        from .processor import process_dataset, sha256_file
-        if sha256_file(source_path) != dataset["sha256"]:
+        if hashlib.sha256(source_bytes).hexdigest() != dataset["sha256"]:
             raise HTTPException(status_code=409, detail="Dataset file integrity check failed")
+
+        from .processor import process_dataset
+        source_name = Path(dataset["file_path"]).name
+        artifact_dir = f"processed/{dataset_id}"
         try:
-            dataset_root = validate_path(get_dataset_root(), directory=True)
-            processed_dir = validate_path(dataset_root / "processed", directory=True)
-            processed_dir.mkdir(parents=True, exist_ok=True)
-            processed_dir = validate_path(processed_dir, must_exist=True, directory=True)
-            artifact_dir = validate_path(processed_dir / dataset_id, directory=True)
-            artifact_dir.mkdir(parents=True, exist_ok=True)
-            artifact_dir = validate_path(artifact_dir, must_exist=True, directory=True)
-            prepared = process_dataset(source_path, assets_dir=artifact_dir / "assets")
-        except PathSecurityError as exc:
-            raise HTTPException(status_code=409, detail="Dataset preparation path is unsafe") from exc
+            with open_dataset_storage() as storage:
+                storage.ensure_directory_tree(artifact_dir + "/assets")
+                prepared = process_dataset(
+                    source_name,
+                    source_bytes=source_bytes,
+                    source_name=source_name,
+                    asset_writer=lambda name, data: storage.atomic_write(
+                        artifact_dir + "/assets/" + name,
+                        data,
+                        replace=True,
+                    ),
+                )
+                storage.atomic_write(
+                    artifact_dir + "/prepared.json",
+                    json.dumps(prepared, ensure_ascii=False).encode("utf-8"),
+                    replace=True,
+                )
+        except SecureFilesystemError as exc:
+            raise HTTPException(status_code=409, detail="Dataset preparation storage is unsafe") from exc
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"Dataset preparation failed: {type(exc).__name__}")
         if prepared["source_sha256"] != dataset["sha256"]:
             raise HTTPException(status_code=409, detail="Dataset changed during preparation")
-        artifact_path = validate_path(artifact_dir / "prepared.json")
-        temporary_path = validate_path(artifact_dir / "prepared.json.tmp")
-        import json
-        try:
-            validate_path(artifact_dir, must_exist=True, directory=True)
-            temporary_path.write_text(json.dumps(prepared, ensure_ascii=False), encoding="utf-8")
-            validate_path(temporary_path, must_exist=True, regular_file=True)
-            validate_path(artifact_path)
-            temporary_path.replace(artifact_path)
-        except PathSecurityError as exc:
-            raise HTTPException(status_code=409, detail="Prepared artifact path is unsafe") from exc
         summary = prepared["profile"]
         registry.update_dataset_metadata(
             dataset_id, owner_id=user_id, workspace_id=workspace_id,
