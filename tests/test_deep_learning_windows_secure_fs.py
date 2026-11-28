@@ -531,7 +531,8 @@ def test_mkdir_exclusive_rolls_back_on_real_close_cleanup_failure(monkeypatch):
     ):
         secure.mkdir_exclusive("datasets")
 
-    assert secure._orphan_handles == [wintypes.HANDLE(222)]
+    assert len(secure._orphan_handles) == 1
+    assert secure._orphan_handles[0].value == 222
     assert deleted == [("datasets", identity)]
 
 
