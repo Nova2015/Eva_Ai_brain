@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from src.deep_learning.registry import DeepLearningRegistry
+from src.deep_learning.storage import open_dataset_storage
 from src.deep_learning.worker import _WorkerHeartbeat
 
 job_id, dataset_id, ready_path = sys.argv[1:4]
@@ -35,25 +36,24 @@ heartbeat.start()
 
 # Persist the exact artifact intent before writing the artifact.
 model_id = "EVA-MODEL-" + ("C" * 32)
-dataset_root = Path(os.environ["EVA_DL_DATASET_DIR"])
-artifact_dir = dataset_root / "processed" / dataset_id
-artifact_path = artifact_dir / f"{model_id}_v1.json"
+artifact_relative = f"processed/{dataset_id}/{model_id}_v1.json"
 
-registry.record_artifact_intent(
-    job_id,
-    owner_id="crash-test-owner",
-    workspace_id="crash-test-workspace",
-    dataset_id=dataset_id,
-    model_id=model_id,
-    version=1,
-    artifact_path=str(artifact_path),
-)
-
-artifact_dir.mkdir(parents=True, exist_ok=True)
-artifact_path.write_text(
-    json.dumps({"synthetic": True, "model_id": model_id}),
-    encoding="utf-8",
-)
+with open_dataset_storage() as storage:
+    storage.ensure_directory_tree(f"processed/{dataset_id}")
+    artifact_path = storage.root / artifact_relative
+    registry.record_artifact_intent(
+        job_id,
+        owner_id="crash-test-owner",
+        workspace_id="crash-test-workspace",
+        dataset_id=dataset_id,
+        model_id=model_id,
+        version=1,
+        artifact_path=str(artifact_path),
+    )
+    storage.atomic_write(
+        artifact_relative,
+        json.dumps({"synthetic": True, "model_id": model_id}).encode("utf-8"),
+    )
 
 Path(ready_path).write_text(str(os.getpid()), encoding="utf-8")
 
