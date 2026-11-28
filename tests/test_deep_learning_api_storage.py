@@ -94,3 +94,20 @@ def test_upload_endpoint_stores_bytes_securely_and_registers_governance(
     assert governed["sha256"] == hashlib.sha256(payload).hexdigest()
     assert governed["size_bytes"] == len(payload)
     assert governed["training_approval"] == "pending"
+
+    prepare_route = next(
+        item for item in router.routes
+        if item.path == "/training/datasets/{dataset_id}/prepare"
+        and "POST" in item.methods
+    )
+    prepared_response = asyncio.run(
+        prepare_route.endpoint(
+            dataset_id=dataset["dataset_id"],
+            workspace_id="engineering",
+            user_id="alice",
+        )
+    )
+    assert prepared_response["preparation_status"] == "completed"
+    prepared = _read_prepared_data(dataset["dataset_id"])
+    assert prepared["source_sha256"] == hashlib.sha256(payload).hexdigest()
+    assert prepared["tables"][0][1] == ["A-1", "12.5"]
