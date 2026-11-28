@@ -794,60 +794,58 @@ def test_cleanup_pending_artifacts_preserves_verified_recovery_gate(tmp_path):
 
     assert calls == [(job["job_id"], True)]
 
-def test_model_registration_rolls_back_when_job_completion_fails(tmp_path):
-    import json
+def test_model_registration_rolls_back_when_job_completion_fails(tmp_path, monkeypatch):
     import pytest
+    from src.deep_learning import registry as registry_module
+    from src.deep_learning import storage as storage_module
 
+    storage_root = tmp_path / "dataset-storage"
+    monkeypatch.setattr(registry_module, "get_dataset_root", lambda: storage_root)
+    monkeypatch.setattr(storage_module, "get_dataset_root", lambda: storage_root)
     registry = DeepLearningRegistry(tmp_path / "atomic-finalize.sqlite3")
-    dataset = registry.create_dataset(
-        data_id="EVA-DATA-ATOMIC", owner_id="alice", workspace_id="team-a",
-        file_name="train.csv", file_path=str(tmp_path / "train.csv"),
-        file_type=".csv", size_bytes=10, sha256="a" * 64,
-        classification="internal",
-    )
-    job = registry.approve_dataset(
-        dataset["dataset_id"], owner_id="alice", workspace_id="team-a",
-        device="cpu", environment="local",
-    )
+    dataset = registry.create_dataset(data_id="EVA-DATA-ATOMIC", owner_id="alice", workspace_id="team-a", file_name="train.csv", file_path=str(tmp_path / "train.csv"), file_type=".csv", size_bytes=10, sha256="a" * 64, classification="internal")
+    job = registry.approve_dataset(dataset["dataset_id"], owner_id="alice", workspace_id="team-a", device="cpu", environment="local")
     assert registry.claim_job(job["job_id"], owner_id="alice", workspace_id="team-a")
     model_id = "EVA-MODEL-" + "F" * 32
-    artifact_path = str(tmp_path / "published.json")
+    relative = "processed/{}/{}_v1.json".format(dataset["dataset_id"], model_id)
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree("processed/" + dataset["dataset_id"])
+        storage.atomic_write(relative, b"verified-model-artifact")
+        artifact_identity = storage.file_identity(relative)
+        artifact_path = str(storage.root / relative)
+    registry.record_artifact_intent(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, artifact_path=artifact_path)
+    registry.record_artifact_identity(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, identity=artifact_identity)
     with registry.connect() as conn:
-        row = conn.execute(
-            "SELECT metadata_json FROM dl_training_jobs WHERE job_id=?",
-            (job["job_id"],),
-        ).fetchone()
-        metadata = json.loads(row["metadata_json"] or "{}")
-        metadata["artifact_intent"] = {
-            "model_id": model_id, "version": 1,
-            "dataset_id": dataset["dataset_id"],
-            "artifact_path": artifact_path,
-        }
-        metadata["artifact_identity"] = {
-            "backend": "posix", "volume_id": 1,
-            "file_id": 2, "object_type": "file",
-        }
-        conn.execute(
-            "UPDATE dl_training_jobs SET metadata_json=? WHERE job_id=?",
-            (json.dumps(metadata), job["job_id"]),
-        )
-        conn.execute(
-            """CREATE TRIGGER reject_completion BEFORE UPDATE OF status ON dl_training_jobs
-               WHEN NEW.status='completed'
-               BEGIN SELECT RAISE(ABORT, 'synthetic completion failure'); END"""
-        )
-
+        conn.execute("CREATE TRIGGER reject_completion BEFORE UPDATE OF status ON dl_training_jobs WHEN NEW.status='completed' BEGIN SELECT RAISE(ABORT, 'synthetic completion failure'); END")
     with pytest.raises(Exception, match="synthetic completion failure"):
-        registry.register_model_and_complete_job(
-            job_id=job["job_id"], model_id=model_id, version=1,
-            dataset_id=dataset["dataset_id"], data_id=dataset["data_id"],
-            owner_id="alice", workspace_id="team-a", model_family="XGBoost",
-            task_type="classification", artifact_path=artifact_path,
-            metrics={"accuracy": 0.9}, preprocessing={},
-            execution={"actual_device": "cpu"},
-        )
-
+        registry.register_model_and_complete_job(job_id=job["job_id"], model_id=model_id, version=1, dataset_id=dataset["dataset_id"], data_id=dataset["data_id"], owner_id="alice", workspace_id="team-a", model_family="XGBoost", task_type="classification", artifact_path=artifact_path, metrics={"accuracy": 0.9}, preprocessing={}, execution={"actual_device": "cpu"})
     assert registry.list_models(owner_id="alice", workspace_id="team-a") == []
     current = registry.get_job(job["job_id"], owner_id="alice", workspace_id="team-a")
     assert current["status"] == "running"
 
+
+def test_model_registration_rejects_replaced_artifact_identity(tmp_path, monkeypatch):
+    import pytest
+    from src.deep_learning import registry as registry_module
+    from src.deep_learning import storage as storage_module
+    storage_root = tmp_path / "dataset-storage"
+    monkeypatch.setattr(registry_module, "get_dataset_root", lambda: storage_root)
+    monkeypatch.setattr(storage_module, "get_dataset_root", lambda: storage_root)
+    registry = DeepLearningRegistry(tmp_path / "artifact-replacement.sqlite3")
+    dataset = registry.create_dataset(data_id="EVA-DATA-REPLACED", owner_id="alice", workspace_id="team-a", file_name="train.csv", file_path=str(tmp_path / "train.csv"), file_type=".csv", size_bytes=10, sha256="b" * 64, classification="internal")
+    job = registry.approve_dataset(dataset["dataset_id"], owner_id="alice", workspace_id="team-a", device="cpu", environment="local")
+    assert registry.claim_job(job["job_id"], owner_id="alice", workspace_id="team-a")
+    model_id = "EVA-MODEL-" + "A" * 32
+    relative = "processed/{}/{}_v1.json".format(dataset["dataset_id"], model_id)
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree("processed/" + dataset["dataset_id"])
+        storage.atomic_write(relative, b"original-artifact")
+        original_identity = storage.file_identity(relative)
+        artifact_path = str(storage.root / relative)
+    registry.record_artifact_intent(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, artifact_path=artifact_path)
+    registry.record_artifact_identity(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, identity=original_identity)
+    with open_dataset_storage() as storage:
+        storage.atomic_write(relative, b"replacement-artifact", replace=True)
+    with pytest.raises(Exception, match="identity changed"):
+        registry.register_model_and_complete_job(job_id=job["job_id"], model_id=model_id, version=1, dataset_id=dataset["dataset_id"], data_id=dataset["data_id"], owner_id="alice", workspace_id="team-a", model_family="XGBoost", task_type="classification", artifact_path=artifact_path, metrics={"accuracy": 0.9}, preprocessing={}, execution={"actual_device": "cpu"})
+    assert registry.list_models(owner_id="alice", workspace_id="team-a") == []
