@@ -177,6 +177,15 @@ class DeepLearningRegistry:
                 raise SecureFilesystemError(
                     "Registry requires SQLite secure_delete=ON."
                 )
+            # Keep SQLite temporary tables and sort structures in memory
+            # rather than creating temporary files that may contain private
+            # dataset or job metadata.
+            conn.execute("PRAGMA temp_store=MEMORY")
+            temp_store = conn.execute("PRAGMA temp_store").fetchone()[0]
+            if int(temp_store) != 2:
+                raise SecureFilesystemError(
+                    "Registry requires SQLite temp_store=MEMORY."
+                )
             conn.execute("PRAGMA foreign_keys=ON")
             yield conn
             conn.commit()
