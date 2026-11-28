@@ -5,6 +5,7 @@ on:
     branches:
       - feat/engineering-core-foundation
       - feat/deep-learning-worker-crash-recovery
+      - feat/deep-learning-secure-filesystem
     paths:
       - "src/deep_learning/**"
       - "src/data_governance/**"
@@ -15,6 +16,7 @@ on:
       - main
       - feat/engineering-core-foundation
       - feat/deep-learning-worker-crash-recovery
+      - feat/deep-learning-secure-filesystem
     paths:
       - "src/deep_learning/**"
       - "src/data_governance/**"
