@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 from .config import get_dataset_root, get_registry_db_path
 from .path_security import _is_unsafe_path_entry, validate_path
+from .secure_fs import SecureFilesystemError
+from .storage import dataset_relative_path, open_dataset_storage
 
 
 
@@ -511,11 +513,16 @@ class DeepLearningRegistry:
             expected_resolved = expected.resolve(strict=False)
             dataset_resolved = dataset_dir.resolve(strict=False)
             recorded_resolved = recorded_candidate.resolve(strict=False)
+            relative_artifact_path = dataset_relative_path(recorded_path)
+            expected_relative_path = (
+                f"processed/{dataset_id}/{model_id}_v{version}.json"
+            )
 
             if (
                 recorded_resolved != expected_resolved
                 or expected_resolved.parent != dataset_resolved
                 or expected_resolved.name != f"{model_id}_v{version}.json"
+                or relative_artifact_path != expected_relative_path
             ):
                 self._set_artifact_cleanup_state(job_id, "blocked_unsafe_path")
                 return "blocked_unsafe_path"
@@ -622,9 +629,13 @@ class DeepLearningRegistry:
                 self._set_artifact_cleanup_state(job_id, "blocked_unsafe_path")
                 return "blocked_unsafe_path"
 
-            artifact_existed = expected.exists()
-            expected.unlink(missing_ok=True)
-            state = "removed" if artifact_existed else "removed_or_missing"
+            try:
+                with open_dataset_storage() as storage:
+                    storage.delete_file(relative_artifact_path)
+            except FileNotFoundError:
+                state = "removed_or_missing"
+            else:
+                state = "removed"
             self._set_artifact_cleanup_state(job_id, state)
             return state
 
