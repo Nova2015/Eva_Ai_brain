@@ -381,6 +381,16 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
             )
             artifact_bytes = bytes(model.save_raw(raw_format="json"))
             storage.atomic_write(artifact_relative, artifact_bytes)
+            artifact_identity = storage.file_identity(artifact_relative)
+            registry.record_artifact_identity(
+                job_id,
+                owner_id=owner_id,
+                workspace_id=workspace_id,
+                dataset_id=dataset["dataset_id"],
+                model_id=model_id,
+                version=version,
+                identity=artifact_identity,
+            )
 
         registry.update_job(
             job_id, owner_id=owner_id, workspace_id=workspace_id,
