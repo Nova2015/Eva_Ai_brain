@@ -556,3 +556,44 @@ def test_registry_enforces_hardened_sqlite_connection_pragmas(tmp_path):
             assert connection.execute("PRAGMA temp_store").fetchone()[0] == 2
     finally:
         registry.close()
+
+
+
+def test_registry_rejects_database_with_foreign_application_id(tmp_path):
+    import sqlite3
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    database = tmp_path / "foreign-application.sqlite3"
+    registry = DeepLearningRegistry(database)
+    registry.close()
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("PRAGMA application_id=12345")
+
+    with pytest.raises(
+        SecureFilesystemError, match="different application"
+    ):
+        DeepLearningRegistry(database)
+
+
+def test_registry_rejects_unrecognized_existing_database_tables(tmp_path):
+    import sqlite3
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    database = tmp_path / "foreign-schema.sqlite3"
+    registry = DeepLearningRegistry(database)
+    registry.close()
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE dl_artifact_cleanup_claims")
+        connection.execute("DROP TABLE dl_models")
+        connection.execute("DROP TABLE dl_training_jobs")
+        connection.execute("DROP TABLE dl_datasets")
+        connection.execute("CREATE TABLE unrelated_application_data (value TEXT)")
+
+    with pytest.raises(
+        SecureFilesystemError, match="non-EVA tables"
+    ):
+        DeepLearningRegistry(database)
