@@ -130,6 +130,25 @@ def test_model_rollback_restores_verified_superseded_version_and_audits(tmp_path
     assert all(event["actor_id"] == "alice" for event in events)
 
 
+def test_model_approval_rejects_modified_artifact_content(tmp_path, monkeypatch):
+    import pytest
+    from src.deep_learning.secure_fs import IdentityMismatchError
+
+    registry, model_id, relative = _make_candidate_model_for_approval(
+        tmp_path, monkeypatch, suffix="HASHMISMATCH"
+    )
+    with open_dataset_storage() as storage:
+        artifact_path = storage.root / relative
+    original_identity = artifact_path.stat().st_ino
+    artifact_path.write_bytes(b"modified-content-same-file")
+    assert artifact_path.stat().st_ino == original_identity
+
+    with pytest.raises(IdentityMismatchError, match="content changed"):
+        registry.approve_model(
+            model_id, 1, owner_id="alice", workspace_id="team-a", approved_by="alice"
+        )
+
+
 def test_model_approval_requires_explicit_actor_and_records_approval(tmp_path, monkeypatch):
     import pytest
 
