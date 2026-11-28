@@ -629,6 +629,27 @@ class WindowsSecureDirectory:
                     self._validate_root_dacl(child)
                     parent = child
 
+                # Re-resolve nested parents from the pinned root before
+                # opening the leaf. This rejects a parent moved or replaced
+                # while the first path traversal was in progress.
+                if len(parts) > 1:
+                    check_parent = self._handles[-1]
+                    for component in parts[:-1]:
+                        check_child = self._nt_open(
+                            component,
+                            check_parent,
+                            directory=True,
+                        )
+                        temporary_handles.append(check_child)
+                        self._inspect_directory(check_child)
+                        self._validate_root_dacl(check_child)
+                        check_parent = check_child
+
+                    if self._identity(parent) != self._identity(check_parent):
+                        raise IdentityMismatchError(
+                            "Parent directory identity changed during file path resolution."
+                        )
+
                 file_handle = self._nt_open(
                     parts[-1],
                     parent,
