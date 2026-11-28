@@ -65,3 +65,27 @@ except TimeoutError:
             check=False,
         )
     assert child.returncode == 0, child.stdout + child.stderr
+
+
+
+def test_gpu_coordinator_releases_slot_after_process_crash(monkeypatch, tmp_path):
+    _configure_private_registry(monkeypatch, tmp_path)
+    child_code = """
+import os
+from src.deep_learning.gpu_coordinator import gpu_resource_reservation
+with gpu_resource_reservation(timeout=2):
+    os._exit(0)
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", child_code],
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+
+    # os._exit bypasses Python context-manager cleanup; the OS must release it.
+    with gpu_resource_reservation(timeout=1):
+        pass
