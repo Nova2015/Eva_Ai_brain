@@ -907,18 +907,29 @@ class DeepLearningRegistry:
             return "pending"
 
     def cleanup_pending_artifacts(self) -> None:
-        """Retry cleanup only for recovered jobs with verified dead processes."""
+        """Retry durable cleanup for failed jobs without weakening crash recovery.
+
+        A failed job cannot resume model publication. Its persisted cleanup intent
+        is therefore sufficient for retry after a worker crash. Jobs marked as
+        WorkerProcessLost additionally retain the verified-dead-process check.
+        """
         with self.connect() as conn:
             rows = conn.execute(
-                """SELECT job_id
-                   FROM dl_training_jobs
-                   WHERE status='failed' AND error_code='WorkerProcessLost'"""
+                """SELECT job_id, error_code, metadata_json
+                   FROM dl_training_jobs WHERE status='failed'"""
             ).fetchall()
 
         for row in rows:
             try:
+                metadata = json.loads(row["metadata_json"] or "{}")
+                cleanup = metadata.get("artifact_cleanup") or {}
+                if cleanup.get("status") not in {"pending", "retry"}:
+                    continue
                 self.cleanup_failed_job_artifact(
-                    row["job_id"], require_verified_recovery=True
+                    row["job_id"],
+                    require_verified_recovery=(
+                        row["error_code"] == "WorkerProcessLost"
+                    ),
                 )
             except Exception:
                 # One damaged row or transient DB error must not stop other jobs.
