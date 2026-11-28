@@ -1237,6 +1237,14 @@ class DeepLearningRegistry:
             ):
                 raise IdentityMismatchError("Model artifact identity changed before approval.")
 
+            # Keep one approved version per model identity. The prior version
+            # remains registered for audit/rollback, but is no longer active.
+            conn.execute(
+                """UPDATE dl_models SET status='superseded'
+                   WHERE model_id=? AND owner_id=? AND workspace_id=?
+                     AND status='approved' AND version<>?""",
+                (model_id, owner_id, workspace_id, version),
+            )
             approved_at = _now()
             cursor = conn.execute(
                 """UPDATE dl_models SET status='approved', approved_by=?, approved_at=?
