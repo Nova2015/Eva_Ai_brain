@@ -554,7 +554,7 @@ class WindowsSecureDirectory:
         if not isinstance(raw, str) or not raw or "\x00" in raw:
             raise SecureFilesystemError("Invalid relative file path.")
 
-        if raw.startswith("/") or "\\" in raw:
+        if raw.startswith("/") or "\\" in raw or ":" in raw:
             raise SecureFilesystemError(
                 "Absolute or non-portable file path rejected."
             )
