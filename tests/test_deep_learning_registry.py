@@ -381,3 +381,61 @@ def test_new_job_can_be_queued_after_previous_job_failed(tmp_path):
         ).fetchone()
 
     assert json.loads(row["metadata_json"])["failure_message"] == "first attempt failed"
+
+
+def test_registry_securely_creates_missing_parent_directories(tmp_path):
+    database = tmp_path / "private" / "registry dir" / "registry.sqlite3"
+    registry = DeepLearningRegistry(database)
+    assert database.is_file()
+    assert registry._storage.file_identity(database.name) == registry._db_identity
+
+
+def test_registry_rejects_database_symlink(tmp_path):
+    import os
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    if os.name == "nt":
+        pytest.skip("Symlink creation requires platform-specific Windows privileges.")
+
+    target = tmp_path / "target.sqlite3"
+    target.write_bytes(b"not a registry")
+    database = tmp_path / "registry.sqlite3"
+    database.symlink_to(target)
+
+    with pytest.raises(SecureFilesystemError):
+        DeepLearningRegistry(database)
+
+
+def test_registry_detects_database_replacement_after_bootstrap(tmp_path):
+    import os
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    if os.name == "nt":
+        pytest.skip("Symlink creation requires platform-specific Windows privileges.")
+
+    database = tmp_path / "registry.sqlite3"
+    registry = DeepLearningRegistry(database)
+    database.unlink()
+    target = tmp_path / "replacement.sqlite3"
+    target.write_bytes(b"replacement")
+    database.symlink_to(target)
+
+    with pytest.raises(SecureFilesystemError):
+        with registry.connect():
+            pass
+
+
+def test_registry_does_not_recreate_database_removed_after_bootstrap(tmp_path):
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    database = tmp_path / "registry.sqlite3"
+    registry = DeepLearningRegistry(database)
+    database.unlink()
+
+    with pytest.raises(SecureFilesystemError):
+        with registry.connect():
+            pass
+    assert not database.exists()
