@@ -556,3 +556,22 @@ def test_mkdir_exclusive_preserves_validation_error_if_rollback_fails(monkeypatc
 
     cleanup_errors = getattr(caught.value, "_eva_cleanup_errors", [])
     assert any("rollback failed" in str(error) for error in cleanup_errors)
+
+
+def test_mkdir_exclusive_rolls_back_when_parent_handle_cleanup_fails(monkeypatch):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+
+    @contextmanager
+    def parent_handle(relative_path, *, directory_access=0):
+        yield "datasets", wintypes.HANDLE(111)
+        raise SecureFilesystemUnavailable("parent handle cleanup failed")
+
+    monkeypatch.setattr(secure, "_parent_handle", parent_handle)
+
+    with pytest.raises(
+        SecureFilesystemUnavailable,
+        match="parent handle cleanup failed",
+    ):
+        secure.mkdir_exclusive("datasets")
+
+    assert deleted == [("datasets", identity)]
