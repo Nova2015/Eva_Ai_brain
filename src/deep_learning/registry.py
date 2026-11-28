@@ -568,14 +568,11 @@ class DeepLearningRegistry:
         model_id: str,
         version: int,
         identity: FileIdentity,
-        sha256: str,
+        sha256: str | None = None,
     ) -> None:
-        """Persist the exact file identity and content digest after publication."""
+        """Persist file identity and a securely measured content digest."""
         if not isinstance(identity, FileIdentity) or identity.object_type != "file":
             raise ValueError("A verified regular-file identity is required")
-        if (not isinstance(sha256, str) or len(sha256) != 64
-                or any(char not in "0123456789abcdef" for char in sha256)):
-            raise ValueError("A lowercase SHA-256 artifact digest is required")
         if (
             not isinstance(identity.backend, str)
             or not identity.backend
@@ -607,6 +604,18 @@ class DeepLearningRegistry:
                 or intent.get("dataset_id") != dataset_id
             ):
                 raise ValueError("Artifact identity does not match the recorded intent")
+
+            if sha256 is None:
+                relative_artifact = dataset_relative_path(intent.get("artifact_path", ""))
+                with open_dataset_storage() as storage:
+                    measured_identity, sha256 = storage.file_integrity(relative_artifact)
+                if measured_identity != identity:
+                    raise IdentityMismatchError(
+                        "Artifact identity changed while measuring its content digest."
+                    )
+            if (not isinstance(sha256, str) or len(sha256) != 64
+                    or any(char not in "0123456789abcdef" for char in sha256)):
+                raise ValueError("A lowercase SHA-256 artifact digest is required")
 
             metadata["artifact_identity"] = {
                 "backend": identity.backend,
