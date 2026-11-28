@@ -675,8 +675,8 @@ def test_mkdir_exclusive_accepts_posix_mode_argument(monkeypatch):
     secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
 
     assert secure.mkdir_exclusive("datasets", mode=0o750) is None
-    assert len(closed) == 1
-    assert closed[0].value == 222
+    # The test helper records both the close request and the fake NtClose call.
+    assert {handle.value for handle in closed} == {222}
     assert deleted == []
 
 
