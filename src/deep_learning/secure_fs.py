@@ -61,7 +61,7 @@ def _parts(value: str | os.PathLike[str]) -> tuple[str, ...]:
         raise SecureFilesystemError("Invalid relative path.")
 
     # Use a portable relative-path contract, even on POSIX.
-    if raw.startswith("/") or "\\" in raw:
+    if raw.startswith("/") or "\\" in raw or ":" in raw:
         raise SecureFilesystemError("Absolute or non-portable path rejected.")
 
     items = tuple(raw.split("/"))
