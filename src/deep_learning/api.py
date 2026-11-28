@@ -10,8 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 
-from .config import get_dataset_root, get_runtime_policy
-from .path_security import PathSecurityError, validate_path
+from .config import get_runtime_policy
 from .registry import registry
 from .secure_fs import SecureFilesystemError
 from .storage import dataset_relative_path, open_dataset_storage
@@ -78,7 +77,7 @@ def build_router(auth_dependency) -> APIRouter:
             with open_dataset_storage() as storage:
                 storage.atomic_write(stored_name, payload)
                 target = storage.root / stored_name
-        except (PathSecurityError, SecureFilesystemError) as exc:
+        except SecureFilesystemError as exc:
             raise HTTPException(status_code=409, detail="Dataset storage path is unsafe") from exc
         governed = None
         try:
