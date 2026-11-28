@@ -292,3 +292,54 @@ def test_reconciliation_audit_supports_orphan_without_governance_record(tmp_path
         owner_id="other-user", workspace_id="workspace-1",
         data_id="ORPHAN-DATA-ID",
     ) == []
+
+
+def test_register_import_accepts_preverified_secure_upload_metadata(tmp_path, monkeypatch):
+    import src.data_governance.identity_store as identity_store
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    payload = b"already-read-through-secure-storage"
+    source = tmp_path / "secure-upload.bin"
+    source.write_bytes(payload)
+
+    def reject_path_hash(_path):
+        pytest.fail("preverified upload registration must not reread file bytes")
+
+    monkeypatch.setattr(identity_store, "sha256_file", reject_path_hash)
+    record = identity_store.register_import(
+        source,
+        source="deep_learning_dataset_upload",
+        owner_id="user-1",
+        workspace_id="workspace-1",
+        actor_id="user-1",
+        content_sha256=hashlib.sha256(payload).hexdigest(),
+        content_size_bytes=len(payload),
+    )
+
+    assert record["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert record["size_bytes"] == len(payload)
+    assert Path(record["file_path"]) == source.absolute()
+
+
+def test_register_import_rejects_symlink_with_preverified_metadata(tmp_path, monkeypatch):
+    import src.data_governance.identity_store as identity_store
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    target = tmp_path / "target.bin"
+    target.write_bytes(b"target")
+    link = tmp_path / "link.bin"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is unavailable")
+
+    with pytest.raises(ValueError, match="not a link"):
+        identity_store.register_import(
+            link,
+            source="deep_learning_dataset_upload",
+            owner_id="user-1",
+            workspace_id="workspace-1",
+            actor_id="user-1",
+            content_sha256=hashlib.sha256(b"target").hexdigest(),
+            content_size_bytes=len(b"target"),
+        )
