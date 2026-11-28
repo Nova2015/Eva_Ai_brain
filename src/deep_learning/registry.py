@@ -1261,6 +1261,10 @@ class DeepLearningRegistry:
                      owner_id: str, workspace_id: str, model_family: str, task_type: str,
                      artifact_path: str, metrics: dict[str, Any],
                      preprocessing: dict[str, Any], status: str = "candidate") -> dict[str, Any]:
+        # This legacy metadata-only helper must never bypass the verified
+        # training publication transaction or explicit owner approval.
+        if status != "candidate":
+            raise ValueError("Models must be registered as candidates; approval requires approve_model().")
         item = {"model_id": model_id, "version": int(version), "dataset_id": dataset_id,
                 "data_id": data_id, "owner_id": owner_id, "workspace_id": workspace_id,
                 "model_family": model_family, "task_type": task_type,
