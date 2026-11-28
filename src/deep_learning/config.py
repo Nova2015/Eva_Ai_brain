@@ -51,19 +51,24 @@ def choose_compute_device(
     available_ram_mb: int | None,
     min_free_vram_mb: int = 1024,
     min_available_ram_mb: int = 2048,
+    reserved_vram_mb: int = 512,
 ) -> tuple[str, str]:
-    """Choose a device conservatively from observed free resources."""
+    """Choose a device while retaining an explicit VRAM headroom reserve."""
     if compute not in {"auto", "gpu", "cpu"}:
         raise ValueError("Unsupported compute policy")
     if compute == "cpu":
         return "cpu", "CPU-only policy selected"
+    required_vram_mb = min_free_vram_mb + max(0, reserved_vram_mb)
     ram_ok = available_ram_mb is None or available_ram_mb >= min_available_ram_mb
-    gpu_ok = cuda_available and free_vram_mb is not None and free_vram_mb >= min_free_vram_mb and ram_ok
+    vram_ok = free_vram_mb is not None and free_vram_mb >= required_vram_mb
+    gpu_ok = cuda_available and vram_ok and ram_ok
     if compute == "gpu":
         if not cuda_available:
             raise RuntimeError("GPU priority requested but CUDA is unavailable")
-        if free_vram_mb is None or free_vram_mb < min_free_vram_mb:
-            raise RuntimeError("GPU priority requested but free VRAM is below the configured safety threshold")
+        if not vram_ok:
+            raise RuntimeError(
+                "GPU priority requested but free VRAM is below the minimum plus reserved headroom"
+            )
         if not ram_ok:
             raise RuntimeError("GPU priority requested but available system RAM is below the configured safety threshold")
         return "cuda", "GPU priority selected; free VRAM and system RAM satisfy safety thresholds"
@@ -118,11 +123,17 @@ def get_runtime_policy() -> dict[str, Any]:
     worker_cuda_available = cuda_available and xgboost_cuda_available
 
     min_vram = int(os.getenv("EVA_DL_MIN_FREE_VRAM_MB", "1024"))
+    try:
+        reserved_vram = int(os.getenv("EVA_DL_RESERVED_VRAM_MB", "512"))
+    except (TypeError, ValueError):
+        reserved_vram = 512
+    if reserved_vram < 0:
+        reserved_vram = 512
     min_ram = int(os.getenv("EVA_DL_MIN_AVAILABLE_RAM_MB", "2048"))
     device, selection_reason = choose_compute_device(
         compute, cuda_available=worker_cuda_available, free_vram_mb=free_vram_mb,
         available_ram_mb=available_ram_mb, min_free_vram_mb=min_vram,
-        min_available_ram_mb=min_ram,
+        min_available_ram_mb=min_ram, reserved_vram_mb=reserved_vram,
     )
     return {
         "training_mode": training_mode,
@@ -136,6 +147,8 @@ def get_runtime_policy() -> dict[str, Any]:
         "free_vram_mb": free_vram_mb,
         "available_ram_mb": available_ram_mb,
         "min_free_vram_mb": min_vram,
+        "reserved_vram_mb": reserved_vram,
+        "required_free_vram_mb": min_vram + reserved_vram,
         "min_available_ram_mb": min_ram,
         "cloud_enabled": cloud_enabled,
         "cloud_ready": False,
