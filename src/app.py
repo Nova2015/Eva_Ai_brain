@@ -3188,8 +3188,14 @@ def _start_deep_learning_queue_recovery() -> None:
             from src.deep_learning.worker import resume_queued_training_jobs
         except ImportError:
             from deep_learning.worker import resume_queued_training_jobs
+        def _resume() -> None:
+            try:
+                resume_queued_training_jobs()
+            except Exception:
+                logger.exception("Deep Learning startup queue recovery failed")
+
         thread = threading.Thread(
-            target=resume_queued_training_jobs,
+            target=_resume,
             name="eva-deep-learning-queue-recovery",
             daemon=True,
         )
