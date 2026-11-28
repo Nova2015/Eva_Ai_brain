@@ -268,7 +268,8 @@ class DeepLearningRegistry:
                     model_family TEXT NOT NULL, task_type TEXT NOT NULL,
                     artifact_path TEXT NOT NULL, metrics_json TEXT NOT NULL,
                     preprocessing_json TEXT NOT NULL, status TEXT NOT NULL,
-                    created_at TEXT NOT NULL, PRIMARY KEY(model_id, version)
+                    created_at TEXT NOT NULL, approved_by TEXT, approved_at TEXT,
+                    PRIMARY KEY(model_id, version)
                 );
                 CREATE TABLE IF NOT EXISTS dl_artifact_cleanup_claims (
                     model_id TEXT NOT NULL,
@@ -299,6 +300,12 @@ class DeepLearningRegistry:
                     conn.execute(
                         f"ALTER TABLE dl_training_jobs ADD COLUMN {column_name} {column_type}"
                     )
+            model_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(dl_models)").fetchall()
+            }
+            for column_name in ("approved_by", "approved_at"):
+                if column_name not in model_columns:
+                    conn.execute(f"ALTER TABLE dl_models ADD COLUMN {column_name} TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_dl_jobs_worker_heartbeat "
                 "ON dl_training_jobs(status, heartbeat_at)"
@@ -1155,6 +1162,96 @@ class DeepLearningRegistry:
                 "SELECT * FROM dl_training_jobs WHERE job_id=?", (job_id,)
             ).fetchone()
         return self._public_job(dict(completed))
+
+    def approve_model(
+        self, model_id: str, version: int, *, owner_id: str,
+        workspace_id: str, approved_by: str,
+    ) -> dict[str, Any]:
+        """Explicitly promote one verified candidate model to approved status."""
+        if not _is_valid_eva_id(model_id, "EVA-MODEL-"):
+            raise ValueError("Invalid model ID")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError("Model version must be a positive integer")
+        if not isinstance(approved_by, str) or not approved_by.strip():
+            raise ValueError("An explicit approver identity is required")
+
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            model = conn.execute(
+                """SELECT * FROM dl_models
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?""",
+                (model_id, version, owner_id, workspace_id),
+            ).fetchone()
+            if model is None:
+                raise KeyError("Model not found")
+            if model["status"] != "candidate":
+                raise ValueError("Only candidate models can be approved")
+            dataset = conn.execute(
+                """SELECT status, data_id FROM dl_datasets
+                   WHERE dataset_id=? AND owner_id=? AND workspace_id=?""",
+                (model["dataset_id"], owner_id, workspace_id),
+            ).fetchone()
+            if dataset is None or dataset["status"] != "approved" or dataset["data_id"] != model["data_id"]:
+                raise ValueError("Source dataset is not approved for this model")
+
+            jobs = conn.execute(
+                """SELECT metadata_json FROM dl_training_jobs
+                   WHERE dataset_id=? AND data_id=? AND owner_id=? AND workspace_id=?
+                     AND status='completed' ORDER BY updated_at DESC""",
+                (model["dataset_id"], model["data_id"], owner_id, workspace_id),
+            ).fetchall()
+            publication = None
+            for job in jobs:
+                metadata = json.loads(job["metadata_json"] or "{}")
+                intent = metadata.get("artifact_intent") or {}
+                identity = metadata.get("artifact_identity") or {}
+                if intent.get("model_id") == model_id and intent.get("version") == version:
+                    publication = (intent, identity)
+                    break
+            if publication is None:
+                raise ValueError("Completed training provenance is missing for this model")
+            intent, identity = publication
+            if (
+                intent.get("dataset_id") != model["dataset_id"]
+                or intent.get("artifact_path") != model["artifact_path"]
+                or identity.get("object_type") != "file"
+                or identity.get("backend") not in {"posix", "windows"}
+                or isinstance(identity.get("volume_id"), bool)
+                or not isinstance(identity.get("volume_id"), int)
+                or isinstance(identity.get("file_id"), bool)
+                or not isinstance(identity.get("file_id"), int)
+            ):
+                raise ValueError("Model publication identity is invalid")
+            relative_artifact = dataset_relative_path(model["artifact_path"])
+            with open_dataset_storage() as storage:
+                current_identity = storage.file_identity(relative_artifact)
+            if (
+                current_identity.object_type != "file"
+                or current_identity.backend != identity["backend"]
+                or current_identity.volume_id != identity["volume_id"]
+                or current_identity.file_id != identity["file_id"]
+            ):
+                raise IdentityMismatchError("Model artifact identity changed before approval.")
+
+            approved_at = _now()
+            cursor = conn.execute(
+                """UPDATE dl_models SET status='approved', approved_by=?, approved_at=?
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?
+                     AND status='candidate'""",
+                (approved_by.strip(), approved_at, model_id, version, owner_id, workspace_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("Model approval lost its candidate-state claim")
+            approved = conn.execute(
+                """SELECT * FROM dl_models
+                   WHERE model_id=? AND version=? AND owner_id=? AND workspace_id=?""",
+                (model_id, version, owner_id, workspace_id),
+            ).fetchone()
+        item = dict(approved)
+        item["metrics"] = json.loads(item.pop("metrics_json"))
+        item["preprocessing"] = json.loads(item.pop("preprocessing_json"))
+        item.pop("artifact_path", None)
+        return item
 
     def create_model(self, *, model_id: str, version: int, dataset_id: str, data_id: str,
                      owner_id: str, workspace_id: str, model_family: str, task_type: str,
