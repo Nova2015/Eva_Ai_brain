@@ -82,10 +82,11 @@ def test_gpu_selection_accepts_exact_resource_thresholds():
     device, reason = choose_compute_device(
         "gpu",
         cuda_available=True,
-        free_vram_mb=1024,
+        free_vram_mb=1536,
         available_ram_mb=2048,
         min_free_vram_mb=1024,
         min_available_ram_mb=2048,
+        reserved_vram_mb=512,
     )
     assert device == "cuda"
 
@@ -186,3 +187,51 @@ def test_storage_path_helpers_do_not_create_directories(monkeypatch, tmp_path):
     get_registry_db_path()
 
     assert list(tmp_path.iterdir()) == []
+
+
+
+def test_auto_requires_minimum_vram_plus_reserved_headroom():
+    device, reason = choose_compute_device(
+        "auto",
+        cuda_available=True,
+        free_vram_mb=1535,
+        available_ram_mb=8192,
+        min_free_vram_mb=1024,
+        reserved_vram_mb=512,
+    )
+    assert device == "cpu"
+    assert "CPU" in reason
+
+
+def test_gpu_priority_accepts_exact_vram_headroom_boundary():
+    device, reason = choose_compute_device(
+        "gpu",
+        cuda_available=True,
+        free_vram_mb=1536,
+        available_ram_mb=8192,
+        min_free_vram_mb=1024,
+        reserved_vram_mb=512,
+    )
+    assert device == "cuda"
+
+
+def test_negative_vram_reserve_is_not_applied():
+    device, reason = choose_compute_device(
+        "gpu",
+        cuda_available=True,
+        free_vram_mb=1024,
+        available_ram_mb=8192,
+        min_free_vram_mb=1024,
+        reserved_vram_mb=-100,
+    )
+    assert device == "cuda"
+
+
+def test_runtime_policy_reports_vram_headroom(monkeypatch):
+    config = _patch_runtime_without_xgboost_cuda(monkeypatch, "auto")
+    monkeypatch.setenv("EVA_DL_RESERVED_VRAM_MB", "768")
+
+    policy = config.get_runtime_policy()
+
+    assert policy["reserved_vram_mb"] == 768
+    assert policy["required_free_vram_mb"] == 1792
