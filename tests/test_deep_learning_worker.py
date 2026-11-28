@@ -36,7 +36,7 @@ def test_tabular_xgboost_worker_trains_and_evaluates_cpu_candidate(tmp_path):
 
     # Native Booster serialization must not depend on sklearn estimator tags.
     artifact = tmp_path / "classifier.json"
-    model.save_model(str(artifact))
+    artifact.write_bytes(bytes(model.save_raw(raw_format="json")))
     reloaded = xgb.Booster()
     reloaded.load_model(str(artifact))
     sample = xgb.DMatrix([[10.0]])
