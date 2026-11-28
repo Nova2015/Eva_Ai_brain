@@ -519,3 +519,31 @@ def test_file_and_directory_symlinks_are_rejected_without_following(tmp_path):
         finally:
             file_link.unlink()
             os.rmdir(directory_link)
+
+
+def test_native_constructor_creates_missing_root_components_handle_relatively():
+    parent = _storage_root() / (
+        ".pytest-bootstrap-" + uuid.uuid4().hex
+    )
+    root = parent / "nested" / "datasets"
+    payload_path = root / "bootstrap.bin"
+
+    try:
+        with WindowsSecureDirectory(root, create_missing=True) as secure:
+            assert root.is_dir()
+            handle = secure.create_exclusive("bootstrap.bin")
+            try:
+                assert secure.write_file(handle, b"secure-root") == len(b"secure-root")
+            finally:
+                secure.close_file(handle)
+
+        assert payload_path.read_bytes() == b"secure-root"
+    finally:
+        if payload_path.exists():
+            payload_path.unlink()
+        if root.exists():
+            os.rmdir(root)
+        if root.parent.exists():
+            os.rmdir(root.parent)
+        if parent.exists():
+            os.rmdir(parent)
