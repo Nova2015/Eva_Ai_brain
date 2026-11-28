@@ -1679,6 +1679,23 @@ class WindowsSecureDirectory:
                     )
 
             if temporary_identity is not None and not published:
+                # rename() can move the file successfully and then fail while
+                # verifying the published entry. In that case the temporary
+                # path is gone but the destination may already contain our
+                # file. Remove it only when its native identity still matches.
+                try:
+                    self.delete_file(
+                        relative_path,
+                        expected_identity=temporary_identity,
+                    )
+                except FileNotFoundError:
+                    pass
+                except BaseException as cleanup:
+                    self._report_cleanup_failure(
+                        primary,
+                        f"Atomic-write published-file rollback failed: {cleanup}",
+                    )
+
                 try:
                     self.delete_file(
                         temporary_path,
