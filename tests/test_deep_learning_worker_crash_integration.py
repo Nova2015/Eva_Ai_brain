@@ -54,6 +54,16 @@ with open_dataset_storage() as storage:
         artifact_relative,
         json.dumps({"synthetic": True, "model_id": model_id}).encode("utf-8"),
     )
+    artifact_identity = storage.file_identity(artifact_relative)
+    registry.record_artifact_identity(
+        job_id,
+        owner_id="crash-test-owner",
+        workspace_id="crash-test-workspace",
+        dataset_id=dataset_id,
+        model_id=model_id,
+        version=1,
+        identity=artifact_identity,
+    )
 
 Path(ready_path).write_text(str(os.getpid()), encoding="utf-8")
 
