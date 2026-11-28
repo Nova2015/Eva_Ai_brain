@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any
 from contextlib import contextmanager
 
-# Serializes CUDA training within this API process. This is deliberately not
-# described as a cross-process or RAG-wide GPU lock.
+# Keeps threads in this process serialized; the shared coordinator also
+# coordinates other EVA processes on the same host.
+from .gpu_coordinator import gpu_resource_reservation
+
 _GPU_TRAINING_LOCK = threading.Lock()
 
 
@@ -33,7 +35,8 @@ def _gpu_training_reservation():
     if not acquired:
         raise RuntimeError("Timed out waiting for the local Deep Learning GPU slot")
     try:
-        yield
+        with gpu_resource_reservation(timeout=timeout):
+            yield
     finally:
         _GPU_TRAINING_LOCK.release()
 
