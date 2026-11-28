@@ -711,7 +711,17 @@ def test_atomic_write_rejects_non_boolean_replace(replace):
 
 @pytest.mark.parametrize(
     "unsafe",
-    ["../outside.txt", "/absolute.txt", "a/../b", "a//b", "a\\\\b", "C:/absolute.txt", ""],
+    [
+        "../outside.txt",
+        "/absolute.txt",
+        "a/../b",
+        "a//b",
+        "a\\\\b",
+        "C:/absolute.txt",
+        "file.txt:alternate-stream",
+        "dir:/file.txt",
+        "",
+    ],
 )
 def test_rejects_unsafe_relative_paths(unsafe):
     with pytest.raises(SecureFilesystemError):
