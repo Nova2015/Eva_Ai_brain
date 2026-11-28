@@ -573,3 +573,22 @@ def test_create_missing_root_rejects_symlink_component(tmp_path):
         SecureDirectory(root, create_missing=True)
 
     assert not (outside / "new-root").exists()
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_rejects_group_or_other_access_on_existing_file(secure_root):
+    with SecureDirectory(secure_root) as secure:
+        fd = secure.create_exclusive("registry.sqlite3")
+        os.close(fd)
+        (secure_root / "registry.sqlite3").chmod(0o644)
+        with pytest.raises(SecureFilesystemError, match="group or other-user access"):
+            secure.validate_private_file("registry.sqlite3")
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_accepts_private_existing_file(secure_root):
+    with SecureDirectory(secure_root) as secure:
+        fd = secure.create_exclusive("registry.sqlite3")
+        os.close(fd)
+        identity = secure.validate_private_file("registry.sqlite3")
+        assert identity.object_type == "file"
