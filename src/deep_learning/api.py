@@ -222,11 +222,10 @@ def build_router(auth_dependency) -> APIRouter:
         if governed.get("sha256") != dataset["sha256"] or int(governed.get("version", 0)) != int(dataset["source_version"]):
             raise HTTPException(status_code=409, detail="Dataset source revision changed; prepare it again")
         try:
-            source_path = validate_path(dataset["file_path"], must_exist=True, regular_file=True)
-        except PathSecurityError as exc:
+            source_bytes = _read_dataset_bytes(dataset["file_path"])
+        except (SecureFilesystemError, OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail="Dataset source path is unsafe or missing") from exc
-        from .processor import sha256_file
-        if sha256_file(source_path) != dataset["sha256"]:
+        if hashlib.sha256(source_bytes).hexdigest() != dataset["sha256"]:
             raise HTTPException(status_code=409, detail="Dataset source integrity check failed")
         metadata = json.loads(dataset.get("metadata_json") or "{}")
         if metadata.get("preparation_status") != "completed":
@@ -234,14 +233,8 @@ def build_router(auth_dependency) -> APIRouter:
         if not confirm_labels:
             raise HTTPException(status_code=400, detail="Explicit confirmation that labels and target values were reviewed is required")
         try:
-            dataset_root = validate_path(get_dataset_root(), directory=True)
-            processed_dir = validate_path(dataset_root / "processed", directory=True)
-            artifact_dir = validate_path(processed_dir / dataset_id, directory=True)
-            prepared_path = validate_path(
-                artifact_dir / "prepared.json", must_exist=True, regular_file=True
-            )
-            prepared = json.loads(prepared_path.read_text(encoding="utf-8"))
-        except PathSecurityError as exc:
+            prepared = _read_prepared_data(dataset_id)
+        except (SecureFilesystemError, OSError, ValueError, json.JSONDecodeError) as exc:
             raise HTTPException(status_code=409, detail="Prepared dataset path is unsafe or missing") from exc
         if prepared.get("source_sha256") != dataset["sha256"]:
             raise HTTPException(status_code=409, detail="Prepared artifact is stale; prepare the dataset again")
