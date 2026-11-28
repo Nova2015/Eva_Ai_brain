@@ -401,3 +401,108 @@ def test_cleanup_blocks_real_windows_junction_without_deleting_target(
     assert external_artifact.read_text(encoding="utf-8") == (
         '{"must_not_be_deleted": true}'
     )
+
+
+def test_recovery_preserves_artifact_without_recorded_file_identity(
+    tmp_path, monkeypatch
+):
+    from src.deep_learning.storage import open_dataset_storage
+
+    registry, dataset, job = _running_job(tmp_path)
+    _make_heartbeat_stale(registry, job["job_id"])
+    monkeypatch.setattr(
+        registry_module, "_is_recorded_process_alive", lambda *_: False
+    )
+    data_root = tmp_path / "dataset-root"
+    monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
+
+    model_id = "EVA-MODEL-" + "D" * 32
+    relative_artifact = (
+        f"processed/{dataset['dataset_id']}/{model_id}_v1.json"
+    )
+    artifact = data_root / relative_artifact
+
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
+    registry.record_artifact_intent(
+        job["job_id"],
+        owner_id="owner",
+        workspace_id="workspace",
+        dataset_id=dataset["dataset_id"],
+        model_id=model_id,
+        version=1,
+        artifact_path=str(artifact),
+    )
+    with open_dataset_storage() as storage:
+        storage.atomic_write(relative_artifact, b'{"unverified": true}')
+
+    assert registry.recover_stale_jobs(stale_after_seconds=1) == [job["job_id"]]
+    assert artifact.exists()
+    with registry.connect() as conn:
+        row = conn.execute(
+            "SELECT metadata_json FROM dl_training_jobs WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()
+    metadata = json.loads(row["metadata_json"])
+    assert metadata["artifact_cleanup"]["status"] == "blocked_missing_identity"
+
+
+def test_recovery_does_not_delete_replacement_artifact_identity(
+    tmp_path, monkeypatch
+):
+    from src.deep_learning.storage import open_dataset_storage
+
+    registry, dataset, job = _running_job(tmp_path)
+    _make_heartbeat_stale(registry, job["job_id"])
+    monkeypatch.setattr(
+        registry_module, "_is_recorded_process_alive", lambda *_: False
+    )
+    data_root = tmp_path / "dataset-root"
+    monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
+
+    model_id = "EVA-MODEL-" + "E" * 32
+    relative_artifact = (
+        f"processed/{dataset['dataset_id']}/{model_id}_v1.json"
+    )
+    artifact = data_root / relative_artifact
+
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
+    registry.record_artifact_intent(
+        job["job_id"],
+        owner_id="owner",
+        workspace_id="workspace",
+        dataset_id=dataset["dataset_id"],
+        model_id=model_id,
+        version=1,
+        artifact_path=str(artifact),
+    )
+    with open_dataset_storage() as storage:
+        storage.atomic_write(relative_artifact, b'{"original": true}')
+        original_identity = storage.file_identity(relative_artifact)
+    registry.record_artifact_identity(
+        job["job_id"],
+        owner_id="owner",
+        workspace_id="workspace",
+        dataset_id=dataset["dataset_id"],
+        model_id=model_id,
+        version=1,
+        identity=original_identity,
+    )
+
+    with open_dataset_storage() as storage:
+        storage.atomic_write(
+            relative_artifact,
+            b'{"replacement": true}',
+            replace=True,
+        )
+
+    assert registry.recover_stale_jobs(stale_after_seconds=1) == [job["job_id"]]
+    assert artifact.read_bytes() == b'{"replacement": true}'
+    with registry.connect() as conn:
+        row = conn.execute(
+            "SELECT metadata_json FROM dl_training_jobs WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()
+    metadata = json.loads(row["metadata_json"])
+    assert metadata["artifact_cleanup"]["status"] == "blocked_identity_mismatch"
