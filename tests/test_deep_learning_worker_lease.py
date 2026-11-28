@@ -92,6 +92,24 @@ def test_recovery_marks_only_verified_dead_worker_failed(tmp_path, monkeypatch):
     assert registry.recover_stale_jobs(stale_after_seconds=1) == []
 
 
+
+def test_recovery_keeps_job_running_when_process_liveness_is_unknown(
+    tmp_path, monkeypatch
+):
+    registry, _dataset, job = _running_job(tmp_path)
+    _make_heartbeat_stale(registry, job["job_id"])
+    monkeypatch.setattr(
+        registry_module, "_is_recorded_process_alive", lambda *_: None
+    )
+
+    assert registry.recover_stale_jobs(stale_after_seconds=1) == []
+    current = registry.get_job(
+        job["job_id"], owner_id="owner", workspace_id="workspace"
+    )
+    assert current["status"] == "running"
+    assert current["error_code"] is None
+
+
 def test_recovery_skips_other_hosts_and_jobs_without_process_identity(
     tmp_path, monkeypatch
 ):
