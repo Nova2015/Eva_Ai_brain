@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from src.deep_learning.registry import DeepLearningRegistry
+from src.deep_learning.storage import open_dataset_storage
 
 
 def test_dataset_registry_persists_and_scopes_by_owner(tmp_path):
