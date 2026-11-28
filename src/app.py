@@ -3181,6 +3181,26 @@ except ImportError:
     from deep_learning.api import build_router as _build_deep_learning_router
 app.include_router(_build_deep_learning_router(get_current_user), prefix="/api")
 
+def _start_deep_learning_queue_recovery() -> None:
+    """Resume persisted, approved local training jobs after API process restart."""
+    try:
+        try:
+            from src.deep_learning.worker import resume_queued_training_jobs
+        except ImportError:
+            from deep_learning.worker import resume_queued_training_jobs
+        thread = threading.Thread(
+            target=resume_queued_training_jobs,
+            name="eva-deep-learning-queue-recovery",
+            daemon=True,
+        )
+        thread.start()
+        app.state.deep_learning_queue_recovery_thread = thread
+    except Exception:
+        logger.exception("Deep Learning startup queue recovery could not start")
+
+
+app.add_event_handler("startup", _start_deep_learning_queue_recovery)
+
 
 def get_optional_user(credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer(auto_error=False))) -> str:
     """Optional authentication; invalid credentials remain anonymous."""
