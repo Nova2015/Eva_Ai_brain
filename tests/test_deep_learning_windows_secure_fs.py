@@ -707,3 +707,12 @@ def test_atomic_write_rejects_non_boolean_replace(replace):
             b"payload",
             replace=replace,
         )
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    ["../outside.txt", "/absolute.txt", "a/../b", "a//b", "a\\\\b", "C:/absolute.txt", ""],
+)
+def test_rejects_unsafe_relative_paths(unsafe):
+    with pytest.raises(SecureFilesystemError):
+        WindowsSecureDirectory._relative_parts(unsafe)
