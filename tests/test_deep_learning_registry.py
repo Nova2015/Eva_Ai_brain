@@ -850,4 +850,4 @@ def test_model_registration_rolls_back_when_job_completion_fails(tmp_path):
     assert registry.list_models(owner_id="alice", workspace_id="team-a") == []
     current = registry.get_job(job["job_id"], owner_id="alice", workspace_id="team-a")
     assert current["status"] == "running"
-\n
+
