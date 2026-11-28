@@ -228,6 +228,8 @@ def test_recovery_cleans_only_the_orphan_artifact_for_the_dead_job(
 def test_recovery_never_deletes_a_registered_model_artifact(
     tmp_path, monkeypatch
 ):
+    from src.deep_learning.storage import open_dataset_storage
+
     registry, dataset, job = _running_job(tmp_path)
     _make_heartbeat_stale(registry, job["job_id"])
     monkeypatch.setattr(
