@@ -86,6 +86,8 @@ def build_router(auth_dependency) -> APIRouter:
                 workspace_id=workspace_id, actor_id=user_id,
                 classification=classification, project_id=project_id,
                 component_id=component_id,
+                content_sha256=hashlib.sha256(payload).hexdigest(),
+                content_size_bytes=len(payload),
             )
             dataset = registry.create_dataset(
                 data_id=governed["data_id"], owner_id=user_id,
