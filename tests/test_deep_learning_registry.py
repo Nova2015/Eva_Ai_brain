@@ -901,7 +901,7 @@ def test_model_registration_rolls_back_when_job_completion_fails(tmp_path, monke
     with open_dataset_storage() as storage:
         storage.ensure_directory_tree("processed/" + dataset["dataset_id"])
         storage.atomic_write(relative, b"verified-model-artifact")
-        artifact_identity = storage.file_identity(relative)
+        artifact_identity, artifact_sha256 = storage.file_integrity(relative)
         artifact_path = str(storage.root / relative)
     registry.record_artifact_intent(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, artifact_path=artifact_path)
     registry.record_artifact_identity(job["job_id"], owner_id="alice", workspace_id="team-a", dataset_id=dataset["dataset_id"], model_id=model_id, version=1, identity=artifact_identity, sha256=artifact_sha256)
