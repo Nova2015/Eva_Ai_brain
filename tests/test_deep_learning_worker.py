@@ -539,3 +539,108 @@ def test_worker_drains_next_queued_job_after_previous_job_fails(
         jobs[0]["job_id"],
         jobs[1]["job_id"],
     ]
+
+
+def test_worker_publishes_real_model_through_secure_storage(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    import xgboost as xgb
+
+    from src import data_governance
+    from src.deep_learning import worker
+    from src.deep_learning.registry import DeepLearningRegistry
+    from src.deep_learning.storage import open_dataset_storage
+
+    data_root = tmp_path / "datasets"
+    data_root.mkdir(mode=0o700)
+    monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
+
+    source = data_root / "training.csv"
+    rows = [["measurement", "defect"]]
+    rows.extend(
+        [float(index), "yes" if index >= 20 else "no"]
+        for index in range(40)
+    )
+    source_payload = (
+        "measurement,defect\n"
+        + "\n".join(f"{row[0]},{row[1]}" for row in rows[1:])
+        + "\n"
+    ).encode("utf-8")
+    source.write_bytes(source_payload)
+    source_hash = hashlib.sha256(source_payload).hexdigest()
+
+    registry = DeepLearningRegistry(tmp_path / "worker-secure.sqlite3")
+    dataset = registry.create_dataset(
+        data_id="EVA-DATA-SECURE-WORKER",
+        owner_id="alice",
+        workspace_id="team-a",
+        file_name=source.name,
+        file_path=str(source),
+        file_type=".csv",
+        size_bytes=len(source_payload),
+        sha256=source_hash,
+        classification="internal",
+        metadata={
+            "label_review": {
+                "status": "verified",
+                "modality": "tabular",
+                "target_column": "defect",
+                "feature_columns": ["measurement"],
+                "task_type": "classification",
+            }
+        },
+    )
+    job = registry.approve_dataset(
+        dataset["dataset_id"],
+        owner_id="alice",
+        workspace_id="team-a",
+        device="cpu",
+        environment="local",
+    )
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
+        storage.atomic_write(
+            f"processed/{dataset['dataset_id']}/prepared.json",
+            json.dumps({
+                "source_sha256": source_hash,
+                "tables": [rows],
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(worker, "registry", registry)
+    monkeypatch.setattr(
+        data_governance,
+        "get_record",
+        lambda data_id: {
+            "data_id": data_id,
+            "owner_id": "alice",
+            "workspace_id": "team-a",
+            "training_approval": "approved",
+            "sha256": source_hash,
+            "version": 1,
+        },
+    )
+
+    result = worker.run_training_job(
+        job["job_id"],
+        owner_id="alice",
+        workspace_id="team-a",
+    )
+
+    assert result["status"] == "completed"
+    with registry.connect() as conn:
+        model_row = conn.execute(
+            "SELECT artifact_path FROM dl_models WHERE dataset_id=?",
+            (dataset["dataset_id"],),
+        ).fetchone()
+    artifact_path = Path(model_row["artifact_path"])
+    artifact_relative = artifact_path.relative_to(data_root).as_posix()
+
+    with open_dataset_storage() as storage:
+        artifact_bytes = storage.read_bytes(artifact_relative)
+    assert artifact_bytes.startswith(b"{")
+
+    reloaded = xgb.Booster()
+    reloaded.load_model(bytearray(artifact_bytes))
+    assert reloaded.num_boosted_rounds() > 0
