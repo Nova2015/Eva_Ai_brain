@@ -167,12 +167,17 @@ def test_recovery_cleans_only_the_orphan_artifact_for_the_dead_job(
 
     data_root = tmp_path / "dataset-root"
     monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
-    artifact_dir = data_root / "processed" / dataset["dataset_id"]
-    artifact_dir.mkdir(parents=True)
+    from src.deep_learning.storage import open_dataset_storage
 
     model_id = "EVA-MODEL-" + "A" * 32
+    relative_artifact = (
+        f"processed/{dataset['dataset_id']}/{model_id}_v1.json"
+    )
+    artifact_dir = data_root / "processed" / dataset["dataset_id"]
     artifact = artifact_dir / f"{model_id}_v1.json"
-    artifact.write_text('{"synthetic": true}', encoding="utf-8")
+
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
 
     registry.record_artifact_intent(
         job["job_id"],
@@ -182,6 +187,19 @@ def test_recovery_cleans_only_the_orphan_artifact_for_the_dead_job(
         model_id=model_id,
         version=1,
         artifact_path=str(artifact),
+    )
+
+    with open_dataset_storage() as storage:
+        storage.atomic_write(relative_artifact, b'{"synthetic": true}')
+        identity = storage.file_identity(relative_artifact)
+    registry.record_artifact_identity(
+        job["job_id"],
+        owner_id="owner",
+        workspace_id="workspace",
+        dataset_id=dataset["dataset_id"],
+        model_id=model_id,
+        version=1,
+        identity=identity,
     )
 
     assert artifact.exists()
@@ -218,12 +236,15 @@ def test_recovery_never_deletes_a_registered_model_artifact(
 
     data_root = tmp_path / "dataset-root"
     monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
-    artifact_dir = data_root / "processed" / dataset["dataset_id"]
-    artifact_dir.mkdir(parents=True)
-
     model_id = "EVA-MODEL-" + "B" * 32
+    relative_artifact = (
+        f"processed/{dataset['dataset_id']}/{model_id}_v1.json"
+    )
+    artifact_dir = data_root / "processed" / dataset["dataset_id"]
     artifact = artifact_dir / f"{model_id}_v1.json"
-    artifact.write_text('{"registered": true}', encoding="utf-8")
+
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
 
     registry.record_artifact_intent(
         job["job_id"],
@@ -233,6 +254,19 @@ def test_recovery_never_deletes_a_registered_model_artifact(
         model_id=model_id,
         version=1,
         artifact_path=str(artifact),
+    )
+
+    with open_dataset_storage() as storage:
+        storage.atomic_write(relative_artifact, b'{"registered": true}')
+        identity = storage.file_identity(relative_artifact)
+    registry.record_artifact_identity(
+        job["job_id"],
+        owner_id="owner",
+        workspace_id="workspace",
+        dataset_id=dataset["dataset_id"],
+        model_id=model_id,
+        version=1,
+        identity=identity,
     )
     registry.create_model(
         model_id=model_id,
