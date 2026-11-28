@@ -202,7 +202,10 @@ def _build_worker_failure_scenario(tmp_path, monkeypatch):
     registry = DeepLearningRegistry(tmp_path / "failure-scenarios.sqlite3")
     monkeypatch.setattr(worker, "registry", registry)
 
-    source = tmp_path / "synthetic.csv"
+    data_root = tmp_path / "datasets"
+    data_root.mkdir(mode=0o700)
+    monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
+    source = data_root / "synthetic.csv"
     source.write_text("measurement,defect\n1,no\n2,yes\n", encoding="utf-8")
     source_hash = sha256_file(source)
 
@@ -235,7 +238,6 @@ def _build_worker_failure_scenario(tmp_path, monkeypatch):
         environment="local",
     )
 
-    data_root = tmp_path / "datasets"
     artifact_dir = data_root / "processed" / dataset["dataset_id"]
     artifact_dir.mkdir(parents=True)
     (artifact_dir / "prepared.json").write_text(
@@ -267,9 +269,9 @@ def _build_worker_failure_scenario(tmp_path, monkeypatch):
     )
 
     class FakeModel:
-        def save_model(self, path):
-            with open(path, "w", encoding="utf-8") as file:
-                file.write('{"fake_model": true}')
+        def save_raw(self, raw_format="json"):
+            assert raw_format == "json"
+            return b'{"fake_model": true}'
 
     monkeypatch.setattr(
         worker,
@@ -299,7 +301,7 @@ def test_worker_persists_failure_when_model_artifact_save_fails(tmp_path, monkey
     )
 
     class SaveFailureModel:
-        def save_model(self, path):
+        def save_raw(self, raw_format="json"):
             raise OSError("synthetic artifact save failure")
 
     monkeypatch.setattr(
