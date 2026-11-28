@@ -1,6 +1,7 @@
 """Authenticated FastAPI surface for EVA's independent Deep Learning Engine."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import uuid
@@ -12,6 +13,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from .config import get_dataset_root, get_runtime_policy
 from .path_security import PathSecurityError, validate_path
 from .registry import registry
+from .secure_fs import SecureFilesystemError
+from .storage import dataset_relative_path, open_dataset_storage
 
 try:
     from src.data_governance import register_import, get_record, set_training_approval, record_governance_event
@@ -24,6 +27,20 @@ ALLOWED_EXTENSIONS = {
     ".csv", ".xlsx", ".xls", ".txt", ".md", ".docx", ".pptx", ".json", ".jsonl"
 }
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _read_dataset_bytes(file_path: str) -> bytes:
+    relative_path = dataset_relative_path(file_path)
+    with open_dataset_storage() as storage:
+        return storage.read_bytes(relative_path, max_bytes=MAX_UPLOAD_BYTES)
+
+
+def _read_prepared_data(dataset_id: str) -> dict[str, Any]:
+    with open_dataset_storage() as storage:
+        payload = storage.read_bytes(
+            f"processed/{dataset_id}/prepared.json"
+        )
+    return json.loads(payload)
 
 
 def build_router(auth_dependency) -> APIRouter:
@@ -56,14 +73,12 @@ def build_router(auth_dependency) -> APIRouter:
         if len(payload) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Dataset exceeds configured upload limit")
 
+        stored_name = f"{uuid.uuid4().hex}{suffix}"
         try:
-            dataset_root = validate_path(get_dataset_root(), directory=True)
-            dataset_root.mkdir(parents=True, exist_ok=True)
-            dataset_root = validate_path(get_dataset_root(), must_exist=True, directory=True)
-            stored_name = f"{uuid.uuid4().hex}{suffix}"
-            target = validate_path(dataset_root / stored_name)
-            target.write_bytes(payload)
-        except PathSecurityError as exc:
+            with open_dataset_storage() as storage:
+                storage.atomic_write(stored_name, payload)
+                target = storage.root / stored_name
+        except (PathSecurityError, SecureFilesystemError) as exc:
             raise HTTPException(status_code=409, detail="Dataset storage path is unsafe") from exc
         governed = None
         try:
@@ -86,7 +101,8 @@ def build_router(auth_dependency) -> APIRouter:
             # would leave a persistent Data ID pointing to a missing source.
             if governed is None:
                 try:
-                    validate_path(target).unlink(missing_ok=True)
+                    with open_dataset_storage() as storage:
+                        storage.delete_file(stored_name)
                 except Exception:
                     pass
             raise
