@@ -303,9 +303,11 @@ def build_router(auth_dependency) -> APIRouter:
         if governed.get("sha256") != dataset["sha256"] or int(governed.get("version", 0)) != int(dataset["source_version"]):
             raise HTTPException(status_code=409, detail="Dataset source revision changed; revalidate before training")
         try:
-            validate_path(dataset["file_path"], must_exist=True, regular_file=True)
-        except PathSecurityError as exc:
+            source_bytes = _read_dataset_bytes(dataset["file_path"])
+        except (SecureFilesystemError, OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail="Dataset source path is unsafe or missing") from exc
+        if hashlib.sha256(source_bytes).hexdigest() != dataset["sha256"]:
+            raise HTTPException(status_code=409, detail="Dataset source integrity check failed")
         try:
             approval = set_training_approval(dataset["data_id"], "approved", actor_id=user_id)
             policy = get_runtime_policy()
@@ -345,9 +347,11 @@ def build_router(auth_dependency) -> APIRouter:
         if governed.get("sha256") != dataset["sha256"] or int(governed.get("version", 0)) != int(dataset["source_version"]):
             raise HTTPException(status_code=409, detail="Dataset source revision changed; revalidate before training")
         try:
-            validate_path(dataset["file_path"], must_exist=True, regular_file=True)
-        except PathSecurityError as exc:
+            source_bytes = _read_dataset_bytes(dataset["file_path"])
+        except (SecureFilesystemError, OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail="Dataset source path is unsafe or missing") from exc
+        if hashlib.sha256(source_bytes).hexdigest() != dataset["sha256"]:
+            raise HTTPException(status_code=409, detail="Dataset source integrity check failed")
         try:
             policy = get_runtime_policy()
             job = registry.approve_dataset(
