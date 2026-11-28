@@ -1,6 +1,8 @@
+import pytest
 from pathlib import Path
 
 from src.deep_learning.processor import process_dataset
+from src.deep_learning.secure_fs import SecureFilesystemError
 
 
 def test_csv_processing_profiles_numeric_and_missing_values(tmp_path):
@@ -64,3 +66,18 @@ def test_csv_processing_accepts_bytes_from_secure_storage():
     assert result["source_type"] == ".csv"
     assert result["source_sha256"] == hashlib.sha256(payload).hexdigest()
     assert result["tables"][0][1] == ["A-1", "12.5", "no"]
+
+
+def test_pdf_asset_directory_requires_secure_writer(tmp_path):
+    source = tmp_path / "scanned.pdf"
+    assets = tmp_path / "assets"
+
+    with pytest.raises(SecureFilesystemError, match="secure asset_writer"):
+        process_dataset(
+            source,
+            source_bytes=b"%PDF-1.4",
+            source_name="scanned.pdf",
+            assets_dir=assets,
+        )
+
+    assert not assets.exists()
