@@ -455,7 +455,9 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
             status="running", stage="training", progress=20,
         )
 
-        model, result = _train_with_resource_reservation(\n            prepared, review, job["selected_device"]\n        )
+        model, result = _train_with_resource_reservation(
+            prepared, review, job["selected_device"]
+        )
         model_id = f"EVA-MODEL-{uuid.uuid4().hex.upper()}"
         version = 1
 
