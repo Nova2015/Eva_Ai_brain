@@ -774,3 +774,50 @@ def test_parent_handle_rejects_directory_replacement_during_resolution(monkeypat
 
     assert len(opened) == 2
     assert {handle.value for handle in closed} == {101, 102}
+
+
+def test_open_file_rejects_directory_replacement_during_resolution(monkeypatch):
+    import threading
+
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    secure._lock = threading.RLock()
+    secure._closed = False
+    secure._handles = [wintypes.HANDLE(100)]
+
+    opened = []
+    closed = []
+
+    def open_directory(name, parent, **kwargs):
+        assert name == "datasets"
+        assert parent.value == 100
+        handle = wintypes.HANDLE(201 + len(opened))
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(secure, "_nt_open", open_directory)
+    monkeypatch.setattr(secure, "_inspect_directory", lambda handle: None)
+    monkeypatch.setattr(secure, "_validate_root_dacl", lambda handle: None)
+    monkeypatch.setattr(
+        secure,
+        "_identity",
+        lambda handle, object_type="directory": SimpleNamespace(
+            backend="windows",
+            volume_id=1,
+            file_id=handle.value,
+            object_type=object_type,
+        ),
+    )
+    monkeypatch.setattr(
+        secure,
+        "_close_handles",
+        lambda handles, resource: closed.extend(list(handles)),
+    )
+
+    with pytest.raises(
+        IdentityMismatchError,
+        match="Parent directory identity changed during file path resolution",
+    ):
+        secure.open_read("datasets/model.bin")
+
+    assert len(opened) == 2
+    assert {handle.value for handle in closed} == {201, 202}
