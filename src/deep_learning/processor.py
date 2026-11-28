@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from .path_security import PathSecurityError, validate_path
+from .secure_fs import SecureFilesystemError
 from typing import Any
 
 MAX_PDF_PAGES = 200
@@ -102,7 +103,12 @@ def _parse_delimited(data: bytes, delimiter: str | None = None) -> list[list[Any
     return rows
 
 
-def _extract_pdf(path: Path, warnings: list[str], assets_dir: Path | None = None) -> tuple[list[dict[str, Any]], list[list[Any]], list[dict[str, Any]]]:
+def _extract_pdf(
+    source_bytes: bytes,
+    warnings: list[str],
+    assets_dir: Path | None = None,
+    asset_writer: Any = None,
+) -> tuple[list[dict[str, Any]], list[list[Any]], list[dict[str, Any]]]:
     pages: list[dict[str, Any]] = []
     tables: list[list[Any]] = []
     images: list[dict[str, Any]] = []
@@ -113,7 +119,7 @@ def _extract_pdf(path: Path, warnings: list[str], assets_dir: Path | None = None
         safe_assets_dir = validate_path(safe_assets_dir, must_exist=True, directory=True)
     try:
         from pypdf import PdfReader
-        reader = PdfReader(str(path), strict=False)
+        reader = PdfReader(io.BytesIO(source_bytes), strict=False)
         for index, page in enumerate(reader.pages[:MAX_PDF_PAGES]):
             text = _clean_text(page.extract_text() or "")
             pages.append({"page": index+1, "text": text, "extraction": "text" if text else "empty"})
@@ -123,7 +129,7 @@ def _extract_pdf(path: Path, warnings: list[str], assets_dir: Path | None = None
         warnings.append(f"PDF text extraction unavailable: {type(exc).__name__}")
     try:
         import pdfplumber
-        with pdfplumber.open(str(path)) as pdf:
+        with pdfplumber.open(io.BytesIO(source_bytes)) as pdf:
             for page in pdf.pages[:MAX_PDF_PAGES]:
                 for table in page.extract_tables() or []:
                     if table and len(tables) < MAX_TABLE_ROWS:
@@ -135,7 +141,7 @@ def _extract_pdf(path: Path, warnings: list[str], assets_dir: Path | None = None
 
     try:
         import fitz
-        document = fitz.open(str(path))
+        document = fitz.open(stream=source_bytes, filetype="pdf")
         if not pages:
             pages = [{"page": index+1, "text": "", "extraction": "empty"}
                      for index in range(min(len(document), MAX_PDF_PAGES))]
@@ -156,8 +162,9 @@ def _extract_pdf(path: Path, warnings: list[str], assets_dir: Path | None = None
                         pages[index] = {"page": index+1, "text": ocr, "extraction": "ocr"}
             except ImportError:
                 warnings.append("Scanned PDF OCR unavailable: install Pillow and pytesseract with local Tesseract.")
-        if safe_assets_dir is not None:
-            validate_path(safe_assets_dir, must_exist=True, directory=True)
+        if safe_assets_dir is not None or asset_writer is not None:
+            if safe_assets_dir is not None:
+                validate_path(safe_assets_dir, must_exist=True, directory=True)
             total_bytes = 0
             for page_index, page in enumerate(document[:MAX_PDF_PAGES]):
                 for image_index, image_info in enumerate(page.get_images(full=True)):
@@ -176,17 +183,20 @@ def _extract_pdf(path: Path, warnings: list[str], assets_dir: Path | None = None
                         warnings.append(f"Skipped invalid/oversized PDF image on page {page_index+1}.")
                         continue
                     asset_name = f"page_{page_index+1:03d}_image_{image_index+1:03d}.{extension}"
-                    asset_path = validate_path(safe_assets_dir / asset_name)
-                    validate_path(safe_assets_dir, must_exist=True, directory=True)
-                    asset_path.write_bytes(image_bytes)
+                    if asset_writer is not None:
+                        asset_writer(asset_name, image_bytes)
+                    else:
+                        asset_path = validate_path(safe_assets_dir / asset_name)
+                        validate_path(safe_assets_dir, must_exist=True, directory=True)
+                        asset_path.write_bytes(image_bytes)
                     total_bytes += len(image_bytes)
                     images.append({"page": page_index+1, "asset_name": asset_name,
                                    "width": width, "height": height, "format": extension,
                                    "source": "embedded_pdf_image"})
-    except PathSecurityError:
+    except (PathSecurityError, SecureFilesystemError):
         raise
     except ImportError:
-        if assets_dir is not None:
+        if assets_dir is not None or asset_writer is not None:
             warnings.append("PDF embedded-image extraction unavailable: install PyMuPDF.")
         if any(not item["text"] for item in pages):
             warnings.append("Scanned PDF OCR unavailable: install PyMuPDF, Pillow and pytesseract with local Tesseract.")
@@ -195,27 +205,49 @@ def _extract_pdf(path: Path, warnings: list[str], assets_dir: Path | None = None
     return pages, tables, images
 
 
-def process_dataset(path: str | Path, *, assets_dir: str | Path | None = None) -> dict[str, Any]:
-    source = validate_path(path, must_exist=True, regular_file=True)
+def process_dataset(
+    path: str | Path,
+    *,
+    source_bytes: bytes | None = None,
+    source_name: str | None = None,
+    assets_dir: str | Path | None = None,
+    asset_writer: Any = None,
+) -> dict[str, Any]:
+    """Process a source file, optionally supplied as bytes from secure storage."""
+    if source_bytes is None:
+        source = validate_path(path, must_exist=True, regular_file=True)
+        source_name = source.name
+        raw_bytes = source.read_bytes()
+    else:
+        if not isinstance(source_bytes, bytes):
+            raise TypeError("source_bytes must be bytes.")
+        source_name = source_name or Path(path).name
+        if not source_name:
+            raise ValueError("source_name is required when processing bytes.")
+        source = Path(source_name)
+        raw_bytes = source_bytes
+
     if assets_dir is not None:
         assets_dir = validate_path(assets_dir, directory=True)
-    suffix = source.suffix.lower()
+    suffix = Path(source_name).suffix.lower()
     warnings: list[str] = []
     text_parts: list[dict[str, Any]] = []
     tables: list[list[Any]] = []
     images: list[dict[str, Any]] = []
 
     if suffix == ".pdf":
-        text_parts, tables, images = _extract_pdf(source, warnings, assets_dir)
+        text_parts, tables, images = _extract_pdf(
+            raw_bytes, warnings, assets_dir, asset_writer=asset_writer
+        )
     elif suffix in {".csv"}:
-        tables = [_parse_delimited(source.read_bytes())]
+        tables = [_parse_delimited(raw_bytes)]
     elif suffix in {".xlsx", ".xls"}:
         if suffix == ".xls":
             warnings.append("Legacy .xls is not parsed by the XLSX reader; convert to .xlsx or CSV.")
         else:
             try:
                 from openpyxl import load_workbook
-                workbook = load_workbook(source, read_only=True, data_only=True)
+                workbook = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
                 for sheet in workbook.worksheets[:100]:
                     rows = []
                     for row in sheet.iter_rows(values_only=True):
@@ -227,7 +259,7 @@ def process_dataset(path: str | Path, *, assets_dir: str | Path | None = None) -
             except Exception as exc:
                 warnings.append(f"Workbook extraction failed: {type(exc).__name__}")
     elif suffix in {".txt", ".md", ".json", ".jsonl"}:
-        raw = source.read_text(encoding="utf-8-sig", errors="replace")[:MAX_TEXT_CHARS]
+        raw = raw_bytes.decode("utf-8-sig", errors="replace")[:MAX_TEXT_CHARS]
         if suffix == ".json":
             try:
                 parsed = json.loads(raw)
@@ -255,7 +287,7 @@ def process_dataset(path: str | Path, *, assets_dir: str | Path | None = None) -
     elif suffix in {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}:
         try:
             from PIL import Image
-            with Image.open(source) as image:
+            with Image.open(io.BytesIO(raw_bytes)) as image:
                 width, height = image.size
                 if width * height > MAX_IMAGE_PIXELS:
                     raise ValueError("Image exceeds pixel limit")
@@ -274,7 +306,7 @@ def process_dataset(path: str | Path, *, assets_dir: str | Path | None = None) -
     elif suffix == ".docx":
         try:
             from docx import Document
-            doc = Document(str(source))
+            doc = Document(io.BytesIO(raw_bytes))
             text_parts.append({"page": 1, "text": _clean_text("\n".join(p.text for p in doc.paragraphs)), "extraction": "docx"})
             for table in doc.tables:
                 table_rows = [[cell.text for cell in row.cells[:MAX_COLUMNS]] for row in table.rows[:MAX_TABLE_ROWS]]
@@ -285,7 +317,7 @@ def process_dataset(path: str | Path, *, assets_dir: str | Path | None = None) -
     elif suffix == ".pptx":
         try:
             from pptx import Presentation
-            presentation = Presentation(str(source))
+            presentation = Presentation(io.BytesIO(raw_bytes))
             for index, slide in enumerate(presentation.slides[:MAX_PDF_PAGES]):
                 chunks = []
                 for shape in slide.shapes:
@@ -322,8 +354,8 @@ def process_dataset(path: str | Path, *, assets_dir: str | Path | None = None) -
 
     combined_text = "\n\n".join(item["text"] for item in bounded_parts if item["text"])
     return {
-        "schema_version": 1, "source_name": source.name, "source_type": suffix,
-        "source_sha256": sha256_file(source), "text_pages": bounded_parts,
+        "schema_version": 1, "source_name": Path(source_name).name, "source_type": suffix,
+        "source_sha256": hashlib.sha256(raw_bytes).hexdigest(), "text_pages": bounded_parts,
         "tables": tables, "images": images,
         "profile": {
             "text_characters": len(combined_text), "pages_with_text": sum(bool(x["text"]) for x in bounded_parts),
