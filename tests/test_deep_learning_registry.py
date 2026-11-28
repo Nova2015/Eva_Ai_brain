@@ -101,10 +101,129 @@ def test_model_rollback_restores_verified_superseded_version_and_audits(tmp_path
         model_id, owner_id="alice", workspace_id="team-a"
     )
     assert [event["action"] for event in events] == [
-        "rollback", "rollback_superseded"
+        "approve", "rollback", "rollback_superseded"
     ]
     assert all(event["actor_id"] == "alice" for event in events)
 
+
+
+
+def _supersede_rollback_target(registry, model_id):
+    with registry.connect() as conn:
+        current = conn.execute(
+            "SELECT * FROM dl_models WHERE model_id=? AND version=1", (model_id,)
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO dl_models
+               (model_id,version,dataset_id,data_id,owner_id,workspace_id,model_family,
+                task_type,artifact_path,metrics_json,preprocessing_json,status,created_at,
+                approved_by,approved_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (model_id, 2, current["dataset_id"], current["data_id"], "alice", "team-a",
+             "XGBoost", "classification", current["artifact_path"], "{}", "{}",
+             "approved", current["created_at"], "alice", current["approved_at"]),
+        )
+        conn.execute(
+            "UPDATE dl_models SET status='superseded' WHERE model_id=? AND version=1",
+            (model_id,),
+        )
+
+
+def test_model_rollback_rejects_in_place_artifact_tampering_without_state_change(
+    tmp_path, monkeypatch
+):
+    import pytest
+    from src.deep_learning.secure_fs import IdentityMismatchError
+
+    registry, model_id, relative = _make_candidate_model_for_approval(
+        tmp_path, monkeypatch, suffix="ROLLBACK_TAMPER"
+    )
+    registry.approve_model(
+        model_id, 1, owner_id="alice", workspace_id="team-a", approved_by="alice"
+    )
+    _supersede_rollback_target(registry, model_id)
+    with open_dataset_storage() as storage:
+        target = storage.root / relative
+        original_identity = storage.file_identity(relative)
+    target.write_bytes(b"modified content, same path and inode")
+    with open_dataset_storage() as storage:
+        changed_identity = storage.file_identity(relative)
+    assert changed_identity == original_identity
+
+    with pytest.raises(IdentityMismatchError, match="content changed"):
+        registry.rollback_model(
+            model_id, 1, owner_id="alice", workspace_id="team-a",
+            actor_id="alice", reason="Reject modified artifact",
+        )
+    versions = {m["version"]: m["status"] for m in registry.list_models(
+        owner_id="alice", workspace_id="team-a"
+    )}
+    assert versions == {1: "superseded", 2: "approved"}
+    assert [e["action"] for e in registry.list_model_lifecycle_events(
+        model_id, owner_id="alice", workspace_id="team-a"
+    )] == ["approve"]
+
+
+def test_model_rollback_rejects_revoked_source_dataset(tmp_path, monkeypatch):
+    import pytest
+
+    registry, model_id, _ = _make_candidate_model_for_approval(
+        tmp_path, monkeypatch, suffix="ROLLBACK_REVOKED"
+    )
+    registry.approve_model(
+        model_id, 1, owner_id="alice", workspace_id="team-a", approved_by="alice"
+    )
+    _supersede_rollback_target(registry, model_id)
+    with registry.connect() as conn:
+        conn.execute(
+            """UPDATE dl_datasets SET status='revoked'
+               WHERE owner_id=? AND workspace_id=?""",
+            ("alice", "team-a"),
+        )
+
+    with pytest.raises(ValueError, match="Source dataset is not approved"):
+        registry.rollback_model(
+            model_id, 1, owner_id="alice", workspace_id="team-a",
+            actor_id="alice", reason="Dataset approval was revoked",
+        )
+    versions = {m["version"]: m["status"] for m in registry.list_models(
+        owner_id="alice", workspace_id="team-a"
+    )}
+    assert versions == {1: "superseded", 2: "approved"}
+    assert [e["action"] for e in registry.list_model_lifecycle_events(
+        model_id, owner_id="alice", workspace_id="team-a"
+    )] == ["approve"]
+
+
+def test_model_rollback_rejects_missing_training_provenance(tmp_path, monkeypatch):
+    import pytest
+
+    registry, model_id, _ = _make_candidate_model_for_approval(
+        tmp_path, monkeypatch, suffix="ROLLBACK_NO_PROVENANCE"
+    )
+    registry.approve_model(
+        model_id, 1, owner_id="alice", workspace_id="team-a", approved_by="alice"
+    )
+    _supersede_rollback_target(registry, model_id)
+    with registry.connect() as conn:
+        conn.execute(
+            """UPDATE dl_training_jobs SET metadata_json='{}'
+               WHERE owner_id=? AND workspace_id=? AND status='completed'""",
+            ("alice", "team-a"),
+        )
+
+    with pytest.raises(ValueError, match="Completed training provenance is missing"):
+        registry.rollback_model(
+            model_id, 1, owner_id="alice", workspace_id="team-a",
+            actor_id="alice", reason="Missing provenance must block rollback",
+        )
+    versions = {m["version"]: m["status"] for m in registry.list_models(
+        owner_id="alice", workspace_id="team-a"
+    )}
+    assert versions == {1: "superseded", 2: "approved"}
+    assert [e["action"] for e in registry.list_model_lifecycle_events(
+        model_id, owner_id="alice", workspace_id="team-a"
+    )] == ["approve"]
 
 def test_model_approval_requires_explicit_actor_and_records_approval(tmp_path, monkeypatch):
     import pytest
@@ -126,6 +245,14 @@ def test_model_approval_requires_explicit_actor_and_records_approval(tmp_path, m
     assert approved["approved_by"] == "alice"
     assert approved["approved_at"]
     assert "artifact_path" not in approved
+    events = registry.list_model_lifecycle_events(
+        model_id, owner_id="alice", workspace_id="team-a"
+    )
+    assert len(events) == 1
+    assert events[0]["action"] == "approve"
+    assert events[0]["actor_id"] == "alice"
+    assert events[0]["previous_status"] == "candidate"
+    assert events[0]["new_status"] == "approved"
 
 
 def test_model_approval_rejects_replaced_artifact(tmp_path, monkeypatch):
