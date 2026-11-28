@@ -1559,6 +1559,76 @@ class WindowsSecureDirectory:
             expected_identity=expected_identity,
         )
 
+    def atomic_write(
+        self,
+        relative_path,
+        data: bytes,
+        *,
+        mode: int = 0o600,
+        replace: bool = False,
+    ) -> None:
+        """Publish bytes through a same-directory temporary file and rename.
+
+        Windows storage permissions are inherited from the validated private
+        root; mode is accepted for POSIX API compatibility but does not alter
+        the Windows ACL. Publication is no-clobber unless replace=True.
+        """
+        if not isinstance(data, bytes):
+            raise TypeError("atomic_write data must be bytes.")
+        if not isinstance(replace, bool):
+            raise SecureFilesystemError("replace must be a boolean.")
+        if not isinstance(mode, int) or isinstance(mode, bool) or mode < 0 or mode > 0o777:
+            raise SecureFilesystemError("mode must be a valid permission-bit integer.")
+
+        parts = self._relative_parts(relative_path)
+        temporary_path = "/".join(
+            (*parts[:-1], ".secure-" + os.urandom(16).hex() + ".tmp")
+        )
+        temporary_handle = None
+        temporary_identity = None
+        published = False
+
+        try:
+            temporary_handle = self.create_exclusive(temporary_path)
+            temporary_identity = self.get_file_identity(temporary_handle)
+            self.write_file(temporary_handle, data)
+            self.flush_file(temporary_handle)
+            self.close_file(temporary_handle)
+            temporary_handle = None
+
+            self.rename(
+                temporary_path,
+                relative_path,
+                replace=replace,
+                expected_identity=temporary_identity,
+            )
+            published = True
+
+        except BaseException as primary:
+            if temporary_handle is not None:
+                try:
+                    self.close_file(temporary_handle)
+                except BaseException as cleanup:
+                    self._report_cleanup_failure(
+                        primary,
+                        f"Atomic-write temporary handle close failed: {cleanup}",
+                    )
+
+            if temporary_identity is not None and not published:
+                try:
+                    self.delete_file(
+                        temporary_path,
+                        expected_identity=temporary_identity,
+                    )
+                except FileNotFoundError:
+                    pass
+                except BaseException as cleanup:
+                    self._report_cleanup_failure(
+                        primary,
+                        f"Atomic-write temporary file cleanup failed: {cleanup}",
+                    )
+            raise
+
     def mkdir_exclusive(self, relative_path) -> None:
         """Create and validate one directory below a pinned parent."""
         child = None
