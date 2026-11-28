@@ -347,7 +347,7 @@ def test_worker_persists_failure_when_model_registration_fails(tmp_path, monkeyp
     def fail_registration(**kwargs):
         raise RuntimeError("synthetic model registration failure")
 
-    monkeypatch.setattr(registry, "create_model", fail_registration)
+    monkeypatch.setattr(registry, "register_model_and_complete_job", fail_registration)
 
     with pytest.raises(RuntimeError, match="synthetic model registration failure"):
         worker.run_training_job(
