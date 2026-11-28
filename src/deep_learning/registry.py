@@ -75,6 +75,12 @@ def _parse_utc(value: str) -> datetime | None:
 
 
 class DeepLearningRegistry:
+    SQLITE_APPLICATION_ID = 1163282756  # ASCII EVA registry identifier
+    _REGISTRY_TABLES = {
+        'dl_datasets', 'dl_training_jobs', 'dl_models',
+        'dl_artifact_cleanup_claims',
+    }
+
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
         configured_path = Path(
             db_path if db_path is not None else get_registry_db_path()
@@ -93,6 +99,7 @@ class DeepLearningRegistry:
             self.db_path.parent, create_missing=True
         )
         self._closed = False
+        self._initialized = False
         try:
             try:
                 # Exclusive creation is the primary existence check: it never
@@ -114,6 +121,7 @@ class DeepLearningRegistry:
                     "Registry database identity changed during permission validation."
                 )
             self.initialize()
+            self._initialized = True
         except BaseException:
             self._storage.close()
             raise
@@ -155,6 +163,10 @@ class DeepLearningRegistry:
         try:
             self._assert_database_identity_and_permissions(phase="during SQLite open")
             conn.row_factory = sqlite3.Row
+            if self._initialized:
+                application_id = int(conn.execute('PRAGMA application_id').fetchone()[0])
+                if application_id != self.SQLITE_APPLICATION_ID:
+                    raise SecureFilesystemError('Registry SQLite application_id changed or is invalid.')
             journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
             if str(journal_mode).lower() != "delete":
                 raise SecureFilesystemError(
@@ -197,6 +209,23 @@ class DeepLearningRegistry:
 
     def initialize(self) -> None:
         with self.connect() as conn:
+            application_id = int(conn.execute("PRAGMA application_id").fetchone()[0])
+            if application_id not in (0, self.SQLITE_APPLICATION_ID):
+                raise SecureFilesystemError(
+                    "SQLite database belongs to a different application."
+                )
+            existing_tables = {
+                row["name"] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+            unexpected_tables = existing_tables - self._REGISTRY_TABLES
+            if unexpected_tables:
+                names = ", ".join(sorted(unexpected_tables))
+                raise SecureFilesystemError(
+                    f"SQLite database contains non-EVA tables: {names}."
+                )
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS dl_datasets (
                     dataset_id TEXT PRIMARY KEY, data_id TEXT NOT NULL UNIQUE,
@@ -266,6 +295,14 @@ class DeepLearningRegistry:
                 "CREATE INDEX IF NOT EXISTS idx_dl_jobs_worker_heartbeat "
                 "ON dl_training_jobs(status, heartbeat_at)"
             )
+            conn.execute(f"PRAGMA application_id={self.SQLITE_APPLICATION_ID}")
+            stored_application_id = int(
+                conn.execute("PRAGMA application_id").fetchone()[0]
+            )
+            if stored_application_id != self.SQLITE_APPLICATION_ID:
+                raise SecureFilesystemError(
+                    "Could not persist the EVA registry SQLite application_id."
+                )
 
     def create_dataset(self, *, data_id: str, owner_id: str, workspace_id: str,
                        file_name: str, file_path: str, file_type: str,
