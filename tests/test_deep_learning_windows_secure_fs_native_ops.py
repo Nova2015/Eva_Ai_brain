@@ -464,3 +464,23 @@ def test_concurrent_atomic_publication_has_single_winner():
         finally:
             secure.close_file(reader)
         secure.delete_file(destination)
+
+
+def test_nested_parent_path_revalidation_allows_stable_directory():
+    with _open_secure() as secure:
+        parent = ".pytest-parent-" + uuid.uuid4().hex
+        destination = parent + "/payload.bin"
+
+        secure.mkdir_exclusive(parent)
+        try:
+            secure.atomic_write(destination, b"nested-secure-payload")
+
+            reader = secure.open_read(destination)
+            try:
+                assert secure.read_file(reader, 128) == b"nested-secure-payload"
+            finally:
+                secure.close_file(reader)
+
+            secure.delete_file(destination)
+        finally:
+            secure.delete_directory(parent)
