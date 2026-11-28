@@ -86,7 +86,7 @@ class DeepLearningRegistry:
     SQLITE_APPLICATION_ID = 1163282756  # ASCII EVA registry identifier
     _REGISTRY_TABLES = {
         'dl_datasets', 'dl_training_jobs', 'dl_models',
-        'dl_artifact_cleanup_claims',
+        'dl_artifact_cleanup_claims', 'dl_model_lifecycle_events',
     }
 
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
