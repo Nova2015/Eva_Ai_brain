@@ -5,6 +5,7 @@ explicitly until their dedicated adapters and evaluation contracts exist.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -15,10 +16,8 @@ from typing import Any
 
 import numpy as np
 
-from .processor import sha256_file
 from .registry import registry
-from .config import get_dataset_root
-from .path_security import validate_path
+from .storage import dataset_relative_path, open_dataset_storage
 
 
 class _WorkerHeartbeat:
@@ -324,8 +323,11 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
         ):
             raise ValueError("Dataset source version changed; re-prepare and review it")
 
-        source = validate_path(dataset["file_path"], must_exist=True, regular_file=True)
-        if sha256_file(source) != dataset["sha256"]:
+        with open_dataset_storage() as storage:
+            source_bytes = storage.read_bytes(
+                dataset_relative_path(dataset["file_path"])
+            )
+        if hashlib.sha256(source_bytes).hexdigest() != dataset["sha256"]:
             raise ValueError("Dataset source file is missing or its integrity hash changed")
 
         metadata = json.loads(dataset.get("metadata_json") or "{}")
@@ -334,13 +336,11 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
         if review.get("status") != "verified":
             raise ValueError("Dataset labels and target columns have not been reviewed")
 
-        dataset_root = validate_path(get_dataset_root(), directory=True)
-        processed_dir = validate_path(dataset_root / "processed", directory=True)
-        artifact_dir = validate_path(processed_dir / dataset["dataset_id"], directory=True)
-        prepared_path = validate_path(
-            artifact_dir / "prepared.json", must_exist=True, regular_file=True
-        )
-        prepared = json.loads(prepared_path.read_text(encoding="utf-8"))
+        with open_dataset_storage() as storage:
+            prepared_bytes = storage.read_bytes(
+                f"processed/{dataset['dataset_id']}/prepared.json"
+            )
+        prepared = json.loads(prepared_bytes)
         if prepared.get("source_sha256") != dataset["sha256"]:
             raise ValueError("Prepared artifact does not match the approved source hash")
 
@@ -364,22 +364,23 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
         model_id = f"EVA-MODEL-{uuid.uuid4().hex.upper()}"
         version = 1
 
-        artifact_dir = validate_path(artifact_dir, directory=True)
-        artifact_dir.mkdir(parents=True, exist_ok=True)
-        artifact_dir = validate_path(artifact_dir, must_exist=True, directory=True)
-        artifact_path = validate_path(artifact_dir / f"{model_id}_v{version}.json")
-        registry.record_artifact_intent(
-            job_id,
-            owner_id=owner_id,
-            workspace_id=workspace_id,
-            dataset_id=dataset["dataset_id"],
-            model_id=model_id,
-            version=version,
-            artifact_path=str(artifact_path),
+        artifact_relative = (
+            f"processed/{dataset['dataset_id']}/{model_id}_v{version}.json"
         )
-        validate_path(artifact_dir, must_exist=True, directory=True)
-        artifact_path = validate_path(artifact_path)
-        model.save_model(str(artifact_path))
+        with open_dataset_storage() as storage:
+            storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
+            artifact_path = storage.root / artifact_relative
+            registry.record_artifact_intent(
+                job_id,
+                owner_id=owner_id,
+                workspace_id=workspace_id,
+                dataset_id=dataset["dataset_id"],
+                model_id=model_id,
+                version=version,
+                artifact_path=str(artifact_path),
+            )
+            artifact_bytes = bytes(model.save_raw(raw_format="json"))
+            storage.atomic_write(artifact_relative, artifact_bytes)
 
         registry.update_job(
             job_id, owner_id=owner_id, workspace_id=workspace_id,
