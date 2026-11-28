@@ -12,6 +12,7 @@ No network and no provider SDKs: adapters are faked in-process.
 
 import sys
 import types
+from contextlib import contextmanager
 
 import pytest
 
@@ -19,6 +20,22 @@ try:
     import providers
 except ImportError:  # running from the repo root
     from src import providers  # type: ignore
+
+
+
+
+def _track_gpu_reservation(monkeypatch, events):
+    from src.deep_learning import gpu_coordinator
+
+    @contextmanager
+    def reservation():
+        events.append("acquired")
+        try:
+            yield
+        finally:
+            events.append("released")
+
+    monkeypatch.setattr(gpu_coordinator, "gpu_resource_reservation", reservation)
 
 
 # ── fakes ─────────────────────────────────────────────────────────────────────
@@ -298,6 +315,8 @@ def test_local_joins_the_chain_last_when_ollama_url_is_set(monkeypatch):
 
 def test_local_adapter_targets_the_ollama_openai_endpoint(monkeypatch):
     seen = {}
+    reservation_events = []
+    _track_gpu_reservation(monkeypatch, reservation_events)
 
     class _Completions:
         def create(self, **kwargs):
@@ -324,6 +343,7 @@ def test_local_adapter_targets_the_ollama_openai_endpoint(monkeypatch):
     assert seen["api_key"]                                     # non-empty (Ollama ignores it)
     assert seen["create_kwargs"]["model"] == "llama3.1"
     assert "temperature" not in seen["create_kwargs"]          # None omitted, as elsewhere
+    assert reservation_events == ["acquired", "released"]
 
 
 def test_local_is_a_valid_dispatch_target():
@@ -421,6 +441,8 @@ def test_eva_local_ssrf_rejects_unsafe_base_urls(monkeypatch):
 
 
 def test_eva_local_dispatch_is_config_driven_and_needs_no_cloud_key(monkeypatch):
+    reservation_events = []
+    _track_gpu_reservation(monkeypatch, reservation_events)
     _clear_eva_env(monkeypatch)
     for k in ("GROQ_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(k, raising=False)                    # NO cloud keys
@@ -434,6 +456,7 @@ def test_eva_local_dispatch_is_config_driven_and_needs_no_cloud_key(monkeypatch)
     assert captured["_base_url"] == "http://127.0.0.1:11434/v1"
     assert captured["model"] == "cfg-model-1"                   # config model, not the import-time spec
     assert captured["_api_key"] == "eva-local"                 # static non-secret; no cloud key
+    assert reservation_events == ["acquired", "released"]
 
     # change ONLY config → outgoing request changes, no source edit
     captured.clear()
@@ -497,6 +520,8 @@ def _fake_openai_streaming_module(captured, chunks):
 
 
 def test_eva_local_stream_uses_stream_true_config_and_no_cloud_key(monkeypatch):
+    reservation_events = []
+    _track_gpu_reservation(monkeypatch, reservation_events)
     _clear_eva_env(monkeypatch)
     for k in ("GROQ_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(k, raising=False)                    # NO cloud keys
@@ -513,6 +538,7 @@ def test_eva_local_stream_uses_stream_true_config_and_no_cloud_key(monkeypatch):
     assert captured["model"] == "cfg-model-1"                  # configured model
     assert captured["_base_url"] == "http://127.0.0.1:11434/v1"  # configured base_url
     assert captured["_api_key"] == "eva-local"                 # static non-secret; no cloud key
+    assert reservation_events == ["acquired", "released"]
 
 
 def test_eva_local_stream_config_substitution(monkeypatch):
