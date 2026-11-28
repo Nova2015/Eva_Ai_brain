@@ -191,6 +191,12 @@ class SecureStorageDirectory:
         _relative_parts(relative_path)
         self._backend.delete_file(relative_path)
 
+    def delete_directory(self, relative_path: str | os.PathLike[str]) -> None:
+        """Delete one empty directory through the native secure backend."""
+        self._ensure_open()
+        _relative_parts(relative_path)
+        self._backend.delete_directory(relative_path)
+
     def file_identity(self, relative_path: str | os.PathLike[str]):
         """Return the identity of one regular file without following links."""
         self._ensure_open()
