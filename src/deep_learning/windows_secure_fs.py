@@ -1299,6 +1299,27 @@ class WindowsSecureDirectory:
                     self._validate_root_dacl(child)
                     parent = child
 
+                # Resolve the parent chain a second time from the pinned root.
+                # This detects a directory moved or replaced while the first
+                # chain was being opened; never use a stale detached parent.
+                if len(parts) > 1:
+                    check_parent = self._handles[-1]
+                    for component in parts[:-1]:
+                        check_child = self._nt_open(
+                            component,
+                            check_parent,
+                            directory=True,
+                        )
+                        temporary_handles.append(check_child)
+                        self._inspect_directory(check_child)
+                        self._validate_root_dacl(check_child)
+                        check_parent = check_child
+
+                    if self._identity(parent) != self._identity(check_parent):
+                        raise IdentityMismatchError(
+                            "Parent directory identity changed during path resolution."
+                        )
+
                 yield parts[-1], parent
 
             finally:
