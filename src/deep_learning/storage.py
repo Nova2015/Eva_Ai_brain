@@ -1,0 +1,221 @@
+"""Cross-platform adapter for handle-relative Deep Learning storage.
+
+All paths passed to this module are relative to one validated private root.
+The adapter never falls back to ordinary path-based reads or writes.
+"""
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+from typing import Any
+
+from .config import get_dataset_root
+from .secure_fs import (
+    SecureDirectory,
+    SecureFilesystemError,
+    SecureFilesystemUnavailable,
+)
+
+_READ_CHUNK_BYTES = 1024 * 1024
+_DEFAULT_MAX_READ_BYTES = 256 * 1024 * 1024
+
+
+def _relative_parts(value: str | os.PathLike[str]) -> tuple[str, ...]:
+    try:
+        raw = os.fspath(value)
+    except TypeError as exc:
+        raise SecureFilesystemError("Invalid relative storage path.") from exc
+
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or "\x00" in raw
+        or raw.startswith("/")
+        or "\\" in raw
+        or ":" in raw
+    ):
+        raise SecureFilesystemError("Absolute or non-portable storage path rejected.")
+
+    parts = tuple(raw.split("/"))
+    if any(part in ("", ".", "..") for part in parts):
+        raise SecureFilesystemError("Storage path traversal rejected.")
+    return parts
+
+
+class SecureStorageDirectory:
+    """Small common API over the POSIX and native Windows secure backends."""
+
+    def __init__(self, root: str | os.PathLike[str]) -> None:
+        candidate = Path(root).expanduser()
+        if not candidate.is_absolute():
+            raise SecureFilesystemError("Secure storage root must be absolute.")
+        if ".." in candidate.parts:
+            raise SecureFilesystemError("Secure storage root contains traversal.")
+
+        if os.name == "nt":
+            from .windows_secure_fs import WindowsSecureDirectory
+
+            self._backend: Any = WindowsSecureDirectory(candidate)
+        elif os.name == "posix":
+            self._backend = SecureDirectory(candidate)
+        else:
+            raise SecureFilesystemUnavailable(
+                "No secure filesystem backend is available for this platform."
+            )
+        self.root = candidate
+        self._closed = False
+
+    def __enter__(self) -> "SecureStorageDirectory":
+        if self._closed:
+            raise SecureFilesystemError("Secure storage directory is closed.")
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise SecureFilesystemError("Secure storage directory is closed.")
+
+    def close(self) -> None:
+        if not self._closed:
+            self._backend.close()
+            self._closed = True
+
+    def atomic_write(
+        self,
+        relative_path: str | os.PathLike[str],
+        data: bytes,
+        *,
+        mode: int = 0o600,
+        replace: bool = False,
+    ) -> None:
+        self._ensure_open()
+        _relative_parts(relative_path)
+        self._backend.atomic_write(
+            relative_path,
+            data,
+            mode=mode,
+            replace=replace,
+        )
+
+    def ensure_directory(
+        self,
+        relative_path: str | os.PathLike[str],
+        *,
+        mode: int = 0o700,
+    ) -> None:
+        """Create one private directory, or securely verify it already exists."""
+        self._ensure_open()
+        _relative_parts(relative_path)
+        try:
+            self._backend.mkdir_exclusive(relative_path, mode=mode)
+        except FileExistsError:
+            self._backend.verify_directory(relative_path)
+
+    def ensure_directory_tree(
+        self,
+        relative_path: str | os.PathLike[str],
+        *,
+        mode: int = 0o700,
+    ) -> None:
+        """Create/verify each directory component without following links."""
+        parts = _relative_parts(relative_path)
+        for index in range(1, len(parts) + 1):
+            self.ensure_directory("/".join(parts[:index]), mode=mode)
+
+    def read_bytes(
+        self,
+        relative_path: str | os.PathLike[str],
+        *,
+        max_bytes: int = _DEFAULT_MAX_READ_BYTES,
+    ) -> bytes:
+        """Read a regular file through a verified native handle."""
+        self._ensure_open()
+        _relative_parts(relative_path)
+        if (
+            not isinstance(max_bytes, int)
+            or isinstance(max_bytes, bool)
+            or max_bytes < 0
+        ):
+            raise ValueError("max_bytes must be a non-negative integer.")
+
+        handle = self._backend.open_read(relative_path)
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            if os.name == "nt":
+                self._backend.get_file_identity(handle)
+                while True:
+                    remaining = max_bytes - total
+                    chunk = self._backend.read_file(
+                        handle,
+                        min(_READ_CHUNK_BYTES, remaining + 1),
+                    )
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise SecureFilesystemError(
+                            "Secure file exceeds the configured read limit."
+                        )
+                    chunks.append(chunk)
+            else:
+                info = os.fstat(handle)
+                if not stat.S_ISREG(info.st_mode):
+                    raise SecureFilesystemError("Target is not a regular file.")
+                if info.st_size > max_bytes:
+                    raise SecureFilesystemError(
+                        "Secure file exceeds the configured read limit."
+                    )
+                while True:
+                    chunk = os.read(handle, min(_READ_CHUNK_BYTES, max_bytes - total + 1))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise SecureFilesystemError(
+                            "Secure file exceeds the configured read limit."
+                        )
+                    chunks.append(chunk)
+        finally:
+            if os.name == "nt":
+                self._backend.close_file(handle)
+            else:
+                os.close(handle)
+        return b"".join(chunks)
+
+    def delete_file(self, relative_path: str | os.PathLike[str]) -> None:
+        self._ensure_open()
+        _relative_parts(relative_path)
+        self._backend.delete_file(relative_path)
+
+    def file_identity(self, relative_path: str | os.PathLike[str]):
+        """Return the identity of one regular file without following links."""
+        self._ensure_open()
+        _relative_parts(relative_path)
+        handle = self._backend.open_read(relative_path)
+        try:
+            if os.name == "nt":
+                return self._backend.get_file_identity(handle)
+            info = os.fstat(handle)
+            from .secure_fs import SecureDirectory
+
+            return SecureDirectory._identity_from_stat(info)
+        finally:
+            if os.name == "nt":
+                self._backend.close_file(handle)
+            else:
+                os.close(handle)
+
+
+def open_dataset_storage() -> SecureStorageDirectory:
+    """Create the configured dataset root if absent, then open it securely."""
+    root = Path(get_dataset_root()).expanduser()
+    if ".." in root.parts:
+        raise SecureFilesystemError("Dataset storage root contains traversal.")
+    if not root.is_absolute():
+        root = Path.cwd() / root
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return SecureStorageDirectory(root)
