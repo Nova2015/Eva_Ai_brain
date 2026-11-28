@@ -389,9 +389,14 @@ class SecureDirectory:
                     raise SecureFilesystemError(
                         "Private file is not owned by this user."
                     )
-                if stat.S_IMODE(info.st_mode) & 0o077:
+                permissions = stat.S_IMODE(info.st_mode)
+                if permissions & 0o077:
                     raise SecureFilesystemError(
                         "Private file grants group or other-user access."
+                    )
+                if permissions & 0o600 != 0o600:
+                    raise SecureFilesystemError(
+                        "Private file must be readable and writable by its owner."
                     )
                 return self._identity_from_stat(info)
             finally:
