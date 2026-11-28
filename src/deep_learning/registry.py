@@ -1072,6 +1072,8 @@ class DeepLearningRegistry:
             raise ValueError("Model version must be a positive integer")
         if not isinstance(artifact_path, str) or not artifact_path:
             raise ValueError("Model artifact path is required")
+        if status != "candidate":
+            raise ValueError("Newly trained models must enter the candidate state")
 
         item = {
             "model_id": model_id, "version": version, "dataset_id": dataset_id,
