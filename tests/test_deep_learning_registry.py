@@ -517,3 +517,24 @@ def test_registry_creates_database_with_private_posix_permissions(tmp_path):
         assert database.stat().st_mode & 0o077 == 0
     finally:
         registry.close()
+
+
+def test_registry_rejects_wal_journal_mode(tmp_path):
+    import sqlite3
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    database = tmp_path / "registry-wal.sqlite3"
+    registry = DeepLearningRegistry(database)
+    try:
+        with sqlite3.connect(database) as connection:
+            mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        assert mode.lower() == "wal"
+
+        with pytest.raises(
+            SecureFilesystemError, match="requires SQLite DELETE journal mode"
+        ):
+            with registry.connect():
+                pass
+    finally:
+        registry.close()
