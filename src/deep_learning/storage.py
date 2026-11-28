@@ -63,9 +63,13 @@ class SecureStorageDirectory:
         if os.name == "nt":
             from .windows_secure_fs import WindowsSecureDirectory
 
-            self._backend: Any = WindowsSecureDirectory(\n                candidate, create_missing=create_missing\n            )
+            self._backend: Any = WindowsSecureDirectory(
+                candidate, create_missing=create_missing
+            )
         elif os.name == "posix":
-            self._backend = SecureDirectory(\n                candidate, create_missing=create_missing\n            )
+            self._backend = SecureDirectory(
+                candidate, create_missing=create_missing
+            )
         else:
             raise SecureFilesystemUnavailable(
                 "No secure filesystem backend is available for this platform."
