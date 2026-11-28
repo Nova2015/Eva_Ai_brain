@@ -335,3 +335,13 @@ def test_temporary_handle_cleanup_retains_failures_for_close_retry():
     assert secure._handles == []
 
     secure.close()
+
+def test_mkdir_exclusive_creates_new_directory_and_rejects_existing():
+    with _open_secure() as secure:
+        name = f".pytest-mkdir-{uuid.uuid4().hex}"
+        secure.mkdir_exclusive(name)
+        try:
+            with pytest.raises(FileExistsError):
+                secure.mkdir_exclusive(name)
+        finally:
+            secure.delete_directory(name)
