@@ -641,3 +641,50 @@ def test_atomic_write_removes_temporary_file_after_write_failure(monkeypatch):
     assert closed == [333]
     assert deleted == [(temporary_paths[0], identity)]
     assert temporary_paths[0].startswith("datasets/.secure-")
+
+
+def test_create_exclusive_accepts_posix_mode_argument(monkeypatch):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    calls = []
+    monkeypatch.setattr(
+        secure,
+        "_open_file",
+        lambda path, **kwargs: calls.append((path, kwargs)) or 444,
+    )
+
+    assert secure.create_exclusive("datasets/model.bin", 0o640) == 444
+    assert calls == [
+        (
+            "datasets/model.bin",
+            {
+                "create": True,
+                "file_access": WindowsSecureDirectory._FILE_WRITE_DATA,
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize("mode", [-1, 0o1000, True, "600", None])
+def test_create_exclusive_rejects_invalid_mode(mode):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    with pytest.raises(SecureFilesystemError, match="mode must be"):
+        secure.create_exclusive("datasets/model.bin", mode)
+
+
+def test_mkdir_exclusive_accepts_posix_mode_argument(monkeypatch):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+
+    assert secure.mkdir_exclusive("datasets", mode=0o750) is None
+    assert closed == [wintypes.HANDLE(222)]
+    assert deleted == []
+
+
+@pytest.mark.parametrize("mode", [-1, 0o1000, True, "700", None])
+def test_mkdir_exclusive_rejects_invalid_mode(monkeypatch, mode):
+    secure, identity, closed, deleted = _mkdir_secure_test_instance(monkeypatch)
+
+    with pytest.raises(SecureFilesystemError, match="mode must be"):
+        secure.mkdir_exclusive("datasets", mode=mode)
+
+    assert closed == []
+    assert deleted == []
