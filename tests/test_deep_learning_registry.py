@@ -4,6 +4,90 @@ from src.deep_learning.registry import DeepLearningRegistry
 from src.deep_learning.storage import open_dataset_storage
 
 
+
+def _make_candidate_model_for_approval(tmp_path, monkeypatch, suffix="APPROVAL"):
+    from src.deep_learning import registry as registry_module
+    from src.deep_learning import storage as storage_module
+
+    storage_root = tmp_path / "model-approval-storage"
+    monkeypatch.setattr(registry_module, "get_dataset_root", lambda: storage_root)
+    monkeypatch.setattr(storage_module, "get_dataset_root", lambda: storage_root)
+    registry = DeepLearningRegistry(tmp_path / ("model-approval-" + suffix + ".sqlite3"))
+    dataset = registry.create_dataset(
+        data_id="EVA-DATA-" + suffix, owner_id="alice", workspace_id="team-a",
+        file_name="train.csv", file_path=str(tmp_path / "train.csv"),
+        file_type=".csv", size_bytes=10, sha256="c" * 64,
+        classification="internal",
+    )
+    job = registry.approve_dataset(
+        dataset["dataset_id"], owner_id="alice", workspace_id="team-a",
+        device="cpu", environment="local",
+    )
+    assert registry.claim_job(job["job_id"], owner_id="alice", workspace_id="team-a")
+    model_id = "EVA-MODEL-" + ("B" if suffix == "APPROVAL" else "C") * 32
+    relative = "processed/{}/{}_v1.json".format(dataset["dataset_id"], model_id)
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree("processed/" + dataset["dataset_id"])
+        storage.atomic_write(relative, b"candidate-model-artifact")
+        artifact_identity = storage.file_identity(relative)
+        artifact_path = str(storage.root / relative)
+    registry.record_artifact_intent(
+        job["job_id"], owner_id="alice", workspace_id="team-a",
+        dataset_id=dataset["dataset_id"], model_id=model_id,
+        version=1, artifact_path=artifact_path,
+    )
+    registry.record_artifact_identity(
+        job["job_id"], owner_id="alice", workspace_id="team-a",
+        dataset_id=dataset["dataset_id"], model_id=model_id,
+        version=1, identity=artifact_identity,
+    )
+    registry.register_model_and_complete_job(
+        job_id=job["job_id"], model_id=model_id, version=1,
+        dataset_id=dataset["dataset_id"], data_id=dataset["data_id"],
+        owner_id="alice", workspace_id="team-a", model_family="XGBoost",
+        task_type="classification", artifact_path=artifact_path,
+        metrics={"accuracy": 0.95}, preprocessing={},
+        execution={"actual_device": "cpu"},
+    )
+    return registry, model_id, relative
+
+
+def test_model_approval_requires_explicit_actor_and_records_approval(tmp_path, monkeypatch):
+    import pytest
+
+    registry, model_id, _ = _make_candidate_model_for_approval(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="approver identity"):
+        registry.approve_model(
+            model_id, 1, owner_id="alice", workspace_id="team-a", approved_by=" "
+        )
+    approved = registry.approve_model(
+        model_id, 1, owner_id="alice", workspace_id="team-a",
+        approved_by="alice",
+    )
+    assert approved["status"] == "approved"
+    assert approved["approved_by"] == "alice"
+    assert approved["approved_at"]
+    assert "artifact_path" not in approved
+
+
+def test_model_approval_rejects_replaced_artifact(tmp_path, monkeypatch):
+    import pytest
+
+    registry, model_id, relative = _make_candidate_model_for_approval(
+        tmp_path, monkeypatch, suffix="REPLACED"
+    )
+    with open_dataset_storage() as storage:
+        storage.atomic_write(relative, b"tampered-model-artifact", replace=True)
+    with pytest.raises(Exception, match="identity changed"):
+        registry.approve_model(
+            model_id, 1, owner_id="alice", workspace_id="team-a",
+            approved_by="alice",
+        )
+    models = registry.list_models(owner_id="alice", workspace_id="team-a")
+    assert len(models) == 1
+    assert models[0]["status"] == "candidate"
+
+
 def test_dataset_registry_persists_and_scopes_by_owner(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "dl.sqlite3")
     created = registry.create_dataset(
