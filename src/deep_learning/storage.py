@@ -235,6 +235,17 @@ class SecureStorageDirectory:
             else:
                 os.close(handle)
 
+    def validate_private_file(self, relative_path: str | os.PathLike[str]):
+        """Validate ownership and restrictive permissions on an existing file."""
+        self._ensure_open()
+        _relative_parts(relative_path)
+        validator = getattr(self._backend, "validate_private_file", None)
+        if not callable(validator):
+            raise SecureFilesystemUnavailable(
+                "This platform cannot validate private file permissions."
+            )
+        return validator(relative_path)
+
     def file_identity(self, relative_path: str | os.PathLike[str]):
         """Return the identity of one regular file without following links."""
         self._ensure_open()
