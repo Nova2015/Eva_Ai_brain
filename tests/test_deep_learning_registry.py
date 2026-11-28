@@ -439,3 +439,30 @@ def test_registry_does_not_recreate_database_removed_after_bootstrap(tmp_path):
         with registry.connect():
             pass
     assert not database.exists()
+
+
+
+def test_registry_close_releases_secure_storage_and_blocks_new_connections(tmp_path):
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    registry = DeepLearningRegistry(tmp_path / "registry.sqlite3")
+    registry.close()
+    registry.close()
+    with pytest.raises(SecureFilesystemError, match="Registry is closed"):
+        with registry.connect():
+            pass
+
+
+def test_registry_context_manager_closes_secure_storage(tmp_path):
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    database = tmp_path / "registry.sqlite3"
+    with DeepLearningRegistry(database) as registry:
+        with registry.connect() as connection:
+            assert connection.execute("SELECT 1").fetchone()[0] == 1
+
+    with pytest.raises(SecureFilesystemError, match="Registry is closed"):
+        with registry.connect():
+            pass
