@@ -466,3 +466,33 @@ def test_registry_context_manager_closes_secure_storage(tmp_path):
     with pytest.raises(SecureFilesystemError, match="Registry is closed"):
         with registry.connect():
             pass
+
+
+def test_registry_rejects_existing_database_with_broad_posix_permissions(tmp_path):
+    import os
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    if os.name != "posix":
+        pytest.skip("POSIX file-mode validation test")
+
+    database = tmp_path / "insecure-registry.sqlite3"
+    database.write_bytes(b"")
+    database.chmod(0o644)
+    with pytest.raises(SecureFilesystemError, match="group or other-user access"):
+        DeepLearningRegistry(database)
+
+
+def test_registry_creates_database_with_private_posix_permissions(tmp_path):
+    import os
+    import pytest
+
+    if os.name != "posix":
+        pytest.skip("POSIX file-mode validation test")
+
+    database = tmp_path / "private-registry.sqlite3"
+    registry = DeepLearningRegistry(database)
+    try:
+        assert database.stat().st_mode & 0o077 == 0
+    finally:
+        registry.close()
