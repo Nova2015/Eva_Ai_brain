@@ -538,3 +538,19 @@ def test_registry_rejects_wal_journal_mode(tmp_path):
                 pass
     finally:
         registry.close()
+
+
+def test_registry_enforces_hardened_sqlite_connection_pragmas(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "hardened-pragmas.sqlite3")
+    try:
+        with registry.connect() as connection:
+            assert connection.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+            assert connection.execute("PRAGMA secure_delete").fetchone()[0] == 1
+            assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+        # Connection-local security settings must be re-applied on every open.
+        with registry.connect() as connection:
+            assert connection.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+            assert connection.execute("PRAGMA secure_delete").fetchone()[0] == 1
+    finally:
+        registry.close()
