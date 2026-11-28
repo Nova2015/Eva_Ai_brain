@@ -547,10 +547,12 @@ def test_registry_enforces_hardened_sqlite_connection_pragmas(tmp_path):
             assert connection.execute("PRAGMA trusted_schema").fetchone()[0] == 0
             assert connection.execute("PRAGMA secure_delete").fetchone()[0] == 1
             assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            assert connection.execute("PRAGMA temp_store").fetchone()[0] == 2
 
         # Connection-local security settings must be re-applied on every open.
         with registry.connect() as connection:
             assert connection.execute("PRAGMA trusted_schema").fetchone()[0] == 0
             assert connection.execute("PRAGMA secure_delete").fetchone()[0] == 1
+            assert connection.execute("PRAGMA temp_store").fetchone()[0] == 2
     finally:
         registry.close()
