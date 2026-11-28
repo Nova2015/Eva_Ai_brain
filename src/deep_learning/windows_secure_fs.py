@@ -1590,8 +1590,15 @@ class WindowsSecureDirectory:
             raise TypeError("atomic_write data must be bytes.")
         if not isinstance(replace, bool):
             raise SecureFilesystemError("replace must be a boolean.")
-        if not isinstance(mode, int) or isinstance(mode, bool) or mode < 0 or mode > 0o777:
-            raise SecureFilesystemError("mode must be a valid permission-bit integer.")
+        if (
+            not isinstance(mode, int)
+            or isinstance(mode, bool)
+            or mode < 0
+            or mode > 0o777
+        ):
+            raise SecureFilesystemError(
+                "mode must be a valid permission-bit integer."
+            )
 
         parts = self._relative_parts(relative_path)
         temporary_path = "/".join(
