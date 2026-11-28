@@ -597,3 +597,39 @@ def test_registry_rejects_unrecognized_existing_database_tables(tmp_path):
         SecureFilesystemError, match="non-EVA tables"
     ):
         DeepLearningRegistry(database)
+
+
+
+def test_registry_rejects_application_id_changed_after_bootstrap(tmp_path):
+    import sqlite3
+    import pytest
+    from src.deep_learning.secure_fs import SecureFilesystemError
+
+    database = tmp_path / "application-id-change.sqlite3"
+    registry = DeepLearningRegistry(database)
+    try:
+        with sqlite3.connect(database) as connection:
+            connection.execute("PRAGMA application_id=12345")
+
+        with pytest.raises(
+            SecureFilesystemError, match="application_id changed or is invalid"
+        ):
+            with registry.connect():
+                pass
+    finally:
+        registry.close()
+
+
+def test_registry_persists_its_application_id(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "eva-application-id.sqlite3"
+    registry = DeepLearningRegistry(database)
+    try:
+        with sqlite3.connect(database) as connection:
+            application_id = connection.execute(
+                "PRAGMA application_id"
+            ).fetchone()[0]
+        assert application_id == registry.SQLITE_APPLICATION_ID
+    finally:
+        registry.close()
