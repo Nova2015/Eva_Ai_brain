@@ -6,10 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from src.deep_learning.secure_fs import (
-    IdentityMismatchError,
-    SecureFilesystemError,
-)
+from src.deep_learning.secure_fs import SecureFilesystemError
 from src.deep_learning.storage import SecureStorageDirectory
 
 
