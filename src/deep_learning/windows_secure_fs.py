@@ -213,11 +213,18 @@ class WindowsSecureDirectory:
         | 0x10000000  # GENERIC_ALL
     )
 
-    def __init__(self, root: str | os.PathLike[str]) -> None:
+    def __init__(
+        self,
+        root: str | os.PathLike[str],
+        *,
+        create_missing: bool = False,
+    ) -> None:
         if os.name != "nt":
             raise SecureFilesystemUnavailable(
                 "WindowsSecureDirectory is available only on Windows."
             )
+        if not isinstance(create_missing, bool):
+            raise SecureFilesystemError("create_missing must be a boolean.")
 
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -240,7 +247,8 @@ class WindowsSecureDirectory:
             current = self._nt_open(
                 "\\??\\" + drive + "\\",
                 directory_access=(
-                    self._FILE_ADD_FILE if not components else 0
+                    self._FILE_ADD_SUBDIRECTORY if create_missing
+                    else self._FILE_ADD_FILE if not components else 0
                 ),
             )
             self._handles.append(current)
@@ -248,14 +256,27 @@ class WindowsSecureDirectory:
 
             for index, component in enumerate(components):
                 is_storage_root = index == len(components) - 1
-                child = self._nt_open(
-                    component,
-                    current,
-                    directory=True,
-                    directory_access=(
-                        self._FILE_ADD_FILE if is_storage_root else 0
-                    ),
+                directory_access = (
+                    self._FILE_ADD_SUBDIRECTORY if create_missing
+                    else self._FILE_ADD_FILE if is_storage_root else 0
                 )
+                try:
+                    child = self._nt_open(
+                        component,
+                        current,
+                        directory=True,
+                        directory_access=directory_access,
+                    )
+                except FileNotFoundError:
+                    if not create_missing:
+                        raise
+                    child = self._nt_open(
+                        component,
+                        current,
+                        directory=True,
+                        create=True,
+                        directory_access=directory_access,
+                    )
                 self._handles.append(child)
                 self._inspect_directory(child)
                 current = child
