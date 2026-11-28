@@ -586,6 +586,18 @@ def test_rejects_group_or_other_access_on_existing_file(secure_root):
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_rejects_owner_read_only_private_file(secure_root):
+    with SecureDirectory(secure_root) as secure:
+        fd = secure.create_exclusive("registry.sqlite3")
+        os.close(fd)
+        (secure_root / "registry.sqlite3").chmod(0o400)
+        with pytest.raises(
+            SecureFilesystemError, match="readable and writable by its owner"
+        ):
+            secure.validate_private_file("registry.sqlite3")
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
 def test_accepts_private_existing_file(secure_root):
     with SecureDirectory(secure_root) as secure:
         fd = secure.create_exclusive("registry.sqlite3")
