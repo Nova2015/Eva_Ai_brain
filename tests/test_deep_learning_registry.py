@@ -635,6 +635,97 @@ def test_registry_persists_its_application_id(tmp_path):
         registry.close()
 
 
+
+def test_cleanup_pending_artifact_removes_exact_published_file(tmp_path, monkeypatch):
+    import json
+
+    from src.deep_learning.registry import DeepLearningRegistry
+    from src.deep_learning.storage import open_dataset_storage
+
+    data_root = tmp_path / "cleanup-datasets"
+    data_root.mkdir(mode=0o700)
+    monkeypatch.setenv("EVA_DL_DATASET_DIR", str(data_root))
+
+    registry = DeepLearningRegistry(tmp_path / "cleanup-filesystem.sqlite3")
+    dataset = registry.create_dataset(
+        data_id="EVA-DATA-CLEANUP-FILESYSTEM",
+        owner_id="alice",
+        workspace_id="team-a",
+        file_name="data.csv",
+        file_path=str(data_root / "data.csv"),
+        file_type=".csv",
+        size_bytes=1,
+        sha256="c" * 64,
+        classification="internal",
+    )
+    job = registry.approve_dataset(
+        dataset["dataset_id"],
+        owner_id="alice",
+        workspace_id="team-a",
+        device="cpu",
+        environment="local",
+    )
+    registry.claim_job(
+        job["job_id"], owner_id="alice", workspace_id="team-a"
+    )
+
+    model_id = "EVA-MODEL-" + "A" * 32
+    version = 1
+    relative_path = (
+        f"processed/{dataset['dataset_id']}/{model_id}_v{version}.json"
+    )
+    artifact_path = data_root / relative_path
+    with open_dataset_storage() as storage:
+        storage.ensure_directory_tree(f"processed/{dataset['dataset_id']}")
+        storage.atomic_write(relative_path, b'{"temporary_model": true}')
+        artifact_identity = storage.file_identity(relative_path)
+
+    registry.record_artifact_intent(
+        job["job_id"],
+        owner_id="alice",
+        workspace_id="team-a",
+        dataset_id=dataset["dataset_id"],
+        model_id=model_id,
+        version=version,
+        artifact_path=str(artifact_path),
+    )
+    registry.record_artifact_identity(
+        job["job_id"],
+        owner_id="alice",
+        workspace_id="team-a",
+        dataset_id=dataset["dataset_id"],
+        model_id=model_id,
+        version=version,
+        identity=artifact_identity,
+    )
+    registry.update_job(
+        job["job_id"],
+        owner_id="alice",
+        workspace_id="team-a",
+        status="failed",
+        stage="failed",
+        progress=0,
+        error_code="OSError",
+        metadata={"artifact_cleanup": {"status": "pending"}},
+    )
+
+    registry.cleanup_pending_artifacts()
+
+    assert not artifact_path.exists()
+    with registry.connect() as conn:
+        row = conn.execute(
+            "SELECT metadata_json FROM dl_training_jobs WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()
+        claim = conn.execute(
+            "SELECT status FROM dl_artifact_cleanup_claims WHERE model_id=? AND version=?",
+            (model_id, version),
+        ).fetchone()
+    cleanup = json.loads(row["metadata_json"])["artifact_cleanup"]
+    assert cleanup["status"] == "removed"
+    assert claim["status"] == "removed"
+
+
 def test_cleanup_pending_artifacts_retries_regular_failed_jobs(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "cleanup-retry.sqlite3")
     dataset = registry.create_dataset(
