@@ -383,6 +383,22 @@ def build_router(auth_dependency) -> APIRouter:
     ):
         return {"ok": True, "models": registry.list_models(owner_id=user_id, workspace_id=workspace_id)}
 
+    @router.get("/models/{model_id}/lifecycle-events")
+    async def model_lifecycle_events(
+        model_id: str,
+        workspace_id: str = Query("default"),
+        user_id: str = Depends(auth_dependency),
+    ):
+        try:
+            events = registry.list_model_lifecycle_events(
+                model_id, owner_id=user_id, workspace_id=workspace_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid model ID") from exc
+        except (SecureFilesystemError, OSError) as exc:
+            raise HTTPException(status_code=409, detail="Model lifecycle history is unavailable") from exc
+        return {"ok": True, "model_id": model_id, "events": events}
+
     @router.post("/models/{model_id}/{version}/approve")
     async def approve_model(
         model_id: str,
