@@ -279,6 +279,14 @@ def _train_tabular(prepared: dict[str, Any], review: dict[str, Any], device: str
         minimum_vram = int(os.getenv("EVA_DL_MIN_FREE_VRAM_MB", "1024"))
         if free_bytes < minimum_vram * 1024 * 1024:
             raise RuntimeError("Free GPU memory fell below the training safety threshold")
+        minimum_ram = int(os.getenv("EVA_DL_MIN_AVAILABLE_RAM_MB", "2048"))
+        try:
+            import psutil
+            available_ram = int(psutil.virtual_memory().available / (1024 * 1024))
+        except ImportError:
+            available_ram = None
+        if available_ram is not None and available_ram < minimum_ram:
+            raise RuntimeError("Available system RAM fell below the GPU training safety threshold")
         model_device = "cuda"
     else:
         model_device = "cpu"
