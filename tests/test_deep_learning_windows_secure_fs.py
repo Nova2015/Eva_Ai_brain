@@ -1,4 +1,5 @@
 import os
+import uuid
 import ctypes
 from contextlib import contextmanager
 from pathlib import Path
@@ -873,3 +874,22 @@ def test_atomic_write_rolls_back_destination_if_rename_published_before_error(
         ("datasets/final.bin", identity),
         (temporary_paths[0], identity),
     ]
+
+
+def test_validate_private_file_accepts_securely_created_file():
+    secure = WindowsSecureDirectory(_storage_root())
+    relative_path = f"private-file-validation-{uuid.uuid4().hex}.tmp"
+    try:
+        handle = secure.create_exclusive(relative_path)
+        secure.close_file(handle)
+
+        validated = secure.validate_private_file(relative_path)
+        assert validated == secure.get_file_identity(
+            secure.open_read(relative_path)
+        )
+    finally:
+        try:
+            secure.delete_file(relative_path)
+        except FileNotFoundError:
+            pass
+        secure.close()
