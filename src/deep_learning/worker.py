@@ -13,6 +13,37 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Any
+from contextlib import contextmanager
+
+# Serializes CUDA training within this API process. This is deliberately not
+# described as a cross-process or RAG-wide GPU lock.
+_GPU_TRAINING_LOCK = threading.Lock()
+
+
+@contextmanager
+def _gpu_training_reservation():
+    """Reserve the process-local CUDA training slot until training completes."""
+    try:
+        timeout = float(os.getenv("EVA_DL_GPU_RESERVATION_TIMEOUT_SECONDS", "300"))
+    except (TypeError, ValueError):
+        timeout = 300.0
+    if not math.isfinite(timeout) or timeout <= 0:
+        timeout = 300.0
+    acquired = _GPU_TRAINING_LOCK.acquire(timeout=timeout)
+    if not acquired:
+        raise RuntimeError("Timed out waiting for the local Deep Learning GPU slot")
+    try:
+        yield
+    finally:
+        _GPU_TRAINING_LOCK.release()
+
+
+def _train_with_resource_reservation(prepared, review, device):
+    """Run CPU work directly; serialize CUDA jobs within this process."""
+    if device != "cuda":
+        return _train_tabular(prepared, review, device)
+    with _gpu_training_reservation():
+        return _train_tabular(prepared, review, device)
 
 import numpy as np
 
@@ -424,7 +455,7 @@ def run_training_job(job_id: str, *, owner_id: str, workspace_id: str,
             status="running", stage="training", progress=20,
         )
 
-        model, result = _train_tabular(prepared, review, job["selected_device"])
+        model, result = _train_with_resource_reservation(\n            prepared, review, job["selected_device"]\n        )
         model_id = f"EVA-MODEL-{uuid.uuid4().hex.upper()}"
         version = 1
 
