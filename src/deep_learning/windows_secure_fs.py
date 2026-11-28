@@ -1804,6 +1804,24 @@ class WindowsSecureDirectory:
                     )
             raise
 
+    def verify_directory(self, relative_path) -> FileIdentity:
+        """Verify one existing private directory without following reparse points."""
+        with self._parent_handle(relative_path) as (name, parent):
+            handle = self._nt_open(
+                name,
+                parent,
+                directory=True,
+            )
+            try:
+                self._inspect_directory(handle)
+                self._validate_root_dacl(handle)
+                return self._identity(handle, object_type="directory")
+            finally:
+                self._close_handles(
+                    [handle],
+                    "directory verification handle",
+                )
+
     def delete_directory(
         self,
         relative_path,
