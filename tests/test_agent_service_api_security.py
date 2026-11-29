@@ -311,6 +311,6 @@ def test_status_route_does_not_expose_raw_tool_action_arguments(registry):
     assert response.status_code == 200
     pending = response.json()["pending"][0]
     assert pending["tool"] == "file_editor"
-    assert pending["summary"] == "Replace a value in a project file"
+    assert "summary" not in pending
     assert "action" not in pending
     assert "content" not in pending
