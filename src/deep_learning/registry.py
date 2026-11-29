@@ -580,6 +580,12 @@ class DeepLearningRegistry:
             "recorded_at": _now(),
         }
         with self.connect() as conn:
+            owner = conn.execute(
+                "SELECT owner_actor_id FROM agent_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if owner is None or owner["owner_actor_id"] != event["actor_id"]:
+                raise PermissionError("Permission denial job owner mismatch.")
             conn.execute(
                 """INSERT INTO agent_permission_denials
                    (event_id, job_id, actor_id, required_permissions_json,
