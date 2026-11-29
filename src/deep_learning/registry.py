@@ -402,6 +402,7 @@ class DeepLearningRegistry:
         if (not isinstance(owner_actor_id, str) or not owner_actor_id.strip()
                 or len(owner_actor_id) > 128):
             raise ValueError("Invalid agent owner identity.")
+        owner_actor_id = owner_actor_id.strip()
         now = _now()
         with self.connect() as conn:
             total = int(conn.execute(
