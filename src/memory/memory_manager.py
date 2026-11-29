@@ -3,6 +3,7 @@ from .memory_store import (
     add_message,
     clear_conversation_history,
     clear_user_facts,
+    clear_legacy_user_data,
     get_facts,
     update_facts,
     delete_memory,
@@ -242,10 +243,14 @@ class MemoryV2Manager:
         return self.update_facts(user_id, facts) if facts else False
 
     def clear_user_memory(self, user_id):
-        """Clear conversation history and structured facts, not long-term memories."""
+        """Clear V1/V2 conversation history and facts, not long-term memories."""
         history_deleted = self.clear_conversation_history(user_id)
         facts_deleted = clear_user_facts(user_id)
-        return {"history_deleted": history_deleted, "facts_deleted": facts_deleted}
+        legacy = clear_legacy_user_data(user_id)
+        return {
+            "history_deleted": history_deleted + legacy["history_deleted"],
+            "facts_deleted": facts_deleted + legacy["facts_deleted"],
+        }
 
     def clear_conversation_history(self, user_id):
         return clear_conversation_history(user_id)
