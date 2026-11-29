@@ -143,7 +143,7 @@ def test_agent_service_uses_private_durable_registry_and_restart_recovery():
     source = SOURCE.read_text(encoding="utf-8")
     assert "from .deep_learning.registry import DeepLearningRegistry" in source
     assert "registry.recover_interrupted_agent_jobs()" in source
-    assert "_get_agent_registry().create_agent_job(job_id, task, workspace)" in source
+    assert "create_agent_job(" in source\n    assert "owner_actor_id=actor_id" in source
     assert "_get_agent_registry().get_agent_job(job_id)" in source
     assert "_get_agent_registry().update_agent_job(" in source
 
@@ -201,9 +201,9 @@ def test_agent_approval_audit_endpoint_is_authenticated_and_read_only():
     route = source[route_start:route_end]
     decorator_start = source.rfind('@router.get("/agent/approval-audit/', 0, route_start)
     decorator = source[decorator_start:route_start]
-    assert 'dependencies=[Depends(require_key)]' in decorator
+    assert 'def approval_audit(job_id: str, actor_id: str = Depends(require_key))' in route
     assert 'registry.list_agent_approval_events(job_id)' in route
-    assert 'registry.get_agent_job(job_id) is None' in route
+    assert 'registry.get_agent_job(job_id, owner_actor_id=actor_id) is None' in route
     assert 'HTTPException(404, "job not found")' in route
     assert 'HTTPException(503, "Approval audit storage is unavailable")' in route
     assert 'registry.update_agent_job(' not in route
