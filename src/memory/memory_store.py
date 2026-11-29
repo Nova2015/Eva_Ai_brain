@@ -798,6 +798,46 @@ def clear_user_facts(user_id: str) -> int:
         conn.close()
 
 
+def clear_legacy_user_data(user_id: str) -> dict:
+    """Clear legacy V1 rows for one user without touching other users.
+
+    When V1 and V2 share a database, the V2 clear functions already remove
+    the shared user_facts row; only the legacy conversations table remains.
+    """
+    if not user_id:
+        return {"history_deleted": 0, "facts_deleted": 0}
+    legacy_path = Path(LEGACY_DB_PATH).expanduser().resolve()
+    destination_path = Path(DB_PATH).expanduser().resolve()
+    if not legacy_path.is_file():
+        return {"history_deleted": 0, "facts_deleted": 0}
+    conn = sqlite3.connect(legacy_path)
+    try:
+        tables = {
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        history_deleted = 0
+        facts_deleted = 0
+        if "conversations" in tables:
+            cur = conn.execute(
+                "DELETE FROM conversations WHERE user_id = ?", (user_id,)
+            )
+            history_deleted = cur.rowcount
+        if legacy_path != destination_path and "user_facts" in tables:
+            cur = conn.execute(
+                "DELETE FROM user_facts WHERE user_id = ?", (user_id,)
+            )
+            facts_deleted = cur.rowcount
+        conn.commit()
+        return {
+            "history_deleted": history_deleted,
+            "facts_deleted": facts_deleted,
+        }
+    finally:
+        conn.close()
+
+
 
 
 def migrate_legacy_data(source_db_path=None, dry_run=True):
