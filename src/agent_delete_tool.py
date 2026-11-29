@@ -119,7 +119,7 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
             # Delete only the exact object whose bytes were backed up. If a
             # symlink/reparse point or replacement races this operation, the
             # secure backend rejects it and the backup remains recoverable.
-            source.delete_file(relative, expected_identity=before)
+            source.delete_file(relative, expected_identity=before, expected_sha256=digest)
 
         with SecureStorageDirectory(self.backup_root) as backup:
             record_file_operation_audit(
