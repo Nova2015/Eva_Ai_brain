@@ -167,3 +167,13 @@ def test_agent_approval_fails_closed_if_durable_write_fails():
     assert 'job["status"] = "waiting_approval"' in approve_source
     assert 'HTTPException(503, "Unable to persist agent approval")' in approve_source
     assert approve_source.index("_persist_agent_job(job_id)") < approve_source.index('job["event"].set()')
+
+
+def test_agent_event_log_persists_only_event_type_not_payload():
+    source = SOURCE.read_text(encoding="utf-8")
+    callback_start = source.index("def on_event(event):")
+    callback_end = source.index("\n\n        conv =", callback_start)
+    callback = source[callback_start:callback_end]
+    assert 'job["log"].append(type(event).__name__)' in callback
+    assert "str(event)" not in callback
+    assert "event reprs may contain prompts" in callback.lower()
