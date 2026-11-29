@@ -184,3 +184,31 @@ def test_separate_database_migration_never_modifies_legacy_source(tmp_path, monk
     assert manager.get_history("user-b") == [
         {"role": "assistant", "content": "other user legacy answer"},
     ]
+
+def test_separate_database_path_with_spaces_and_hash_migrates_read_only(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    source_dir = tmp_path / "legacy # archive"
+    source_dir.mkdir()
+    source = source_dir / "legacy source.db"
+    destination = tmp_path / "v2-destination.db"
+    _create_legacy_database(
+        source,
+        rows=[("user-a", "user", "special path question", "2026-04-01T10:00:00")],
+    )
+    original_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    manager = MemoryV2Manager()
+    result = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+
+    assert result["conversations_copied"] == 1
+    assert manager.get_history("user-a") == [
+        {"role": "user", "content": "special path question"},
+    ]
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == original_digest
+
