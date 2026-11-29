@@ -35,7 +35,7 @@ def _gpu_training_reservation():
     if not acquired:
         raise RuntimeError("Timed out waiting for the local Deep Learning GPU slot")
     try:
-        with gpu_resource_reservation(timeout=timeout):
+        with gpu_resource_reservation(timeout=timeout, workload="background_training"):
             yield
     finally:
         _GPU_TRAINING_LOCK.release()
