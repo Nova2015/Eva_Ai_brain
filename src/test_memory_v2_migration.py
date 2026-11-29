@@ -295,3 +295,56 @@ def test_migration_rolls_back_all_destination_writes_on_insert_failure(
     ]
     assert manager.get_facts("user-a") == {"profession": "engineer"}
 
+
+
+def test_migration_rolls_back_conversations_when_fact_insert_fails(
+    tmp_path, monkeypatch
+):
+    import pytest
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    source = tmp_path / "legacy-fact-rollback.db"
+    destination = tmp_path / "v2-fact-rollback.db"
+    _create_legacy_database(
+        source,
+        rows=[
+            ("user-a", "user", "copied before fact failure", "2026-07-01T10:00:00"),
+        ],
+        facts=[("user-a", {"profession": "engineer"}, "2026-07-01")],
+    )
+
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    manager = MemoryV2Manager()
+
+    conn = sqlite3.connect(destination)
+    conn.execute(
+        """
+        CREATE TRIGGER reject_legacy_fact
+        BEFORE INSERT ON user_facts
+        WHEN NEW.user_id = 'user-a'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated fact migration failure');
+        END
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(sqlite3.IntegrityError, match="simulated fact migration failure"):
+        manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+
+    conn = sqlite3.connect(destination)
+    assert conn.execute("SELECT COUNT(*) FROM conversation_messages").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM user_facts").fetchone()[0] == 0
+    conn.execute("DROP TRIGGER reject_legacy_fact")
+    conn.commit()
+    conn.close()
+
+    retry = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert retry["conversations_copied"] == 1
+    assert retry["facts_copied"] == 1
+    assert manager.get_history("user-a") == [
+        {"role": "user", "content": "copied before fact failure"},
+    ]
+    assert manager.get_facts("user-a") == {"profession": "engineer"}
