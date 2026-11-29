@@ -241,3 +241,57 @@ def test_migration_preserves_identical_legacy_messages_and_is_idempotent(
     assert repeated["conversations_to_copy"] == 0
     assert repeated["conversations_copied"] == 0
 
+def test_migration_rolls_back_all_destination_writes_on_insert_failure(
+    tmp_path, monkeypatch
+):
+    import pytest
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    source = tmp_path / "legacy-rollback.db"
+    destination = tmp_path / "v2-rollback.db"
+    _create_legacy_database(
+        source,
+        rows=[
+            ("user-a", "user", "first message", "2026-06-01T10:00:00"),
+            ("user-a", "assistant", "abort this insert", "2026-06-01T10:00:01"),
+        ],
+        facts=[("user-a", {"profession": "engineer"}, "2026-06-01")],
+    )
+
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    manager = MemoryV2Manager()
+
+    conn = sqlite3.connect(destination)
+    conn.execute(
+        """
+        CREATE TRIGGER reject_selected_legacy_message
+        BEFORE INSERT ON conversation_messages
+        WHEN NEW.content = 'abort this insert'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated migration write failure');
+        END
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(sqlite3.IntegrityError, match="simulated migration write failure"):
+        manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+
+    conn = sqlite3.connect(destination)
+    assert conn.execute("SELECT COUNT(*) FROM conversation_messages").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM user_facts").fetchone()[0] == 0
+    conn.execute("DROP TRIGGER reject_selected_legacy_message")
+    conn.commit()
+    conn.close()
+
+    retry = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert retry["conversations_copied"] == 2
+    assert retry["facts_copied"] == 1
+    assert manager.get_history("user-a") == [
+        {"role": "user", "content": "first message"},
+        {"role": "assistant", "content": "abort this insert"},
+    ]
+    assert manager.get_facts("user-a") == {"profession": "engineer"}
+
