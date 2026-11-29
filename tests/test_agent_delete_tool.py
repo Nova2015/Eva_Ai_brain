@@ -1,0 +1,117 @@
+import hashlib
+
+import pytest
+
+from src import agent_delete_tool as delete_tool
+
+
+class _FakeStorage:
+    files = {}
+    source_deleted = False
+    corrupt_backup = False
+
+    def __init__(self, root, create_missing=False):
+        self.root = str(root)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def file_identity(self, path):
+        assert path == "models/part.step"
+        return ("device", 123)
+
+    def read_bytes(self, path, max_bytes):
+        if self.root.endswith("workspace"):
+            return b"verified CAD data"
+        value = self.files[path]
+        if self.corrupt_backup:
+            return value + b"tampered"
+        return value
+
+    def ensure_directory_tree(self, path):
+        assert path == "2026/11/29"
+
+    def atomic_write(self, path, payload, replace=False):
+        assert replace is False
+        self.files[path] = payload
+
+    def delete_file(self, path, expected_identity):
+        assert path == "models/part.step"
+        assert expected_identity == ("device", 123)
+        self.source_deleted = True
+
+
+@pytest.fixture(autouse=True)
+def reset_fake_storage(monkeypatch):
+    _FakeStorage.files = {}
+    _FakeStorage.source_deleted = False
+    _FakeStorage.corrupt_backup = False
+    monkeypatch.setattr(delete_tool, "SecureStorageDirectory", _FakeStorage)
+
+
+def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    backup = tmp_path / "private-backups"
+    backup.mkdir()
+    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup))
+
+    result = executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
+
+    assert result.deleted is True
+    assert result.sha256 == hashlib.sha256(b"verified CAD data").hexdigest()
+    assert _FakeStorage.source_deleted is True
+    assert any(path.endswith(".backup") for path in _FakeStorage.files)
+    assert any(path.endswith(".json") for path in _FakeStorage.files)
+
+
+def test_backup_verification_failure_never_deletes_source(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    backup = tmp_path / "private-backups"
+    backup.mkdir()
+    _FakeStorage.corrupt_backup = True
+    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup))
+
+    with pytest.raises(RuntimeError, match="Backup verification failed"):
+        executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
+
+    assert _FakeStorage.source_deleted is False
+
+
+@pytest.mark.parametrize("path", [
+    "../secret.txt",
+    "/absolute/file.txt",
+    "models\\\\part.step",
+    "models//part.step",
+    "models/./part.step",
+    "",
+])
+def test_delete_rejects_absolute_traversal_and_nonportable_paths(tmp_path, path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    backup = tmp_path / "private-backups"
+    backup.mkdir()
+    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup))
+
+    with pytest.raises(ValueError, match="safe workspace-relative|traversal"):
+        executor(delete_tool.EVADeleteFileAction(path=path))
+
+
+def test_delete_tool_requires_explicit_protected_roots(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.delenv("EVA_AGENT_DELETE_ROOT", raising=False)
+    monkeypatch.delenv("EVA_AGENT_DELETE_BACKUP_ROOT", raising=False)
+
+    class Workspace:
+        working_dir = str(workspace)
+
+    class State:
+        workspace = Workspace()
+
+    with pytest.raises(RuntimeError, match="disabled"):
+        delete_tool.EVADeleteFileTool.create(State())
