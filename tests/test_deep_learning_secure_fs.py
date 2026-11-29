@@ -616,3 +616,40 @@ def test_accepts_private_existing_file(secure_root):
         os.close(fd)
         identity = secure.validate_private_file("registry.sqlite3")
         assert identity.object_type == "file"
+
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_delete_refuses_when_opened_file_content_digest_differs(secure_root):
+    from src.deep_learning.secure_fs import IdentityMismatchError
+
+    original = b"backed-up CAD revision"
+    changed = b"new CAD revision written after backup"
+    with SecureStorageDirectory(secure_root) as storage:
+        storage.atomic_write("part.step", changed)
+        identity = storage.file_identity("part.step")
+        with pytest.raises(
+            IdentityMismatchError,
+            match="content changed after backup",
+        ):
+            storage.delete_file(
+                "part.step",
+                expected_identity=identity,
+                expected_sha256=hashlib.sha256(original).hexdigest(),
+            )
+        assert storage.read_bytes("part.step") == changed
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_delete_accepts_matching_opened_file_content_digest(secure_root):
+    payload = b"verified CAD revision"
+    with SecureStorageDirectory(secure_root) as storage:
+        storage.atomic_write("part.step", payload)
+        identity = storage.file_identity("part.step")
+        storage.delete_file(
+            "part.step",
+            expected_identity=identity,
+            expected_sha256=hashlib.sha256(payload).hexdigest(),
+        )
+        with pytest.raises((FileNotFoundError, OSError)):
+            storage.read_bytes("part.step")
