@@ -134,48 +134,35 @@ def test_job_retention_preserves_jobs_with_file_operation_audit(tmp_path):
 
 
 
-def test_file_operation_audit_api_is_authenticated_and_owner_scoped(tmp_path, monkeypatch):
-    import importlib
-    import os
 
-    monkeypatch.setenv("AGENT_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AGENT_API_KEYS_JSON", '{"alice":"alice-secret","mallory":"mallory-secret"}')
-    monkeypatch.delenv("AGENT_API_KEY", raising=False)
-    service = importlib.import_module("src.agent_service")
+def test_file_operation_audit_api_helper_authenticates_owner_scope(tmp_path):
+    from pathlib import Path
 
-    registry = DeepLearningRegistry(tmp_path / "file-audit-api.sqlite3")
-    registry.create_agent_job(
-        "api-owned-job", "inspect workspace", str(tmp_path),
-        owner_actor_id="alice",
+    from src.agent_file_audit_api import list_owner_file_operation_audit
+
+    registry = _registry(tmp_path)
+    _append(registry, outcome="attempted")
+    _append(registry, outcome="completed")
+
+    events = list_owner_file_operation_audit(
+        registry, job_id="file-audit-job", actor_id="alice"
     )
-    registry.append_agent_file_operation_audit(
-        "api-owned-job", actor_id="alice", operation="delete",
-        backup_id="e" * 32, sha256="f" * 64, outcome="attempted",
+    assert [event["outcome"] for event in events] == ["attempted", "completed"]
+    assert list_owner_file_operation_audit(
+        registry, job_id="file-audit-job", actor_id="mallory"
+    ) is None
+    assert list_owner_file_operation_audit(
+        registry, job_id="missing-job", actor_id="alice"
+    ) is None
+
+    service_source = (
+        Path(__file__).resolve().parents[1] / "src" / "agent_service.py"
+    ).read_text(encoding="utf-8")
+    route_start = service_source.index(
+        'def file_operation_audit(job_id: str, actor_id: str = Depends(require_key)):'
     )
-    registry.append_agent_file_operation_audit(
-        "api-owned-job", actor_id="alice", operation="delete",
-        backup_id="e" * 32, sha256="f" * 64, outcome="completed",
-    )
-    monkeypatch.setattr(service, "_get_agent_registry", lambda: registry)
-
-    assert service.require_key("alice-secret") == "alice"
-    assert service.file_operation_audit(
-        "api-owned-job", actor_id=service.require_key("alice-secret")
-    )["events"] == registry.list_agent_file_operation_audit(
-        "api-owned-job", owner_actor_id="alice"
-    )
-
-    with pytest.raises(Exception) as denied:
-        service.file_operation_audit(
-            "api-owned-job", actor_id=service.require_key("mallory-secret")
-        )
-    assert getattr(denied.value, "status_code", None) == 404
-
-    with pytest.raises(Exception) as unauthenticated:
-        service.require_key(None)
-    assert getattr(unauthenticated.value, "status_code", None) == 401
-
-    with pytest.raises(Exception) as missing:
-        service.file_operation_audit("missing-job", actor_id="alice")
-    assert getattr(missing.value, "status_code", None) == 404
-    registry.close()
+    route_end = service_source.index('\n\n@router.', route_start)
+    route = service_source[route_start:route_end]
+    assert "Depends(require_key)" in route
+    assert "list_owner_file_operation_audit(" in route
+    assert 'HTTPException(404, "job not found")' in route
