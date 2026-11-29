@@ -54,9 +54,13 @@ class EVADeleteFileObservation(Observation):
 
 
 class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObservation]):
-    def __init__(self, workspace_root: str, backup_root: str):
+    def __init__(self, workspace_root: str, backup_root: str, *, job_id: str, actor_id: str):
+        if not isinstance(job_id, str) or not job_id or not isinstance(actor_id, str) or not actor_id.strip():
+            raise ValueError("Authenticated agent job context is required for file audit.")
         self.workspace_root = Path(workspace_root).resolve(strict=True)
         self.backup_root = Path(backup_root).expanduser().absolute()
+        self.job_id = job_id
+        self.actor_id = actor_id.strip()
 
     def __call__(self, action: EVADeleteFileAction, conversation=None) -> EVADeleteFileObservation:
         raw_path = action.path
@@ -107,6 +111,7 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
                 record_file_operation_audit(
                     backup, operation="delete", backup_id=backup_id,
                     sha256=digest, outcome="attempted",
+                    job_id=self.job_id, actor_id=self.actor_id,
                 )
 
             # Delete only the exact object whose bytes were backed up. If a
@@ -118,6 +123,7 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
             record_file_operation_audit(
                 backup, operation="delete", backup_id=backup_id,
                 sha256=digest, outcome="completed",
+                job_id=self.job_id, actor_id=self.actor_id,
             )
 
         return EVADeleteFileObservation(
@@ -136,8 +142,11 @@ class EVADeleteFileTool(ToolDefinition[EVADeleteFileAction, EVADeleteFileObserva
 
     @classmethod
     def create(cls, conv_state, **params):
-        if params:
-            raise ValueError("EVA delete tool does not accept runtime parameters.")
+        if set(params) != {"job_id", "actor_id"}:
+            raise ValueError("EVA delete tool requires server-supplied job_id and actor_id.")
+        job_id, actor_id = params["job_id"], params["actor_id"]
+        if not isinstance(job_id, str) or not job_id or not isinstance(actor_id, str) or not actor_id.strip():
+            raise ValueError("EVA delete tool requires authenticated job ownership.")
         workspace = Path(conv_state.workspace.working_dir).resolve(strict=True)
         configured_root = os.getenv("EVA_AGENT_DELETE_ROOT", "").strip()
         backup_root = os.getenv("EVA_AGENT_DELETE_BACKUP_ROOT", "").strip()
@@ -166,6 +175,6 @@ class EVADeleteFileTool(ToolDefinition[EVADeleteFileAction, EVADeleteFileObserva
                 ),
                 action_type=EVADeleteFileAction,
                 observation_type=EVADeleteFileObservation,
-                executor=EVADeleteFileExecutor(str(workspace), backup_root),
+                executor=EVADeleteFileExecutor(str(workspace), backup_root, job_id=job_id, actor_id=actor_id),
             )
         ]
