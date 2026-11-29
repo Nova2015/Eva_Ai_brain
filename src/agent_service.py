@@ -175,7 +175,9 @@ def run_agent(job_id: str, task: str):
 
         def on_event(event):
             job["counts"][type(event).__name__] += 1
-            job["log"].append(str(event)[:500])
+            # Event reprs may contain prompts, file contents, or tool arguments.
+            # Persist only the event class name; never serialize raw event payloads.
+            job["log"].append(type(event).__name__)
             del job["log"][:-50]
             _persist_agent_job(job_id)
 
