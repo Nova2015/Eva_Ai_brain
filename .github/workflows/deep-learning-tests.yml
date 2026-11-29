@@ -74,9 +74,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install focused SDK test dependencies
-        run: python -m pip install --upgrade pip pytest openhands-sdk==1.64.1
+        run: python -m pip install --upgrade pip pytest fastapi python-dotenv openhands-sdk==1.64.1
       - name: Run EVA delete tool tests
-        run: python -m pytest -q tests/test_agent_delete_tool.py tests/test_agent_restore_tool.py
+        run: python -m pytest -q tests/test_agent_delete_tool.py tests/test_agent_restore_tool.py tests/test_agent_service_api_security.py
 
   windows-secure-filesystem-tests:
     runs-on: windows-latest
