@@ -1,6 +1,8 @@
 """Integration checks that local inference and CUDA training share one GPU slot."""
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import threading
 import types
