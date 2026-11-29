@@ -215,3 +215,65 @@ def test_workload_timeout_is_not_retried_as_queue_contention(monkeypatch, tmp_pa
         with store.connect() as conn:
             count = conn.execute("SELECT COUNT(*) FROM dl_gpu_queue").fetchone()[0]
     assert count == 0
+
+
+
+def test_cross_process_queue_grants_interactive_before_waiting_training(
+    monkeypatch, tmp_path
+):
+    import time
+    from src.deep_learning.registry import DeepLearningRegistry
+
+    _configure_private_registry(monkeypatch, tmp_path)
+    event_file = tmp_path / "gpu-order.txt"
+
+    def start_waiter(workload, label):
+        code = f"""
+import time
+from src.deep_learning.gpu_coordinator import gpu_resource_reservation
+with gpu_resource_reservation(timeout=8, workload={workload!r}):
+    with open({str(event_file)!r}, "a", encoding="utf-8") as stream:
+        stream.write({label!r} + "\\n")
+    time.sleep(0.05)
+"""
+        return subprocess.Popen(
+            [sys.executable, "-c", code],
+            env=os.environ.copy(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    def wait_for_queue_size(expected):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            with DeepLearningRegistry(
+                tmp_path / "private-registry" / "registry.sqlite3"
+            ) as store:
+                with store.connect() as conn:
+                    count = conn.execute(
+                        "SELECT COUNT(*) FROM dl_gpu_queue"
+                    ).fetchone()[0]
+            if count >= expected:
+                return
+            time.sleep(0.02)
+        raise AssertionError(f"GPU queue did not reach {expected} tickets")
+
+    training = interactive = None
+    try:
+        with gpu_resource_reservation(timeout=5, workload="interactive_inference"):
+            training = start_waiter("background_training", "training")
+            wait_for_queue_size(2)  # active parent + queued training
+            interactive = start_waiter("interactive_inference", "interactive")
+            wait_for_queue_size(3)  # active parent + both queued children
+        for process in (interactive, training):
+            stdout, stderr = process.communicate(timeout=12)
+            assert process.returncode == 0, stdout + stderr
+        assert event_file.read_text(encoding="utf-8").splitlines() == [
+            "interactive", "training"
+        ]
+    finally:
+        for process in (interactive, training):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
