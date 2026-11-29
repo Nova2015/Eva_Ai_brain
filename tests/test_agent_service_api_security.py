@@ -19,6 +19,7 @@ os.environ["EVA_LOCAL_GUARD_MODE"] = "block"
 os.environ["EVA_LOCAL_ALLOW_LAN"] = "0"
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 import pytest
 
 from src import agent_service as service
@@ -102,3 +103,65 @@ def test_audit_routes_return_only_owner_scoped_job_events(registry):
     denials = service.permission_denials("owned-job", "alice")
     assert len(denials["events"]) == 1
     assert denials["events"][0]["actor_id"] == "alice"
+
+def test_http_routes_enforce_api_key_authentication_and_owner_isolation(registry):
+    _create_owned_job(registry)
+    client = TestClient(service.app)
+
+    assert client.get("/agent/status/owned-job").status_code == 401
+    assert client.get(
+        "/agent/status/owned-job",
+        headers={"X-Agent-Key": "not-a-valid-key"},
+    ).status_code == 401
+
+    foreign = client.get(
+        "/agent/status/owned-job",
+        headers={"X-Agent-Key": "bob-test-secret"},
+    )
+    assert foreign.status_code == 404
+
+    owner = client.get(
+        "/agent/status/owned-job",
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+    assert owner.status_code == 200
+    assert owner.json()["status"] == "done"
+
+
+def test_http_approval_route_authenticates_and_records_owner_decision(registry):
+    _create_owned_job(registry, status="waiting_approval")
+    service.jobs["owned-job"] = {
+        "status": "waiting_approval",
+        "owner_actor_id": "alice",
+        "approval_lock": threading.Lock(),
+        "event": threading.Event(),
+        "approved": False,
+        "pending": [{"tool": "file_editor"}],
+        "counts": {},
+        "log": [],
+    }
+    client = TestClient(service.app)
+
+    foreign = client.post(
+        "/agent/approve/owned-job?ok=true",
+        headers={"X-Agent-Key": "bob-test-secret"},
+    )
+    assert foreign.status_code == 404
+    assert registry.get_agent_job(
+        "owned-job", owner_actor_id="alice"
+    )["approved"] is None
+    assert registry.list_agent_approval_events("owned-job") == []
+
+    owner = client.post(
+        "/agent/approve/owned-job?ok=true",
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+    assert owner.status_code == 200
+    assert owner.json() == {"ok": True}
+    assert registry.get_agent_job(
+        "owned-job", owner_actor_id="alice"
+    )["approved"] is True
+    events = registry.list_agent_approval_events("owned-job")
+    assert len(events) == 1
+    assert events[0]["actor_id"] == "alice"
+\n
