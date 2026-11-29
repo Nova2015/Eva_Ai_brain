@@ -184,9 +184,10 @@ def test_agent_approval_is_audited_before_worker_release():
     approve_start = source.index("def approve(")
     approve_end = source.index("\n\n@router.get", approve_start)
     approve_source = source[approve_start:approve_end]
-    persisted_state = approve_source.index("_persist_agent_job(job_id)")
-    audit = approve_source.index("append_agent_approval_event(")
+    atomic_write = approve_source.index("record_agent_approval(")
     release = approve_source.index('job["event"].set()')
-    assert persisted_state < audit < release
+    assert atomic_write < release
+    assert "_persist_agent_job(job_id)" not in approve_source
+    assert "append_agent_approval_event(" not in approve_source
     assert 'actor_id="authenticated_agent_api_key"' in approve_source
     assert "Unable to persist agent approval" in approve_source
