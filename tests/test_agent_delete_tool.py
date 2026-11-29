@@ -77,6 +77,48 @@ def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_p
     ]
 
 
+
+def test_delete_persists_authenticated_audit_to_real_registry(tmp_path, monkeypatch):
+    from src.deep_learning.registry import DeepLearningRegistry
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    backup = tmp_path / "private-backups"
+    backup.mkdir()
+    registry = DeepLearningRegistry(tmp_path / "agent-delete-audit.sqlite3")
+    registry.create_agent_job(
+        "job-delete-integration", "delete CAD file", str(workspace),
+        owner_actor_id="alice",
+    )
+    monkeypatch.setattr(
+        agent_file_audit,
+        "_append_registry_audit",
+        lambda **event: registry.append_agent_file_operation_audit(
+            event["job_id"], actor_id=event["actor_id"],
+            operation=event["operation"], backup_id=event["backup_id"],
+            sha256=event["sha256"], outcome=event["outcome"],
+        ),
+    )
+    executor = delete_tool.EVADeleteFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-delete-integration", actor_id="alice",
+    )
+
+    result = executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
+
+    assert result.deleted is True
+    events = registry.list_agent_file_operation_audit(
+        "job-delete-integration", owner_actor_id="alice"
+    )
+    assert [(event["outcome"], event["actor_id"], event["sha256"]) for event in events] == [
+        ("attempted", "alice", result.sha256),
+        ("completed", "alice", result.sha256),
+    ]
+    assert registry.list_agent_file_operation_audit(
+        "job-delete-integration", owner_actor_id="mallory"
+    ) == []
+    registry.close()
+
 def test_backup_verification_failure_never_deletes_source(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
