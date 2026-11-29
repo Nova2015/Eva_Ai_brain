@@ -143,6 +143,7 @@ def require_key(key: str | None = Depends(api_key_header)) -> str:
 
 
 jobs = {}
+FAILED_JOB_STATUSES = {}
 JOBS_LOCK = threading.RLock()
 _AGENT_REGISTRY = None
 _AGENT_REGISTRY_LOCK = threading.Lock()
@@ -428,9 +429,18 @@ def start(request: AgentRunRequest, actor_id: str = Depends(require_key)):
                     # The original durable row remains non-runnable and startup
                     # recovery will fail it closed if this status write also fails.
                     pass
-                # Retain the terminal in-memory record even if the durable
-                # status write failed. Same-process status reads must not fall
-                # back to a stale durable 'running' row.
+                failed_job = jobs.get(job_id)
+                if failed_job is not None:
+                    FAILED_JOB_STATUSES[job_id] = {
+                        "owner_actor_id": failed_job["owner_actor_id"],
+                        "status": failed_job["status"],
+                        "pending": [],
+                        "counts": dict(failed_job["counts"]),
+                        "log": failed_job["log"][-20:],
+                    }
+                    while len(FAILED_JOB_STATUSES) > MAX_RETAINED_JOBS:
+                        FAILED_JOB_STATUSES.pop(next(iter(FAILED_JOB_STATUSES)))
+                jobs.pop(job_id, None)
         raise HTTPException(503, "Unable to start agent worker")
     return {"job_id": job_id}
 
@@ -441,6 +451,9 @@ def status(job_id: str, actor_id: str = Depends(require_key)):
     if job and job.get("owner_actor_id") == actor_id:
         return {"status": job["status"], "pending": job["pending"],
                 "counts": dict(job["counts"]), "log": job["log"][-20:]}
+    failed = FAILED_JOB_STATUSES.get(job_id)
+    if failed and failed.get("owner_actor_id") == actor_id:
+        return {key: failed[key] for key in ("status", "pending", "counts", "log")}
     try:
         persisted = _get_agent_registry().get_agent_job(job_id, owner_actor_id=actor_id)
     except Exception:
