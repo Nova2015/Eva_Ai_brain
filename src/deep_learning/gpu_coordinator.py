@@ -240,7 +240,7 @@ def gpu_resource_reservation(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise GPUReservationTimeout(
-                    f"Timed out waiting for the shared EVA GPU queue ({workload})"
+                    f"Timed out waiting for the shared EVA GPU slot in priority queue ({workload})"
                 )
             try:
                 with _os_gpu_lock(min(0.1, remaining)):
