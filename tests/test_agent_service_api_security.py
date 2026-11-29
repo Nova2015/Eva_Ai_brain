@@ -31,6 +31,7 @@ def registry(tmp_path, monkeypatch):
     store = DeepLearningRegistry(tmp_path / "agent-api-security.sqlite3")
     monkeypatch.setattr(service, "_get_agent_registry", lambda: store)
     monkeypatch.setattr(service, "jobs", {})
+    monkeypatch.setattr(service, "FAILED_JOB_STATUSES", {})
     yield store
     store.close()
 
@@ -390,7 +391,8 @@ def test_http_run_route_preserves_503_when_worker_failure_status_cannot_persist(
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Unable to start agent worker"
-    assert len(service.jobs) == 1
-    failed_job_id = next(iter(service.jobs))
-    assert service.jobs[failed_job_id]["status"] == "error: worker_start_failed"
+    assert service.jobs == {}
+    assert len(service.FAILED_JOB_STATUSES) == 1
+    failed_job_id = next(iter(service.FAILED_JOB_STATUSES))
+    assert service.FAILED_JOB_STATUSES[failed_job_id]["status"] == "error: worker_start_failed"
 
