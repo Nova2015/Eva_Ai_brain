@@ -143,3 +143,44 @@ def test_missing_legacy_database_returns_empty_migration_report(tmp_path, monkey
     assert result["conversations_to_copy"] == 0
     assert result["facts_available"] == 0
     assert result["facts_to_copy"] == 0
+
+
+def test_separate_database_migration_never_modifies_legacy_source(tmp_path, monkeypatch):
+    import hashlib
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    source = tmp_path / "legacy-source.db"
+    destination = tmp_path / "v2-destination.db"
+    _create_legacy_database(
+        source,
+        rows=[
+            ("user-a", "user", "legacy source question", "2026-03-01T10:00:00"),
+            ("user-b", "assistant", "other user legacy answer", "2026-03-01T10:00:01"),
+        ],
+        facts=[("user-a", {"profession": "engineer"}, "2026-03-01")],
+    )
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    original_digest = digest(source)
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    manager = MemoryV2Manager()
+
+    preview = manager.migrate_legacy_data(source_db_path=source)
+    assert preview["dry_run"] is True
+    assert digest(source) == original_digest
+    assert not destination.exists() or destination.stat().st_size > 0
+
+    copied = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert copied["conversations_copied"] == 2
+    assert copied["facts_copied"] == 1
+    assert digest(source) == original_digest
+
+    assert manager.get_history("user-a") == [
+        {"role": "user", "content": "legacy source question"},
+    ]
+    assert manager.get_history("user-b") == [
+        {"role": "assistant", "content": "other user legacy answer"},
+    ]
