@@ -1,0 +1,128 @@
+import hashlib
+import json
+
+import pytest
+
+from src import agent_restore_tool as restore_tool
+
+
+class _FakeStorage:
+    files = {}
+
+    def __init__(self, root, create_missing=False):
+        self.root = str(root)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def read_bytes(self, path, max_bytes):
+        value = self.files[(self.root, path)]
+        if len(value) > max_bytes:
+            raise ValueError("too large")
+        return value
+
+    def ensure_directory_tree(self, path):
+        self.files[(self.root, "DIR:" + path)] = b""
+
+    def atomic_write(self, path, payload, replace=False):
+        assert replace is False
+        key = (self.root, path)
+        if key in self.files:
+            raise FileExistsError(path)
+        self.files[key] = payload
+
+
+@pytest.fixture(autouse=True)
+def reset_storage(monkeypatch):
+    _FakeStorage.files = {}
+    monkeypatch.setattr(restore_tool, "SecureStorageDirectory", _FakeStorage)
+
+
+def _prepare_backup(backup_root, backup_id="a" * 32, path="cad/part.step", payload=b"STEP model"):
+    digest = hashlib.sha256(payload).hexdigest()
+    manifest = {
+        "backup_id": backup_id,
+        "relative_path": path,
+        "sha256": digest,
+        "size_bytes": len(payload),
+        "created_at": "2026-11-29T12:00:00+00:00",
+    }
+    _FakeStorage.files[(str(backup_root), backup_id + ".json")] = json.dumps(manifest).encode()
+    _FakeStorage.files[(str(backup_root), backup_id + ".backup")] = payload
+    return digest
+
+
+def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "a" * 32
+    digest = _prepare_backup(backup)
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+
+    result = executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert result.restored is True
+    assert result.path == "cad/part.step"
+    assert result.sha256 == digest
+    assert _FakeStorage.files[(str(workspace), "cad/part.step")] == b"STEP model"
+    assert _FakeStorage.files[(str(workspace), "DIR:cad")] == b""
+
+
+def test_restore_never_overwrites_existing_destination(tmp_path):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "b" * 32
+    _prepare_backup(backup, backup_id)
+    _FakeStorage.files[(str(workspace), "cad/part.step")] = b"user's newer file"
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+
+    with pytest.raises(FileExistsError):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert _FakeStorage.files[(str(workspace), "cad/part.step")] == b"user's newer file"
+
+
+@pytest.mark.parametrize("backup_id", ["../secret", "A" * 32, "", "g" * 32])
+def test_restore_rejects_invalid_backup_ids(tmp_path, backup_id):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+    with pytest.raises(ValueError, match="valid 32-character"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+
+def test_restore_rejects_tampered_backup_bytes(tmp_path):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "c" * 32
+    _prepare_backup(backup, backup_id)
+    _FakeStorage.files[(str(backup), backup_id + ".backup")] = b"tampered"
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+
+    with pytest.raises(RuntimeError, match="integrity verification failed"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+
+@pytest.mark.parametrize("path", ["../outside", "/absolute/file", "cad\\\\part.step", "cad//part.step"])
+def test_restore_rejects_unsafe_manifest_destination(tmp_path, path):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "d" * 32
+    _prepare_backup(backup, backup_id, path=path)
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+
+    with pytest.raises(RuntimeError, match="manifest failed validation"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
