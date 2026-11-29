@@ -138,7 +138,8 @@ class EVADeleteFileTool(ToolDefinition[EVADeleteFileAction, EVADeleteFileObserva
             )
         backup_candidate = Path(backup_root).expanduser().resolve(strict=False)
         try:
-            if os.path.commonpath([str(workspace), str(backup_candidate)]) == str(workspace):
+            common = os.path.commonpath([str(workspace), str(backup_candidate)])
+            if os.path.normcase(common) == os.path.normcase(str(workspace)):
                 raise RuntimeError("Delete backup root must be outside the active workspace.")
         except ValueError:
             pass
