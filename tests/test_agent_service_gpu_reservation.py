@@ -5,6 +5,10 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "agent_service.py"
 
 
+def _tree():
+    return ast.parse(SOURCE.read_text(encoding="utf-8"))
+
+
 def _function(tree, name):
     return next(
         node for node in ast.walk(tree)
@@ -13,9 +17,12 @@ def _function(tree, name):
     )
 
 
+def _class(tree, name):
+    return next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == name)
+
+
 def test_openhands_local_llm_step_uses_interactive_gpu_reservation():
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    helper = _function(tree, "_run_local_llm_step")
+    helper = _function(_tree(), "_run_local_llm_step")
     calls = [
         node for node in ast.walk(helper)
         if isinstance(node, ast.Call)
@@ -31,18 +38,40 @@ def test_openhands_local_llm_step_uses_interactive_gpu_reservation():
     )
 
 
-def test_openhands_agent_wraps_each_model_execution_step():
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    runner = _function(tree, "run_agent")
-    wrapped_calls = [
+def test_openhands_llm_reserves_gpu_at_sync_model_transport_boundary():
+    llm_class = _class(_tree(), "EVAGPUReservedLLM")
+    methods = {
+        node.name: node for node in llm_class.body
+        if isinstance(node, ast.FunctionDef)
+    }
+    assert {"completion", "responses"} <= methods.keys()
+
+    for method_name in ("completion", "responses"):
+        calls = [
+            node for node in ast.walk(methods[method_name])
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_run_local_llm_step"
+        ]
+        assert len(calls) == 1
+        assert isinstance(calls[0].args[0], ast.Attribute)
+        assert calls[0].args[0].attr == method_name
+
+
+def test_agent_conversation_and_tools_run_outside_gpu_reservation():
+    runner = _function(_tree(), "run_agent")
+    calls = [
         node for node in ast.walk(runner)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id == "_run_local_llm_step"
-        and node.args
-        and isinstance(node.args[0], ast.Attribute)
-        and isinstance(node.args[0].value, ast.Name)
-        and node.args[0].value.id == "conv"
-        and node.args[0].attr in {"send_message", "run"}
     ]
-    assert {node.args[0].attr for node in wrapped_calls} == {"send_message", "run"}
+    assert calls == []
+
+    llm_constructors = [
+        node for node in ast.walk(runner)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "EVAGPUReservedLLM"
+    ]
+    assert len(llm_constructors) == 1
