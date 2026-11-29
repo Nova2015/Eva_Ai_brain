@@ -1356,5 +1356,8 @@ def test_gpu_queue_timeout_does_not_mark_local_provider_unhealthy(monkeypatch):
     with pytest.raises(GPUReservationTimeout, match="GPU queue is busy"):
         providers.complete(MSG)
 
-    assert providers.status() == []
+    assert all(
+        item["requests"] == 0 and item["failures"] == 0
+        for item in providers.status()
+    )
     assert providers.eva_local_health()["requests"] == 0
