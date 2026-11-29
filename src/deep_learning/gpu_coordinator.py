@@ -242,8 +242,10 @@ def gpu_resource_reservation(
                 raise GPUReservationTimeout(
                     f"Timed out waiting for the shared EVA GPU slot in priority queue ({workload})"
                 )
+            acquired = False
             try:
                 with _os_gpu_lock(min(0.1, remaining)):
+                    acquired = True
                     if _is_queue_head(ticket):
                         try:
                             yield
@@ -252,7 +254,9 @@ def gpu_resource_reservation(
                             _delete_ticket(ticket)
                         return
             except GPUReservationTimeout:
-                pass
+                if acquired:
+                    # Do not mistake a workload's own timeout for lock contention.
+                    raise
             time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
     finally:
         # Also clean up if queue inspection or acquisition failed.
