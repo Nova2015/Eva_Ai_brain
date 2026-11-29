@@ -249,9 +249,11 @@ def gpu_resource_reservation(
     if workload not in _WORKLOAD_PRIORITIES:
         raise ValueError(f"Unsupported GPU workload class: {workload!r}")
 
-    deadline = time.monotonic() + wait_seconds
     with _registry_context() as store:
         ticket = _create_ticket(workload, store=store)
+        # Secure registry bootstrap and ticket insertion are setup, not queue
+        # waiting; start the bounded admission clock once the ticket is visible.
+        deadline = time.monotonic() + wait_seconds
         try:
             while True:
                 remaining = deadline - time.monotonic()
