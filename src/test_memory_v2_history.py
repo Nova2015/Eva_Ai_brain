@@ -418,3 +418,75 @@ def test_clear_legacy_user_data_refuses_existing_sqlite_sidecar(tmp_path, monkey
     conn = sqlite3.connect(legacy)
     assert conn.execute("SELECT content FROM conversations").fetchone()[0] == "must remain"
     conn.close()
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="Pinned SQLite FD support is Linux-only")
+@pytest.mark.parametrize("replace_parent", [False, True])
+def test_legacy_cleanup_pinned_connection_fails_closed_after_path_replacement(
+    tmp_path, replace_parent
+):
+    import sqlite3
+    from memory import memory_store as store
+
+    directory = tmp_path / "legacy-dir"
+    directory.mkdir()
+    legacy = directory / "legacy.db"
+    conn = sqlite3.connect(legacy)
+    conn.execute("CREATE TABLE conversations (user_id TEXT, content TEXT)")
+    conn.execute("INSERT INTO conversations VALUES ('user-a', 'original')")
+    conn.commit()
+    conn.close()
+
+    fd, pinned = store._open_legacy_sqlite_for_cleanup(legacy)
+    try:
+        if replace_parent:
+            moved_directory = tmp_path / "moved-legacy-dir"
+            directory.rename(moved_directory)
+            directory.mkdir()
+            replacement = directory / "legacy.db"
+        else:
+            moved_database = directory / "original.db"
+            legacy.rename(moved_database)
+            replacement = legacy
+
+        replacement_conn = sqlite3.connect(replacement)
+        replacement_conn.execute(
+            "CREATE TABLE conversations (user_id TEXT, content TEXT)"
+        )
+        replacement_conn.execute(
+            "INSERT INTO conversations VALUES ('user-a', 'replacement')"
+        )
+        replacement_conn.commit()
+        replacement_conn.close()
+
+        with pytest.raises(sqlite3.OperationalError):
+            pinned.execute(
+                "DELETE FROM conversations WHERE user_id = ?", ("user-a",)
+            )
+            pinned.commit()
+        pinned.rollback()
+
+        verify = sqlite3.connect(replacement)
+        assert verify.execute(
+            "SELECT content FROM conversations"
+        ).fetchone()[0] == "replacement"
+        verify.close()
+    finally:
+        pinned.close()
+        __import__("os").close(fd)
+
+
+def test_legacy_cleanup_fails_closed_on_non_linux_platform(tmp_path, monkeypatch):
+    import sqlite3
+    import sys
+    from memory import memory_store as store
+
+    legacy = tmp_path / "legacy.db"
+    conn = sqlite3.connect(legacy)
+    conn.execute("CREATE TABLE conversations (user_id TEXT, content TEXT)")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(ValueError, match="pinned-descriptor SQLite support"):
+        store._open_legacy_sqlite_for_cleanup(legacy)
