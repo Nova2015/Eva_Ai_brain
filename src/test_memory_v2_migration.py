@@ -348,3 +348,66 @@ def test_migration_rolls_back_conversations_when_fact_insert_fails(
         {"role": "user", "content": "copied before fact failure"},
     ]
     assert manager.get_facts("user-a") == {"profession": "engineer"}
+
+
+def test_read_only_preview_does_not_create_destination_or_modify_source(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    from memory import memory_store as store
+
+    source = tmp_path / "legacy-preview.db"
+    destination = tmp_path / "missing-v2.db"
+    _create_legacy_database(
+        source,
+        rows=[("user-a", "user", "preview only", "2026-08-01T10:00:00")],
+        facts=[("user-a", {"profession": "engineer"}, "2026-08-01")],
+    )
+    before = hashlib.sha256(source.read_bytes()).hexdigest()
+    monkeypatch.setattr(store, "DB_PATH", destination)
+
+    report = store.preview_legacy_data(source_db_path=source)
+
+    assert report["dry_run"] is True
+    assert report["conversations_available"] == 1
+    assert report["conversations_to_copy"] == 1
+    assert report["facts_available"] == 1
+    assert report["facts_to_copy"] == 0
+    assert not destination.exists()
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+
+
+def test_read_only_preview_does_not_modify_existing_destination(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    from memory import memory_store as store
+
+    source = tmp_path / "legacy-preview-existing.db"
+    destination = tmp_path / "v2-preview-existing.db"
+    _create_legacy_database(
+        source,
+        rows=[("user-a", "user", "not yet copied", "2026-08-02T10:00:00")],
+    )
+    # An existing destination with the V2 table is inspected, never initialized.
+    conn = sqlite3.connect(destination)
+    conn.execute(
+        """
+        CREATE TABLE conversation_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+    before = hashlib.sha256(destination.read_bytes()).hexdigest()
+    monkeypatch.setattr(store, "DB_PATH", destination)
+
+    report = store.preview_legacy_data(source_db_path=source)
+
+    assert report["conversations_to_copy"] == 1
+    assert hashlib.sha256(destination.read_bytes()).hexdigest() == before
