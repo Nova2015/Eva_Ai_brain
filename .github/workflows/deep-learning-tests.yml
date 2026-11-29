@@ -14,6 +14,8 @@ on:
       - "src/agent_service.py"
       - "src/agent_permissions.py"
       - "tests/test_agent_permissions.py"
+      - "src/agent_delete_tool.py"
+      - "tests/test_agent_delete_tool.py"
       - "start-eva-services.ps1"
       - "tests/test_agent_service_startup_preflight.py"
       - "tests/test_agent_service_gpu_reservation.py"
@@ -32,6 +34,10 @@ on:
       - "src/data_governance/**"
       - "src/providers.py"
       - "src/agent_service.py"
+      - "src/agent_permissions.py"
+      - "src/agent_delete_tool.py"
+      - "tests/test_agent_permissions.py"
+      - "tests/test_agent_delete_tool.py"
       - "tests/test_agent_service_gpu_reservation.py"
       - "tests/test_agent_service_startup_preflight.py"
       - "src/test_providers.py"
@@ -52,6 +58,20 @@ jobs:
         run: python -m pip install --upgrade pip pytest numpy openpyxl fastapi python-multipart openai httpx xgboost scikit-learn psutil
       - name: Run Deep Learning tests
         run: python -m pytest -q src/test_providers.py tests/test_rag_gpu_priority.py tests/test_agent_service_gpu_reservation.py tests/test_agent_service_startup_preflight.py tests/test_agent_permissions.py tests/test_deep_learning_*.py
+
+  agent-delete-tool-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install focused SDK test dependencies
+        run: python -m pip install --upgrade pip pytest openhands-sdk==1.64.1
+      - name: Run EVA delete tool tests
+        run: python -m pytest -q tests/test_agent_delete_tool.py
 
   windows-secure-filesystem-tests:
     runs-on: windows-latest
