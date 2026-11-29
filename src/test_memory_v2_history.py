@@ -221,3 +221,38 @@ def test_clear_user_memory_removes_legacy_rows_across_separate_database(tmp_path
     assert conn.execute("SELECT COUNT(*) FROM conversations WHERE user_id='user-b'").fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM user_facts WHERE user_id='user-b'").fetchone()[0] == 1
     conn.close()
+
+
+def test_memory_v2_reads_legacy_facts_without_migration_and_v2_wins(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    destination = tmp_path / "v2.db"
+    legacy = tmp_path / "legacy.db"
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", legacy)
+
+    conn = sqlite3.connect(legacy)
+    conn.execute(
+        "CREATE TABLE user_facts (user_id TEXT PRIMARY KEY, facts TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO user_facts VALUES (?, ?, ?)",
+        ("user-a", json.dumps({"profession": "legacy engineer", "location": "Pune"}), "2026-01-01"),
+    )
+    conn.commit()
+    conn.close()
+
+    manager = MemoryV2Manager()
+    assert manager.get_facts("user-a") == {
+        "profession": "legacy engineer",
+        "location": "Pune",
+    }
+    assert manager.update_facts("user-a", {"profession": "V2 engineer"})
+    assert manager.get_facts("user-a") == {
+        "profession": "V2 engineer",
+        "location": "Pune",
+    }
+    assert manager.get_facts("user-b") == {}
