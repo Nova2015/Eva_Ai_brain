@@ -123,6 +123,9 @@ class MemoryV2Manager:
             limit=limit,
         )
 
+    def recent_chats(self, user_id, limit=10):
+        return recent_chats(user_id, limit=limit)
+
     def delete_memory(self, user_id, memory_id):
         return delete_memory(user_id, memory_id)
 
