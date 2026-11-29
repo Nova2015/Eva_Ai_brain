@@ -280,8 +280,8 @@ def validate_workspace(requested: str) -> str:
     return candidate
 
 
-@router.post("/agent/run", dependencies=[Depends(require_key)])
-def start(request: AgentRunRequest):
+@router.post("/agent/run")
+def start(request: AgentRunRequest, actor_id: str = Depends(require_key)):
     task = request.task.strip()
 
     if not task:
@@ -301,13 +301,16 @@ def start(request: AgentRunRequest):
         if len(jobs) >= MAX_RETAINED_JOBS:
             raise HTTPException(503, "Agent job registry is full")
         try:
-            _get_agent_registry().create_agent_job(job_id, task, workspace)
+            _get_agent_registry().create_agent_job(
+                job_id, task, workspace, owner_actor_id=actor_id
+            )
         except Exception:
             raise HTTPException(503, "Durable agent job storage is unavailable")
         jobs[job_id] = {"status": "running", "pending": [], "approved": False,
                         "event": threading.Event(),
                         "approval_lock": threading.Lock(),
-                        "log": [], "counts": Counter(), "workspace": workspace}
+                        "log": [], "counts": Counter(), "workspace": workspace,
+                        "owner_actor_id": actor_id}
     try:
         threading.Thread(
             target=run_agent, args=(job_id, task), daemon=True
@@ -321,14 +324,14 @@ def start(request: AgentRunRequest):
     return {"job_id": job_id}
 
 
-@router.get("/agent/status/{job_id}", dependencies=[Depends(require_key)])
-def status(job_id: str):
+@router.get("/agent/status/{job_id}")
+def status(job_id: str, actor_id: str = Depends(require_key)):
     job = jobs.get(job_id)
-    if job:
+    if job and job.get("owner_actor_id") == actor_id:
         return {"status": job["status"], "pending": job["pending"],
                 "counts": dict(job["counts"]), "log": job["log"][-20:]}
     try:
-        persisted = _get_agent_registry().get_agent_job(job_id)
+        persisted = _get_agent_registry().get_agent_job(job_id, owner_actor_id=actor_id)
     except Exception:
         raise HTTPException(503, "Durable agent job storage is unavailable")
     if not persisted:
@@ -340,14 +343,16 @@ def status(job_id: str):
             "counts": persisted["counts"], "log": persisted["log"][-20:]}
 
 
-@router.post("/agent/approve/{job_id}", dependencies=[Depends(require_key)])
+@router.post("/agent/approve/{job_id}")
 def approve(
     job_id: str,
     ok: bool,
     actor_id: str = Depends(require_key),
 ):
     job = jobs.get(job_id)
-    if not job or job["status"] != "waiting_approval":
+    if not job or job.get("owner_actor_id") != actor_id:
+        raise HTTPException(404, "job not found")
+    if job["status"] != "waiting_approval":
         raise HTTPException(400, "nothing to approve")
     with job["approval_lock"]:
         if job["status"] != "waiting_approval":
@@ -368,12 +373,12 @@ def approve(
     return {"ok": True}
 
 
-@router.get("/agent/approval-audit/{job_id}", dependencies=[Depends(require_key)])
-def approval_audit(job_id: str):
+@router.get("/agent/approval-audit/{job_id}")
+def approval_audit(job_id: str, actor_id: str = Depends(require_key)):
     """Return durable approval decisions without exposing job prompts or tool data."""
     try:
         registry = _get_agent_registry()
-        if registry.get_agent_job(job_id) is None:
+        if registry.get_agent_job(job_id, owner_actor_id=actor_id) is None:
             raise HTTPException(404, "job not found")
         return {"events": registry.list_agent_approval_events(job_id)}
     except HTTPException:
@@ -382,10 +387,10 @@ def approval_audit(job_id: str):
         raise HTTPException(503, "Approval audit storage is unavailable")
 
 
-@router.get("/agent/diff/{job_id}", dependencies=[Depends(require_key)])
-def diff(job_id: str):
+@router.get("/agent/diff/{job_id}")
+def diff(job_id: str, actor_id: str = Depends(require_key)):
     job = jobs.get(job_id)
-    if not job:
+    if not job or job.get("owner_actor_id") != actor_id:
         raise HTTPException(404, "job not found")
 
     workspace = job["workspace"]
