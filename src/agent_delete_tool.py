@@ -102,6 +102,8 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
                     "sha256": digest,
                     "size_bytes": len(payload),
                     "created_at": datetime.now(timezone.utc).isoformat(),
+                    "created_by_job_id": self.job_id,
+                    "created_by_actor_id": self.actor_id,
                 }
                 backup.atomic_write(
                     manifest_relative,
