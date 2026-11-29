@@ -37,7 +37,7 @@ def test_permission_denial_audit_is_append_only(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "permission-denial-immutable.sqlite3")
     job_id = _job(registry)
     event = registry.append_agent_permission_denial(
-        job_id, actor_id="alice",
+        job_id, actor_id="authenticated_agent_api_key",
         required_permissions=["execute"], missing_permissions=["execute"],
     )
 
@@ -60,7 +60,7 @@ def test_permission_denial_audit_is_append_only(tmp_path):
 
 def test_permission_denial_audit_rejects_invalid_permissions_and_missing_job(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "permission-denial-validation.sqlite3")
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(PermissionError, match="owner mismatch"):
         registry.append_agent_permission_denial(
             "missing-job", actor_id="alice",
             required_permissions=["delete"], missing_permissions=["delete"],
@@ -97,7 +97,9 @@ def test_job_retention_preserves_jobs_with_permission_denial_history(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "permission-denial-retention.sqlite3")
     for index in range(100):
         job_id = f"denial-job-{index:03d}"
-        registry.create_agent_job(job_id, "inspect project", "/workspace")
+        registry.create_agent_job(
+            job_id, "inspect project", "/workspace", owner_actor_id="alice"
+        )
         registry.update_agent_job(job_id, status="done")
 
     retained_job_id = "denial-job-000"
