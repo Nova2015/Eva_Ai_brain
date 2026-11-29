@@ -212,3 +212,32 @@ def test_separate_database_path_with_spaces_and_hash_migrates_read_only(
     ]
     assert hashlib.sha256(source.read_bytes()).hexdigest() == original_digest
 
+def test_migration_preserves_identical_legacy_messages_and_is_idempotent(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    source = tmp_path / "legacy-duplicates.db"
+    destination = tmp_path / "v2-duplicates.db"
+    duplicate = ("user-a", "user", "repeat this question", "2026-05-01T10:00:00")
+    _create_legacy_database(source, rows=[duplicate, duplicate])
+
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    manager = MemoryV2Manager()
+
+    preview = manager.migrate_legacy_data(source_db_path=source)
+    assert preview["conversations_available"] == 2
+    assert preview["conversations_to_copy"] == 2
+
+    result = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert result["conversations_copied"] == 2
+    assert manager.get_history("user-a") == [
+        {"role": "user", "content": "repeat this question"},
+        {"role": "user", "content": "repeat this question"},
+    ]
+
+    repeated = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert repeated["conversations_to_copy"] == 0
+    assert repeated["conversations_copied"] == 0
+
