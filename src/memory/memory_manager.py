@@ -2,6 +2,9 @@ from .memory_retriever import retrieve_memory, retrieve_memory_items
 from .memory_store import (
     add_message,
     clear_conversation_history,
+    clear_user_facts,
+    get_facts,
+    update_facts,
     delete_memory,
     export_memories,
     forget_all_memories,
@@ -186,6 +189,62 @@ class MemoryV2Manager:
 
     def get_history(self, user_id, last_n=6):
         return get_history(user_id, last_n=last_n)
+
+
+    def get_facts(self, user_id):
+        return get_facts(user_id)
+
+    def update_facts(self, user_id, new_facts):
+        return update_facts(user_id, new_facts)
+
+    def get_memory_summary(self, user_id):
+        facts = self.get_facts(user_id)
+        history = self.get_history(user_id, last_n=4)
+        parts = []
+        if facts:
+            import json
+            parts.append(f"Known facts: {json.dumps(facts, ensure_ascii=False)}")
+        if history:
+            recent = "; ".join(
+                f"{item['role']}: {item['content'][:80]}" for item in history
+            )
+            parts.append(f"Recent chat: {recent}")
+        return " | ".join(parts) if parts else ""
+
+    def extract_and_save_facts(self, user_id, text):
+        """Keep legacy rule-based extraction behavior in the V2 facts store."""
+        if not user_id or not isinstance(text, str):
+            return False
+        facts = {}
+        text_lower = text.lower()
+        for phrase in ("my name is ", "i'm ", "i am ", "call me "):
+            if phrase in text_lower:
+                idx = text_lower.index(phrase) + len(phrase)
+                candidate = text[idx:idx + 30].split()[0].strip(".,!?") if text[idx:idx + 30].split() else ""
+                if candidate and candidate[0].isupper():
+                    facts["name"] = candidate
+                break
+        for phrase in ("i work as ", "i am a ", "i'm a ", "i work in "):
+            if phrase in text_lower:
+                idx = text_lower.index(phrase) + len(phrase)
+                profession = text[idx:idx + 50].split(".")[0].strip()
+                if profession:
+                    facts["profession"] = profession
+                break
+        for phrase in ("i live in ", "i'm from ", "i am from ", "based in "):
+            if phrase in text_lower:
+                idx = text_lower.index(phrase) + len(phrase)
+                location = text[idx:idx + 50].split(".")[0].strip()
+                if location:
+                    facts["location"] = location
+                break
+        return self.update_facts(user_id, facts) if facts else False
+
+    def clear_user_memory(self, user_id):
+        """Clear conversation history and structured facts, not long-term memories."""
+        history_deleted = self.clear_conversation_history(user_id)
+        facts_deleted = clear_user_facts(user_id)
+        return {"history_deleted": history_deleted, "facts_deleted": facts_deleted}
 
     def clear_conversation_history(self, user_id):
         return clear_conversation_history(user_id)
