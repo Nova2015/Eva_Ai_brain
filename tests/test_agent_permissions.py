@@ -81,3 +81,9 @@ def test_dedicated_delete_tool_requires_delete_only():
     assert required_permissions("eva_delete_file_tool", {"path": "models/part.step"}) == {
         "delete"
     }
+
+
+def test_dedicated_restore_tool_requires_write_only():
+    assert required_permissions("eva_restore_file_tool", {"backup_id": "a" * 32}) == {
+        "write"
+    }
