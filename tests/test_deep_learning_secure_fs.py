@@ -651,5 +651,5 @@ def test_delete_accepts_matching_opened_file_content_digest(secure_root):
             expected_identity=identity,
             expected_sha256=hashlib.sha256(payload).hexdigest(),
         )
-        with pytest.raises((FileNotFoundError, OSError)):
+        with pytest.raises(SecureFilesystemError, match="Could not securely open file"):
             storage.read_bytes("part.step")
