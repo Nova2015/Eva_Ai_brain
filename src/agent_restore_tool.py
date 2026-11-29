@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
@@ -50,14 +49,87 @@ class EVARestoreFileExecutor(ToolExecutor[EVARestoreFileAction, EVARestoreFileOb
         if not isinstance(backup_id, str) or not _BACKUP_ID.fullmatch(backup_id):
             raise ValueError("Restore requires a valid 32-character backup ID.")
 
+        manifest_name = f"{backup_id}.json"
+        backup_name = f"{backup_id}.backup"
         with SecureStorageDirectory(self.backup_root) as backup:
-            # Search only the date-partitioned location encoded in the signed-by-hash
-            # manifest; the caller cannot supply a path or choose a restore destination.
-            matches = []
-            for year in range(2000, 2101):
-                # Avoid directory enumeration and untrusted path inputs: the manifest
-                # timestamp determines the only candidate after reading date folders
-                # is not possible with the secure storage API. The date is therefore
-                # supplied as part of a compact index written alongside each backup.
-                pass
-            raise RuntimeError("Restore index lookup is not yet available.")
+            manifest_bytes = backup.read_bytes(manifest_name, max_bytes=16 * 1024)
+            try:
+                manifest = json.loads(manifest_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError("Backup manifest is invalid.") from exc
+            if not isinstance(manifest, dict):
+                raise RuntimeError("Backup manifest is invalid.")
+            relative = manifest.get("relative_path")
+            digest = manifest.get("sha256")
+            size = manifest.get("size_bytes")
+            if (
+                manifest.get("backup_id") != backup_id
+                or not isinstance(relative, str)
+                or not relative
+                or "\x00" in relative
+                or relative.startswith(("/", "\\\\"))
+                or "\\" in relative
+                or ":" in relative
+                or any(part in ("", ".", "..") for part in relative.split("/"))
+                or not isinstance(digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not isinstance(size, int)
+                or isinstance(size, bool)
+                or size < 0
+                or size > _MAX_RESTORE_BYTES
+            ):
+                raise RuntimeError("Backup manifest failed validation.")
+            payload = backup.read_bytes(backup_name, max_bytes=_MAX_RESTORE_BYTES)
+            actual_digest = hashlib.sha256(payload).hexdigest()
+            if len(payload) != size or actual_digest != digest:
+                raise RuntimeError("Backup integrity verification failed; restore aborted.")
+
+        # No-clobber atomic publication: an existing destination is never replaced.
+        with SecureStorageDirectory(self.workspace_root) as destination:
+            parent = "/".join(relative.split("/")[:-1])
+            if parent:
+                destination.ensure_directory_tree(parent)
+            destination.atomic_write(relative, payload, replace=False)
+
+        return EVARestoreFileObservation(
+            restored=True,
+            backup_id=backup_id,
+            sha256=digest,
+            path=relative,
+            message=f"File restored without overwriting an existing path. Backup ID: {backup_id}; SHA-256: {digest}.",
+        )
+
+
+class EVARestoreFileTool(ToolDefinition[EVARestoreFileAction, EVARestoreFileObservation]):
+    """Restore one verified backup; requires EVA write permission and user approval."""
+
+    @classmethod
+    def create(cls, conv_state, **params):
+        if params:
+            raise ValueError("EVA restore tool does not accept runtime parameters.")
+        workspace = Path(conv_state.workspace.working_dir).resolve(strict=True)
+        configured_root = os.getenv("EVA_AGENT_DELETE_ROOT", "").strip()
+        backup_root = os.getenv("EVA_AGENT_DELETE_BACKUP_ROOT", "").strip()
+        if not configured_root or not backup_root:
+            raise RuntimeError("EVA restore is disabled: configure both protected roots.")
+        if Path(configured_root).expanduser().resolve(strict=True) != workspace:
+            raise RuntimeError("EVA_AGENT_DELETE_ROOT must match the active agent workspace.")
+        backup_candidate = Path(backup_root).expanduser().resolve(strict=True)
+        try:
+            common = os.path.commonpath([str(workspace), str(backup_candidate)])
+            if os.path.normcase(common) == os.path.normcase(str(workspace)):
+                raise RuntimeError("Delete backup root must be outside the active workspace.")
+        except ValueError:
+            pass
+        return [
+            cls(
+                description=(
+                    "Restore one file from a verified EVA delete backup using its backup ID. "
+                    "Requires EVA write permission and explicit user approval. Existing files "
+                    "are never overwritten; destination is fixed by the protected manifest."
+                ),
+                action_type=EVARestoreFileAction,
+                observation_type=EVARestoreFileObservation,
+                executor=EVARestoreFileExecutor(str(workspace), str(backup_candidate)),
+            )
+        ]
