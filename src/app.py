@@ -7525,7 +7525,9 @@ async def migrate_memory_v2_legacy_data(
 
 @app.get("/memory/{user_id}")
 async def get_memory_endpoint(user_id: str, current_user: str = Depends(get_current_user)):
-    memory = get_memory()
+    memory = get_memory_v2()
+    if not memory:
+        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
     return {
         "user_id": user_id,
         "summary": memory.get_memory_summary(user_id),
@@ -7535,7 +7537,9 @@ async def get_memory_endpoint(user_id: str, current_user: str = Depends(get_curr
 
 @app.post("/memory/clear")
 async def clear_memory(req: MemoryClearRequest, current_user: str = Depends(get_current_user)):
-    memory = get_memory()
+    memory = get_memory_v2()
+    if not memory:
+        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
     memory.clear_user_memory(req.user_id)
     return {"message": f"Memory cleared for {req.user_id}"}
 
