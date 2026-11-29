@@ -88,6 +88,7 @@ class DeepLearningRegistry:
         'dl_datasets', 'dl_training_jobs', 'dl_models',
         'dl_artifact_cleanup_claims', 'dl_model_lifecycle_events', 'dl_gpu_queue',
         'agent_jobs', 'agent_approval_audit', 'agent_permission_denials',
+        'agent_file_operation_audit',
     }
 
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
@@ -360,6 +361,25 @@ class DeepLearningRegistry:
                 CREATE TRIGGER IF NOT EXISTS agent_permission_denials_no_delete
                     BEFORE DELETE ON agent_permission_denials
                     BEGIN SELECT RAISE(ABORT, 'permission denial audit is append-only'); END;
+                CREATE TABLE IF NOT EXISTS agent_file_operation_audit (
+                    event_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    operation TEXT NOT NULL CHECK (operation IN ('delete', 'restore')),
+                    backup_id TEXT NOT NULL CHECK (length(backup_id) = 32),
+                    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+                    outcome TEXT NOT NULL CHECK (outcome IN ('attempted', 'completed')),
+                    recorded_at TEXT NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES agent_jobs(job_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_file_audit_job_time
+                    ON agent_file_operation_audit(job_id, recorded_at, event_id);
+                CREATE TRIGGER IF NOT EXISTS agent_file_operation_audit_no_update
+                    BEFORE UPDATE ON agent_file_operation_audit
+                    BEGIN SELECT RAISE(ABORT, 'file operation audit is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS agent_file_operation_audit_no_delete
+                    BEFORE DELETE ON agent_file_operation_audit
+                    BEGIN SELECT RAISE(ABORT, 'file operation audit is append-only'); END;
             """)
             # Additive, idempotent migration for databases created by older builds.
             agent_columns = {
@@ -433,7 +453,8 @@ class DeepLearningRegistry:
                     "AND NOT EXISTS (SELECT 1 FROM agent_approval_audit a "
                     "WHERE a.job_id = agent_jobs.job_id) "
                     "AND NOT EXISTS (SELECT 1 FROM agent_permission_denials d "
-                    "WHERE d.job_id = agent_jobs.job_id) "
+                    "WHERE d.job_id = agent_jobs.job_id) "                    "AND NOT EXISTS (SELECT 1 FROM agent_file_operation_audit f "
+                    "WHERE f.job_id = agent_jobs.job_id) "
                     "ORDER BY updated_at ASC, job_id ASC LIMIT ?",
                     (prune_count,),
                 ).fetchall()
@@ -590,6 +611,64 @@ class DeepLearningRegistry:
             }
             for row in rows
         ]
+
+    def append_agent_file_operation_audit(
+        self, job_id: str, *, actor_id: str, operation: str,
+        backup_id: str, sha256: str, outcome: str,
+    ) -> dict[str, Any]:
+        """Append minimal file-operation metadata for the authenticated job owner."""
+        import re
+        if not isinstance(job_id, str) or not job_id or len(job_id) > 128:
+            raise ValueError("Invalid agent job ID.")
+        if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 128:
+            raise ValueError("File audit actor identity is required.")
+        if operation not in {"delete", "restore"}:
+            raise ValueError("Invalid file audit operation.")
+        if outcome not in {"attempted", "completed"}:
+            raise ValueError("Invalid file audit outcome.")
+        if not isinstance(backup_id, str) or not re.fullmatch(r"[0-9a-f]{32}", backup_id):
+            raise ValueError("Invalid file audit backup ID.")
+        if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise ValueError("Invalid file audit SHA-256.")
+        actor_id = actor_id.strip()
+        event = {
+            "event_id": uuid.uuid4().hex, "job_id": job_id,
+            "actor_id": actor_id, "operation": operation,
+            "backup_id": backup_id, "sha256": sha256,
+            "outcome": outcome, "recorded_at": _now(),
+        }
+        with self.connect() as conn:
+            owner = conn.execute(
+                "SELECT owner_actor_id FROM agent_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if owner is None or owner["owner_actor_id"] != actor_id:
+                raise PermissionError("File audit job owner mismatch.")
+            conn.execute(
+                """INSERT INTO agent_file_operation_audit
+                   (event_id, job_id, actor_id, operation, backup_id, sha256,
+                    outcome, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (event["event_id"], job_id, actor_id, operation, backup_id,
+                 sha256, outcome, event["recorded_at"]),
+            )
+        return event
+
+    def list_agent_file_operation_audit(
+        self, job_id: str, *, owner_actor_id: str
+    ) -> list[dict[str, Any]]:
+        """Return file-operation events only when the caller owns the job."""
+        if not isinstance(owner_actor_id, str) or not owner_actor_id.strip():
+            raise ValueError("File audit owner identity is required.")
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT f.event_id, f.job_id, f.actor_id, f.operation,
+                          f.backup_id, f.sha256, f.outcome, f.recorded_at
+                   FROM agent_file_operation_audit f
+                   JOIN agent_jobs j ON j.job_id = f.job_id
+                   WHERE f.job_id = ? AND j.owner_actor_id = ?
+                   ORDER BY f.recorded_at, f.event_id""",
+                (job_id, owner_actor_id.strip()),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def record_agent_approval(
         self, job_id: str, *, decision: bool, actor_id: str
