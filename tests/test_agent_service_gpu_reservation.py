@@ -136,3 +136,21 @@ def test_agent_job_registry_has_bounded_concurrency_and_retention():
     assert "_prune_terminal_jobs_locked()" in start_source
     assert "len(jobs) >= MAX_RETAINED_JOBS" in start_source
     assert "jobs.pop(job_id, None)" in start_source
+
+
+
+def test_agent_service_uses_private_durable_registry_and_restart_recovery():
+    source = SOURCE.read_text(encoding="utf-8")
+    assert "from .deep_learning.registry import DeepLearningRegistry" in source
+    assert "registry.recover_interrupted_agent_jobs()" in source
+    assert "_get_agent_registry().create_agent_job(job_id, task, workspace)" in source
+    assert "_get_agent_registry().get_agent_job(job_id)" in source
+    assert "_get_agent_registry().update_agent_job(" in source
+
+
+def test_agent_approval_is_persisted_before_worker_is_released():
+    source = SOURCE.read_text(encoding="utf-8")
+    approve_start = source.index("def approve(")
+    approve_end = source.index("\n\n@router.get", approve_start)
+    approve_source = source[approve_start:approve_end]
+    assert approve_source.index("_persist_agent_job(job_id)") < approve_source.index('job["event"].set()')
