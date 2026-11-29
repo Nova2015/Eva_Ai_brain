@@ -28,7 +28,7 @@ def _track_gpu_reservation(monkeypatch, events):
     from src.deep_learning import gpu_coordinator
 
     @contextmanager
-    def reservation():
+    def reservation(**kwargs):
         events.append("acquired")
         try:
             yield
