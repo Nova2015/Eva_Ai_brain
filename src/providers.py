@@ -538,6 +538,11 @@ def _call_eva_local(messages: List[Dict[str, str]], model: str,
                 cfg, messages, max_tokens, temperature, workload=workload
             )
         except Exception as exc:
+            from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+            if isinstance(exc, GPUReservationTimeout):
+                # Admission failed before either machine was contacted; trying
+                # another machine would only repeat the same queue wait.
+                raise
             print(f"[EVA LOCAL RAW ERROR - OUTER] {type(exc).__name__}: {exc}")
             errors.append(cfg["machine"] + ": " + classify_error(exc))
     if errors:
