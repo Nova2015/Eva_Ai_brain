@@ -700,3 +700,47 @@ def test_delete_preserves_replacement_racing_atomic_quarantine_rename(
         assert race_triggered
         assert storage.read_bytes("victim.step") == replacement_payload
         assert not list(secure_root.glob(".secure-delete-*.tmp"))
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_delete_directory_preserves_replacement_racing_quarantine_rename(
+    secure_root, monkeypatch
+):
+    import src.deep_learning.secure_fs as secure_fs_module
+    from src.deep_learning.secure_fs import IdentityMismatchError
+
+    victim = secure_root / "victim-dir"
+    replacement = secure_root / "replacement-dir"
+    victim.mkdir(mode=0o700)
+    replacement.mkdir(mode=0o700)
+
+    original_identity = None
+    with SecureDirectory(secure_root) as secure:
+        original_identity = secure.get_identity("victim-dir")
+        original_stat = os.stat
+        race_triggered = False
+
+        def replace_after_identity_stat(path, *args, **kwargs):
+            nonlocal race_triggered
+            result = original_stat(path, *args, **kwargs)
+            if (
+                path == "victim-dir"
+                and kwargs.get("dir_fd") is not None
+                and not race_triggered
+            ):
+                race_triggered = True
+                os.replace(replacement, victim)
+            return result
+
+        monkeypatch.setattr(
+            secure_fs_module.os, "stat", replace_after_identity_stat
+        )
+        with pytest.raises(IdentityMismatchError):
+            secure.delete_directory(
+                "victim-dir",
+                expected_identity=original_identity,
+            )
+
+        assert race_triggered
+        assert victim.is_dir()
+        assert not list(secure_root.glob(".secure-delete-dir-*.tmp"))
