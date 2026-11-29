@@ -1182,6 +1182,22 @@ def test_a_failing_machine_hands_the_same_request_to_the_next(monkeypatch):
     assert seen == ["A", "B"]                                # A tried first, then B
 
 
+def test_gpu_admission_timeout_does_not_retry_second_eva_machine(monkeypatch):
+    from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+
+    _eva_env_ab(monkeypatch)
+    seen = []
+
+    def fake_machine(cfg, messages, max_tokens, temperature):
+        seen.append(cfg["machine"])
+        raise GPUReservationTimeout("GPU queue busy")
+
+    monkeypatch.setattr(providers, "_call_eva_local_machine", fake_machine)
+    with pytest.raises(GPUReservationTimeout, match="GPU queue busy"):
+        providers.dispatch("eva_local", MSG)
+    assert seen == ["A"]
+
+
 def test_every_machine_failing_raises_so_cloud_can_take_over(monkeypatch):
     _eva_env_ab(monkeypatch)
     monkeypatch.setattr(providers, "_call_eva_local_machine",
