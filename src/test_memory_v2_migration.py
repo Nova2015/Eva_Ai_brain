@@ -350,6 +350,47 @@ def test_migration_rolls_back_conversations_when_fact_insert_fails(
     assert manager.get_facts("user-a") == {"profession": "engineer"}
 
 
+def test_preview_counts_match_actual_partial_migration_with_duplicates_and_facts(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    source = tmp_path / "legacy-partial-preview.db"
+    destination = tmp_path / "v2-partial-preview.db"
+    repeated = ("user-a", "user", "same legacy message", "2026-08-03T10:00:00")
+    _create_legacy_database(
+        source,
+        rows=[repeated, repeated, repeated],
+        facts=[
+            ("user-a", {"profession": "legacy"}, "2026-08-03"),
+            ("user-b", {"location": "Pune"}, "2026-08-03"),
+        ],
+    )
+
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    manager = MemoryV2Manager()
+    manager.add_message("user-a", "user", "same legacy message", "2026-08-03T10:00:00")
+    manager.update_facts("user-a", {"profession": "current V2"})
+
+    preview = store.preview_legacy_data(source_db_path=source)
+    assert preview["conversations_available"] == 3
+    assert preview["conversations_to_copy"] == 2
+    assert preview["facts_available"] == 2
+    assert preview["facts_to_copy"] == 1
+
+    migrated = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert migrated["conversations_copied"] == preview["conversations_to_copy"]
+    assert migrated["facts_copied"] == preview["facts_to_copy"]
+    assert manager.get_history("user-a") == [
+        {"role": "user", "content": "same legacy message"},
+        {"role": "user", "content": "same legacy message"},
+        {"role": "user", "content": "same legacy message"},
+    ]
+    assert manager.get_facts("user-a") == {"profession": "current V2"}
+    assert manager.get_facts("user-b") == {"location": "Pune"}
+
+
 def test_read_only_preview_does_not_create_destination_or_modify_source(
     tmp_path, monkeypatch
 ):
