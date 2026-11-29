@@ -560,6 +560,10 @@ def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
             resp = client.chat.completions.create(
                 **_messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature))
     except Exception as exc:
+        from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+        if isinstance(exc, GPUReservationTimeout):
+            # The model server was never contacted; do not trip its health breaker.
+            raise
         print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
         _code = classify_error(exc)
         _ms = int((time.time() - t0) * 1000)
@@ -622,6 +626,10 @@ def stream_eva_local(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
                     produced = True
                     yield content
         except Exception as exc:
+            from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+            if isinstance(exc, GPUReservationTimeout):
+                # Reservation failed before contacting the streaming endpoint.
+                raise
             print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
             _code = classify_error(exc)
             _ms = int((time.time() - t0) * 1000)
