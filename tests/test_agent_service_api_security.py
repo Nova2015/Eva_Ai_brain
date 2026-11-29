@@ -330,6 +330,14 @@ def test_http_run_route_cleans_up_when_worker_thread_cannot_start(
             raise start_error("worker could not start")
 
     monkeypatch.setattr(service.threading, "Thread", FailingThread)
+    created_job_ids = []
+    create_job = registry.create_agent_job
+
+    def record_created_job(job_id, *args, **kwargs):
+        created_job_ids.append(job_id)
+        return create_job(job_id, *args, **kwargs)
+
+    monkeypatch.setattr(registry, "create_agent_job", record_created_job)
     client = TestClient(service.app)
     response = client.post(
         "/agent/run",
@@ -343,9 +351,13 @@ def test_http_run_route_cleans_up_when_worker_thread_cannot_start(
     assert response.status_code == 503
     assert response.json()["detail"] == "Unable to start agent worker"
     assert service.jobs == {}
-    persisted = registry.list_agent_jobs(owner_actor_id="alice")
-    assert len(persisted) == 1
-    assert persisted[0]["status"] == "error"
+    assert len(created_job_ids) == 1
+    persisted = registry.get_agent_job(
+        created_job_ids[0], owner_actor_id="alice"
+    )
+    assert persisted is not None
+    assert persisted["status"] == "error"
+    assert persisted["error_code"] == "worker_start_failed"
 
 
 def test_http_run_route_preserves_503_when_worker_failure_status_cannot_persist(
