@@ -67,9 +67,8 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
 
         relative = "/".join(parts)
         backup_id = uuid.uuid4().hex
-        date_prefix = datetime.now(timezone.utc).strftime("%Y/%m/%d")
-        backup_relative = f"{date_prefix}/{backup_id}.backup"
-        manifest_relative = f"{date_prefix}/{backup_id}.json"
+        backup_relative = f"{backup_id}.backup"
+        manifest_relative = f"{backup_id}.json"
 
         # Both roots are opened using pinned native handles; no path-based
         # fallback is permitted when the secure backend is unavailable.
@@ -82,7 +81,6 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
             digest = hashlib.sha256(payload).hexdigest()
 
             with SecureStorageDirectory(self.backup_root, create_missing=True) as backup:
-                backup.ensure_directory_tree(date_prefix)
                 backup.atomic_write(backup_relative, payload, replace=False)
                 backed_up = backup.read_bytes(
                     backup_relative, max_bytes=_MAX_DELETE_BACKUP_BYTES
