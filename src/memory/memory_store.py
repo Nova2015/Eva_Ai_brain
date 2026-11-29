@@ -833,11 +833,42 @@ def clear_user_facts(user_id: str) -> int:
         conn.close()
 
 
+def _assert_legacy_sqlite_rollback_journal(path: Path) -> None:
+    """Reject SQLite layouts whose pathname-based sidecars are unsafe to mutate.
+
+    sqlite3's standard VFS may create WAL/SHM/journal files by pathname even
+    when the main database was opened through a pinned file descriptor. Until
+    a handle-relative SQLite VFS is available, destructive legacy cleanup is
+    limited to databases whose header declares rollback-journal mode and which
+    have no existing SQLite sidecars. This is a fail-closed preflight, not a
+    substitute for eliminating same-user concurrent path races.
+    """
+    sidecars = ("-wal", "-shm", "-journal")
+    if any(os.path.lexists(str(path) + suffix) for suffix in sidecars):
+        raise ValueError(
+            "Refusing to clear legacy memory while SQLite sidecar files exist"
+        )
+    try:
+        with path.open("rb") as database_file:
+            header = database_file.read(20)
+    except OSError as exc:
+        raise ValueError("Unable to safely inspect legacy SQLite database") from exc
+    if (
+        len(header) < 20
+        or header[:16] != b"SQLite format 3\\x00"
+        or header[18:20] != b"\\x01\\x01"
+    ):
+        raise ValueError(
+            "Refusing to clear legacy memory unless SQLite uses rollback-journal mode"
+        )
+
+
 def clear_legacy_user_data(user_id: str) -> dict:
     """Clear legacy V1 rows for one user without touching other users.
 
-    When V1 and V2 share a database, the V2 clear functions already remove
-    the shared user_facts row; only the legacy conversations table remains.
+    WAL databases and databases with SQLite sidecars are rejected because
+    stdlib SQLite can create pathname-based sidecars during a write. When V1
+    and V2 share a database, V2 clear functions already remove shared facts.
     """
     if not user_id:
         return {"history_deleted": 0, "facts_deleted": 0}
@@ -854,6 +885,7 @@ def clear_legacy_user_data(user_id: str) -> dict:
     destination_path = Path(DB_PATH).expanduser().resolve()
     if not legacy_path.is_file():
         return {"history_deleted": 0, "facts_deleted": 0}
+    _assert_legacy_sqlite_rollback_journal(legacy_path)
     conn = sqlite3.connect(legacy_path)
     try:
         tables = {
