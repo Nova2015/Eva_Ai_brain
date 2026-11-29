@@ -166,3 +166,32 @@ def test_delete_tool_requires_explicit_protected_roots(monkeypatch, tmp_path):
 
     with pytest.raises(RuntimeError, match="disabled"):
         delete_tool.EVADeleteFileTool.create(State(), job_id="job-delete-test", actor_id="alice")
+
+def test_delete_tool_factory_binds_only_server_owned_audit_context(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "private-backups"
+    workspace.mkdir()
+    backup.mkdir()
+    monkeypatch.setenv("EVA_AGENT_DELETE_ROOT", str(workspace))
+    monkeypatch.setenv("EVA_AGENT_DELETE_BACKUP_ROOT", str(backup))
+
+    class Workspace:
+        working_dir = str(workspace)
+
+    class State:
+        workspace = Workspace()
+
+    with pytest.raises(ValueError, match="server-supplied"):
+        delete_tool.EVADeleteFileTool.create(State())
+    with pytest.raises(ValueError, match="server-supplied"):
+        delete_tool.EVADeleteFileTool.create(
+            State(), job_id="job-1", actor_id="alice", user_supplied_actor="mallory"
+        )
+
+    tools = delete_tool.EVADeleteFileTool.create(
+        State(), job_id="job-1", actor_id="alice"
+    )
+    assert len(tools) == 1
+    assert tools[0].executor.job_id == "job-1"
+    assert tools[0].executor.actor_id == "alice"
+
