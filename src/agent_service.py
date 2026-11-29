@@ -243,14 +243,30 @@ def run_agent(job_id: str, task: str):
                         denied_actions.append(action_event.tool_name)
 
                 if denied_actions:
-                    # Default-deny: reject the entire pending batch if any action
-                    # exceeds this actor's configured capability grants.
+                    # Record only capability metadata; never persist prompts,
+                    # action payloads, command text, or filesystem paths.
+                    try:
+                        registry = _get_agent_registry()
+                        for action_event in pending:
+                            required = required_permissions(
+                                action_event.tool_name, action_event.action
+                            )
+                            missing = missing_permissions(job["owner_actor_id"], required)
+                            if missing:
+                                registry.append_agent_permission_denial(
+                                    job_id,
+                                    actor_id=job["owner_actor_id"],
+                                    required_permissions=sorted(required),
+                                    missing_permissions=sorted(missing),
+                                )
+                    finally:
+                        # Even an audit-storage failure must not release the tool batch.
+                        conv.reject_pending_actions(
+                            "EVA permission policy denied one or more requested capabilities"
+                        )
                     job["pending"] = pending_details
                     job["status"] = "permission_denied"
                     _persist_agent_job(job_id)
-                    conv.reject_pending_actions(
-                        "EVA permission policy denied one or more requested capabilities"
-                    )
                     continue
 
                 with job["approval_lock"]:
@@ -415,6 +431,20 @@ def approval_audit(job_id: str, actor_id: str = Depends(require_key)):
         raise
     except Exception:
         raise HTTPException(503, "Approval audit storage is unavailable")
+
+
+@router.get("/agent/permission-denials/{job_id}")
+def permission_denials(job_id: str, actor_id: str = Depends(require_key)):
+    """Return capability-only denial audit events for the authenticated job owner."""
+    try:
+        registry = _get_agent_registry()
+        if registry.get_agent_job(job_id, owner_actor_id=actor_id) is None:
+            raise HTTPException(404, "job not found")
+        return {"events": registry.list_agent_permission_denials(job_id)}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Permission denial audit storage is unavailable")
 
 
 @router.get("/agent/diff/{job_id}")
