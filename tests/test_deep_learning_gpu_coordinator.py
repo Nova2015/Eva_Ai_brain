@@ -195,3 +195,23 @@ os._exit(0)
         assert dead_ticket not in [row["ticket_id"] for row in remaining]
     finally:
         coordinator._delete_ticket(current)
+
+
+
+def test_workload_timeout_is_not_retried_as_queue_contention(monkeypatch, tmp_path):
+    from src.deep_learning.gpu_coordinator import (
+        GPUReservationTimeout,
+        gpu_resource_reservation,
+    )
+    from src.deep_learning.registry import DeepLearningRegistry
+
+    _configure_private_registry(monkeypatch, tmp_path)
+    with pytest.raises(GPUReservationTimeout, match="workload deadline"):
+        with gpu_resource_reservation(timeout=1):
+            raise GPUReservationTimeout("workload deadline")
+    with DeepLearningRegistry(
+        tmp_path / "private-registry" / "registry.sqlite3"
+    ) as store:
+        with store.connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM dl_gpu_queue").fetchone()[0]
+    assert count == 0
