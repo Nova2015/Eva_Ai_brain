@@ -190,7 +190,7 @@ def test_agent_approval_is_audited_before_worker_release():
     assert atomic_write < release
     assert "_persist_agent_job(job_id)" not in approve_source
     assert "append_agent_approval_event(" not in approve_source
-    assert 'actor_id="authenticated_agent_api_key"' in approve_source
+    assert "actor_id=actor_id" in approve_source
     assert "Unable to persist agent approval" in approve_source
 
 
@@ -208,3 +208,34 @@ def test_agent_approval_audit_endpoint_is_authenticated_and_read_only():
     assert 'HTTPException(503, "Approval audit storage is unavailable")' in route
     assert 'registry.update_agent_job(' not in route
     assert 'registry.append_agent_approval_event(' not in route
+
+
+def test_agent_api_key_authentication_returns_configured_actor_identity():
+    source = SOURCE.read_text(encoding="utf-8")
+    auth_start = source.index("def require_key(")
+    auth_end = source.index("\n\n\njobs =", auth_start)
+    auth = source[auth_start:auth_end]
+    assert "for actor_id, secret in _AGENT_API_KEYS.items()" in auth
+    assert "hmac.compare_digest(key, secret)" in auth
+    assert "return actor_id" in auth
+    assert 'return "legacy_shared_agent_api_key"' in auth
+    assert 'raise HTTPException(401, "bad key")' in auth
+
+
+def test_agent_api_key_configuration_validates_principals_and_secrets():
+    source = SOURCE.read_text(encoding="utf-8")
+    assert 'os.getenv("AGENT_API_KEYS_JSON", "").strip()' in source
+    assert "json.loads(_raw_agent_keys)" in source
+    assert "AGENT_API_KEYS_JSON must be a valid JSON object" in source
+    assert "AGENT_API_KEYS_JSON must map actor IDs to non-empty API keys" in source
+    assert "AGENT_API_KEY or AGENT_API_KEYS_JSON" in source
+
+
+def test_agent_approval_uses_authenticated_actor_identity_for_audit():
+    source = SOURCE.read_text(encoding="utf-8")
+    approve_start = source.index("def approve(")
+    approve_end = source.index("\n\n@router.get", approve_start)
+    approve = source[approve_start:approve_end]
+    assert "actor_id: str = Depends(require_key)" in approve
+    assert "record_agent_approval(" in approve
+    assert "actor_id=actor_id" in approve
