@@ -389,7 +389,8 @@ class DeepLearningRegistry:
                 )
 
     def create_agent_job(
-        self, job_id: str, task: str, workspace: str, *, owner_actor_id: str
+        self, job_id: str, task: str, workspace: str, *,
+        owner_actor_id: str = "legacy_shared_agent_api_key"
     ) -> None:
         """Persist private local-agent job input and its authenticated owner."""
         if not isinstance(job_id, str) or not job_id or len(job_id) > 128:
