@@ -103,3 +103,26 @@ def test_memory_owner_guard_rejects_anonymous_and_mismatched_users():
     assert "status_code=401" in source
     assert "status_code=403" in source
     assert "requested_user_id != authenticated_user" in source
+
+
+def test_memory_agent_imports_memory_v2_without_legacy_shim():
+    """Agent memory operations must resolve directly to the V2 manager."""
+    agent_path = Path(__file__).parent / "agents" / "memory_agent.py"
+    tree = ast.parse(agent_path.read_text(encoding="utf-8"))
+    imports = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+    ]
+
+    modules = {node.module for node in imports}
+    v2_imports = {
+        alias.name
+        for node in imports
+        if node.module == "memory.memory_manager"
+        for alias in node.names
+    }
+
+    assert "memory.memory_manager" in modules
+    assert "MemoryV2Manager" in v2_imports
+    assert "memory_manager" not in modules
