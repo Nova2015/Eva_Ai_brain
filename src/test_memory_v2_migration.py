@@ -57,7 +57,11 @@ def test_same_database_migration_is_dry_run_by_default_and_idempotent(tmp_path, 
         facts=[("user-a", {"profession": "engineer"}, "2026-01-01")],
     )
 
+    import hashlib
+    before_preview = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
     preview = manager.migrate_legacy_data(source_db_path=db_path)
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before_preview
     assert preview["same_database"] is True
     assert preview["dry_run"] is True
     assert preview["conversations_available"] == 2
