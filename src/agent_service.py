@@ -219,8 +219,18 @@ def run_agent(job_id: str, task: str):
             os.getenv("EVA_AGENT_DELETE_ROOT", "").strip()
             and os.getenv("EVA_AGENT_DELETE_BACKUP_ROOT", "").strip()
         ):
-            configured_agent_tools.append(Tool(name=EVADeleteFileTool.name))
-            configured_agent_tools.append(Tool(name=EVARestoreFileTool.name))
+            # These parameters are injected from the authenticated server-side job
+            # record, never from the model-generated action or user task.
+            audit_context = {
+                "job_id": job_id,
+                "actor_id": job["owner_actor_id"],
+            }
+            configured_agent_tools.append(
+                Tool(name=EVADeleteFileTool.name, params=dict(audit_context))
+            )
+            configured_agent_tools.append(
+                Tool(name=EVARestoreFileTool.name, params=dict(audit_context))
+            )
         agent = Agent(llm=llm, tools=configured_agent_tools)
 
         def on_event(event):
