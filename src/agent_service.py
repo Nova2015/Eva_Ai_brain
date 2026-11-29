@@ -41,6 +41,11 @@ from openhands.sdk.security.confirmation_policy import AlwaysConfirm
 from openhands.tools.file_editor import FileEditorTool
 from openhands.tools.terminal import TerminalTool
 
+try:
+    from .agent_permissions import missing_permissions, required_permissions
+except ImportError:
+    from agent_permissions import missing_permissions, required_permissions
+
 class EVAGPUReservedLLM(LLM):
     """OpenHands LLM that reserves EVA's GPU only during model API calls.
 
@@ -220,17 +225,40 @@ def run_agent(job_id: str, task: str):
             if (conv.state.execution_status
                     == ConversationExecutionStatus.WAITING_FOR_CONFIRMATION):
                 pending = ConversationState.get_unmatched_actions(conv.state.events)
+                pending_details = []
+                denied_actions = []
+                for action_event in pending:
+                    required = required_permissions(
+                        action_event.tool_name, action_event.action
+                    )
+                    missing = missing_permissions(job["owner_actor_id"], required)
+                    pending_details.append({
+                        "tool": action_event.tool_name,
+                        "summary": action_event.summary,
+                        "action": str(action_event.action),
+                        "required_permissions": sorted(required),
+                        "missing_permissions": sorted(missing),
+                    })
+                    if missing:
+                        denied_actions.append(action_event.tool_name)
+
+                if denied_actions:
+                    # Default-deny: reject the entire pending batch if any action
+                    # exceeds this actor's configured capability grants.
+                    job["pending"] = pending_details
+                    job["status"] = "permission_denied"
+                    _persist_agent_job(job_id)
+                    conv.reject_pending_actions(
+                        "EVA permission policy denied one or more requested capabilities"
+                    )
+                    continue
+
                 with job["approval_lock"]:
                     # Clear before publishing the waiting state so an immediate
                     # approval cannot be lost between status publication and wait().
                     job["event"].clear()
                     job["approved"] = False
-                    job["pending"] = [
-                        {"tool": a.tool_name,
-                         "summary": a.summary,
-                         "action": str(a.action)}
-                        for a in pending
-                    ]
+                    job["pending"] = pending_details
                     job["status"] = "waiting_approval"
                 _persist_agent_job(job_id)
 
