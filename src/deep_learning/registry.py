@@ -373,6 +373,23 @@ class DeepLearningRegistry:
             raise ValueError("Invalid agent workspace.")
         now = _now()
         with self.connect() as conn:
+            total = int(conn.execute(
+                "SELECT COUNT(*) FROM agent_jobs"
+            ).fetchone()[0])
+            prune_count = max(0, total + 1 - 100)
+            if prune_count:
+                terminal = conn.execute(
+                    "SELECT job_id FROM agent_jobs "
+                    "WHERE status NOT IN ('running', 'waiting_approval', 'approval_received') "
+                    "ORDER BY updated_at ASC, job_id ASC LIMIT ?",
+                    (prune_count,),
+                ).fetchall()
+                if len(terminal) < prune_count:
+                    raise RuntimeError("Agent job registry is full of active jobs.")
+                conn.executemany(
+                    "DELETE FROM agent_jobs WHERE job_id = ?",
+                    [(row["job_id"],) for row in terminal],
+                )
             conn.execute(
                 "INSERT INTO agent_jobs "
                 "(job_id, task, workspace, status, created_at, updated_at) "
