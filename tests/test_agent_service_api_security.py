@@ -287,3 +287,30 @@ def test_actor_api_keys_must_be_unique_from_each_other_and_legacy_key():
         service._validate_agent_api_key_uniqueness(
             {"alice": "shared-secret"}, "shared-secret"
         )
+
+
+def test_status_route_does_not_expose_raw_tool_action_arguments(registry):
+    _create_owned_job(registry, status="waiting_approval")
+    service.jobs["owned-job"] = {
+        "status": "waiting_approval",
+        "owner_actor_id": "alice",
+        "pending": [{
+            "tool": "file_editor",
+            "summary": "Replace a value in a project file",
+            "required_permissions": ["write"],
+            "missing_permissions": [],
+        }],
+        "counts": {},
+        "log": [],
+    }
+    client = TestClient(service.app)
+    response = client.get(
+        "/agent/status/owned-job",
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+    assert response.status_code == 200
+    pending = response.json()["pending"][0]
+    assert pending["tool"] == "file_editor"
+    assert pending["summary"] == "Replace a value in a project file"
+    assert "action" not in pending
+    assert "content" not in pending
