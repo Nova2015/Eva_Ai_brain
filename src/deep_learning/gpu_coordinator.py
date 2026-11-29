@@ -92,7 +92,7 @@ def gpu_resource_reservation(*, timeout: float | None = None) -> Iterator[None]:
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("Timed out waiting for the shared EVA GPU slot")
+                        raise GPUReservationTimeout("Timed out waiting for the shared EVA GPU slot")
                     time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
             try:
                 yield
