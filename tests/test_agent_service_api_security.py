@@ -273,3 +273,17 @@ def test_http_run_route_persists_authenticated_owner_and_rejects_workspace_escap
     assert registry.get_agent_job(job_id, owner_actor_id="alice") is None
     assert service.jobs[job_id]["owner_actor_id"] == "bob"
 
+
+
+def test_actor_api_keys_must_be_unique_from_each_other_and_legacy_key():
+    service._validate_agent_api_key_uniqueness(
+        {"alice": "alice-secret", "bob": "bob-secret"}, "legacy-secret"
+    )
+    with pytest.raises(RuntimeError, match="unique API key"):
+        service._validate_agent_api_key_uniqueness(
+            {"alice": "same-secret", "bob": "same-secret"}, ""
+        )
+    with pytest.raises(RuntimeError, match="must differ"):
+        service._validate_agent_api_key_uniqueness(
+            {"alice": "shared-secret"}, "shared-secret"
+        )
