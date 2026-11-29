@@ -14,6 +14,7 @@ on:
       - "src/test_memory_v2_history.py"
       - "src/test_memory_v2_agent.py"
       - "src/test_memory_v2_retrieval.py"
+      - "src/test_memory_v2_lifecycle.py"
       - "src/test_memory_v2_app_integration.py"
       - "src/test_memory_v2_migration.py"
       - "src/providers.py"
@@ -77,7 +78,7 @@ jobs:
       - name: Install focused test dependencies
         run: python -m pip install --upgrade pip pytest numpy openpyxl fastapi python-multipart openai httpx xgboost scikit-learn psutil
       - name: Run Memory V2 history tests
-        run: python -m pytest -q src/test_memory_v2_history.py src/test_memory_v2_migration.py src/test_memory_v2_app_integration.py src/test_memory_v2_agent.py src/test_memory_v2_retrieval.py
+        run: python -m pytest -q src/test_memory_v2_history.py src/test_memory_v2_migration.py src/test_memory_v2_app_integration.py src/test_memory_v2_agent.py src/test_memory_v2_retrieval.py src/test_memory_v2_lifecycle.py
       - name: Compile FastAPI application module
         run: python -m py_compile src/app.py
       - name: Run Deep Learning tests
