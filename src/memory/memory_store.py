@@ -705,12 +705,23 @@ def get_history(user_id: str, last_n: int = 6) -> list[dict]:
                     ).fetchall()
                 )
 
-        # Migration copies preserve the original timestamp; suppress the
-        # matching legacy row so read-through does not show duplicate messages.
-        unique = {}
+        # Migration copies preserve timestamps. Suppress only the matching
+        # number of legacy rows, not every row with the same message identity:
+        # identical messages can legitimately occur more than once.
+        migrated_counts = {}
         for item in combined:
-            unique.setdefault((item[0], item[3], item[4]), item)
-        combined = list(unique.values())
+            if item[1] == 1:
+                key = (item[0], item[3], item[4])
+                migrated_counts[key] = migrated_counts.get(key, 0) + 1
+
+        filtered = []
+        for item in combined:
+            key = (item[0], item[3], item[4])
+            if item[1] == 0 and migrated_counts.get(key, 0) > 0:
+                migrated_counts[key] -= 1
+                continue
+            filtered.append(item)
+        combined = filtered
         combined.sort(key=lambda item: (item[0] or "", item[1], item[2]))
         recent = combined[-limit:]
         return [{"role": item[3], "content": item[4]} for item in recent]
