@@ -230,3 +230,46 @@ def test_diff_route_hides_foreign_actor_workspace(registry, monkeypatch):
     }
     assert len(calls) == 2
 
+def test_http_run_route_persists_authenticated_owner_and_rejects_workspace_escape(
+    registry, monkeypatch, tmp_path
+):
+    class DeferredThread:
+        def __init__(self, *, target, args, daemon):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+            assert daemon is True
+
+        def start(self):
+            # Keep the HTTP test deterministic; the worker is not executed.
+            return None
+
+    monkeypatch.setattr(service.threading, "Thread", DeferredThread)
+    client = TestClient(service.app)
+    workspace = str(Path(__file__).resolve().parents[1])
+
+    unauthenticated = client.post(
+        "/agent/run", json={"task": "inspect", "workspace": workspace}
+    )
+    assert unauthenticated.status_code == 401
+
+    escaped = client.post(
+        "/agent/run",
+        json={"task": "inspect", "workspace": str(tmp_path)},
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+    assert escaped.status_code == 403
+
+    started = client.post(
+        "/agent/run",
+        json={"task": "inspect the workspace", "workspace": workspace},
+        headers={"X-Agent-Key": "bob-test-secret"},
+    )
+    assert started.status_code == 200
+    job_id = started.json()["job_id"]
+    persisted = registry.get_agent_job(job_id, owner_actor_id="bob")
+    assert persisted is not None
+    assert persisted["owner_actor_id"] == "bob"
+    assert registry.get_agent_job(job_id, owner_actor_id="alice") is None
+    assert service.jobs[job_id]["owner_actor_id"] == "bob"
+
