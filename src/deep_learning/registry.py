@@ -345,6 +345,15 @@ class DeepLearningRegistry:
                     BEGIN SELECT RAISE(ABORT, 'approval audit is append-only'); END;
             """)
             # Additive, idempotent migration for databases created by older builds.
+            agent_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(agent_jobs)").fetchall()
+            }
+            if "owner_actor_id" not in agent_columns:
+                # Existing jobs were created under the legacy shared-key model.
+                conn.execute(
+                    "ALTER TABLE agent_jobs ADD COLUMN owner_actor_id TEXT "
+                    "NOT NULL DEFAULT 'legacy_shared_agent_api_key'"
+                )
             existing_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(dl_training_jobs)").fetchall()
             }
@@ -379,14 +388,19 @@ class DeepLearningRegistry:
                     "Could not persist the EVA registry SQLite application_id."
                 )
 
-    def create_agent_job(self, job_id: str, task: str, workspace: str) -> None:
-        """Persist private local-agent job input before its worker is started."""
+    def create_agent_job(
+        self, job_id: str, task: str, workspace: str, *, owner_actor_id: str
+    ) -> None:
+        """Persist private local-agent job input and its authenticated owner."""
         if not isinstance(job_id, str) or not job_id or len(job_id) > 128:
             raise ValueError("Invalid agent job ID.")
         if not isinstance(task, str) or not task.strip() or len(task) > 20000:
             raise ValueError("Invalid agent task.")
         if not isinstance(workspace, str) or not workspace or len(workspace) > 4096:
             raise ValueError("Invalid agent workspace.")
+        if (not isinstance(owner_actor_id, str) or not owner_actor_id.strip()
+                or len(owner_actor_id) > 128):
+            raise ValueError("Invalid agent owner identity.")
         now = _now()
         with self.connect() as conn:
             total = int(conn.execute(
@@ -410,9 +424,9 @@ class DeepLearningRegistry:
                 )
             conn.execute(
                 "INSERT INTO agent_jobs "
-                "(job_id, task, workspace, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, 'running', ?, ?)",
-                (job_id, task, workspace, now, now),
+                "(job_id, task, workspace, status, created_at, updated_at, owner_actor_id) "
+                "VALUES (?, ?, ?, 'running', ?, ?, ?)",
+                (job_id, task, workspace, now, now, owner_actor_id),
             )
 
     def update_agent_job(
@@ -518,8 +532,8 @@ class DeepLearningRegistry:
             conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute(
                 "UPDATE agent_jobs SET status='approval_received', approved=?, updated_at=? "
-                "WHERE job_id=? AND status='waiting_approval'",
-                (int(decision), event["recorded_at"], job_id),
+                "WHERE job_id=? AND owner_actor_id=? AND status='waiting_approval'",
+                (int(decision), event["recorded_at"], job_id, actor_id),
             )
             if cursor.rowcount != 1:
                 raise RuntimeError("Agent job is not awaiting approval.")
@@ -546,12 +560,20 @@ class DeepLearningRegistry:
             for row in rows
         ]
 
-    def get_agent_job(self, job_id: str) -> dict[str, Any] | None:
-        """Read one persisted agent job without exposing database internals."""
+    def get_agent_job(
+        self, job_id: str, *, owner_actor_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Read one persisted agent job, optionally enforcing its owner."""
         with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM agent_jobs WHERE job_id = ?", (job_id,)
-            ).fetchone()
+            if owner_actor_id is None:
+                row = conn.execute(
+                    "SELECT * FROM agent_jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM agent_jobs WHERE job_id = ? AND owner_actor_id = ?",
+                    (job_id, owner_actor_id),
+                ).fetchone()
         if row is None:
             return None
         result = dict(row)
