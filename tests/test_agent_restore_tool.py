@@ -81,6 +81,50 @@ def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path, 
     ]
 
 
+
+def test_restore_persists_authenticated_audit_to_real_registry(tmp_path, monkeypatch):
+    from src.deep_learning.registry import DeepLearningRegistry
+
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    registry = DeepLearningRegistry(tmp_path / "agent-audit.sqlite3")
+    registry.create_agent_job(
+        "job-restore-integration", "restore CAD file", str(workspace),
+        owner_actor_id="alice",
+    )
+    monkeypatch.setattr(
+        agent_file_audit,
+        "_append_registry_audit",
+        lambda **event: registry.append_agent_file_operation_audit(
+            event["job_id"], actor_id=event["actor_id"],
+            operation=event["operation"], backup_id=event["backup_id"],
+            sha256=event["sha256"], outcome=event["outcome"],
+        ),
+    )
+    backup_id = "e" * 32
+    digest = _prepare_backup(backup, backup_id)
+    executor = restore_tool.EVARestoreFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-restore-integration", actor_id="alice",
+    )
+
+    result = executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert result.restored is True
+    events = registry.list_agent_file_operation_audit(
+        "job-restore-integration", owner_actor_id="alice"
+    )
+    assert [(event["outcome"], event["actor_id"], event["sha256"]) for event in events] == [
+        ("attempted", "alice", digest),
+        ("completed", "alice", digest),
+    ]
+    assert registry.list_agent_file_operation_audit(
+        "job-restore-integration", owner_actor_id="mallory"
+    ) == []
+    registry.close()
+
 def test_restore_never_overwrites_existing_destination(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_file_audit, "_append_registry_audit", lambda **event: None)
     workspace = tmp_path / "workspace"
