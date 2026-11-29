@@ -534,7 +534,7 @@ class DeepLearningRegistry:
             cursor = conn.execute(
                 "UPDATE agent_jobs SET status='approval_received', approved=?, updated_at=? "
                 "WHERE job_id=? AND owner_actor_id=? AND status='waiting_approval'",
-                (int(decision), event["recorded_at"], job_id, actor_id),
+                (int(decision), event["recorded_at"], job_id, event["actor_id"]),
             )
             if cursor.rowcount != 1:
                 raise RuntimeError("Agent job is not awaiting approval.")
