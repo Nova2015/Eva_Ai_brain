@@ -1,0 +1,104 @@
+"""Route-level authorization tests for EVA Agent API handlers.
+
+The handlers are called directly so these checks exercise the API's ownership
+logic without requiring a running model or starting background agent workers.
+"""
+import json
+import os
+import threading
+from pathlib import Path
+
+# agent_service validates these settings during import.
+os.environ["AGENT_WORKSPACE"] = str(Path(__file__).resolve().parents[1])
+os.environ["AGENT_API_KEYS_JSON"] = json.dumps(
+    {"alice": "alice-test-secret", "bob": "bob-test-secret"}
+)
+os.environ.pop("AGENT_API_KEY", None)
+os.environ["EVA_LOCAL_ONLY"] = "1"
+os.environ["EVA_LOCAL_GUARD_MODE"] = "block"
+os.environ["EVA_LOCAL_ALLOW_LAN"] = "0"
+
+from fastapi import HTTPException
+import pytest
+
+from src import agent_service as service
+from src.deep_learning.registry import DeepLearningRegistry
+
+
+@pytest.fixture
+def registry(tmp_path, monkeypatch):
+    store = DeepLearningRegistry(tmp_path / "agent-api-security.sqlite3")
+    monkeypatch.setattr(service, "_get_agent_registry", lambda: store)
+    monkeypatch.setattr(service, "jobs", {})
+    yield store
+    store.close()
+
+
+def _create_owned_job(registry, *, job_id="owned-job", owner="alice", status="done"):
+    registry.create_agent_job(
+        job_id, "inspect project", str(Path(__file__).resolve().parents[1]),
+        owner_actor_id=owner,
+    )
+    registry.update_agent_job(job_id, status=status)
+
+
+def _assert_not_found(call, *args):
+    with pytest.raises(HTTPException) as error:
+        call(*args)
+    assert error.value.status_code == 404
+
+
+def test_status_route_hides_foreign_actor_jobs(registry):
+    _create_owned_job(registry)
+
+    _assert_not_found(service.status, "owned-job", "bob")
+    assert service.status("owned-job", "alice")["status"] == "done"
+
+
+def test_approval_route_rejects_foreign_actor_before_persisting(registry):
+    _create_owned_job(registry, status="waiting_approval")
+    service.jobs["owned-job"] = {
+        "status": "waiting_approval",
+        "owner_actor_id": "alice",
+        "approval_lock": threading.Lock(),
+        "event": threading.Event(),
+        "approved": False,
+    }
+
+    _assert_not_found(service.approve, "owned-job", True, "bob")
+    job = registry.get_agent_job("owned-job", owner_actor_id="alice")
+    assert job["status"] == "waiting_approval"
+    assert job["approved"] is None
+    assert registry.list_agent_approval_events("owned-job") == []
+
+    assert service.approve("owned-job", True, "alice") == {"ok": True}
+    assert registry.get_agent_job(
+        "owned-job", owner_actor_id="alice"
+    )["approved"] is True
+
+
+@pytest.mark.parametrize(
+    "route",
+    [service.approval_audit, service.permission_denials],
+)
+def test_audit_routes_hide_foreign_actor_jobs(registry, route):
+    _create_owned_job(registry)
+    _assert_not_found(route, "owned-job", "bob")
+
+
+def test_audit_routes_return_only_owner_scoped_job_events(registry):
+    _create_owned_job(registry)
+    registry.append_agent_approval_event(
+        "owned-job", decision=True, actor_id="alice"
+    )
+    approval = service.approval_audit("owned-job", "alice")
+    assert len(approval["events"]) == 1
+    assert approval["events"][0]["actor_id"] == "alice"
+
+    registry.append_agent_permission_denial(
+        "owned-job", actor_id="alice",
+        required_permissions=["delete"], missing_permissions=["delete"],
+    )
+    denials = service.permission_denials("owned-job", "alice")
+    assert len(denials["events"]) == 1
+    assert denials["events"][0]["actor_id"] == "alice"
