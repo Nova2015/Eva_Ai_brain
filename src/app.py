@@ -3751,6 +3751,11 @@ class MemoryV2UserRequest(BaseModel):
     user_id: str = "user_001"
 
 
+class MemoryV2MigrationRequest(BaseModel):
+    # Preview only unless an administrator explicitly sets dry_run=false.
+    dry_run: bool = True
+
+
 class MemoryV2ValidateRequest(BaseModel):
     user_id: str = "user_001"
     validation_status: str = "user_confirmed"
@@ -7480,6 +7485,43 @@ async def forget_all_memory(req: MemoryV2UserRequest, current_user: str = Depend
         metadata=result,
     )
     return {"ok": True, **result}
+
+@app.post("/admin/memory-v2/migrate")
+async def migrate_memory_v2_legacy_data(
+    req: MemoryV2MigrationRequest,
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    """Admin-only, explicit V1-to-V2 migration. Defaults to a read-only preview."""
+    manager = get_memory_v2()
+    if not manager:
+        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
+
+    try:
+        report = manager.migrate_legacy_data(dry_run=req.dry_run)
+    except Exception as exc:
+        logger.exception("Memory V1-to-V2 migration failed")
+        _log_analytics(
+            user_id=str(admin.get("sub") or "admin"),
+            feature="memory",
+            action="memory_v2_migration_failed",
+            status="error",
+            metadata={"dry_run": req.dry_run, "error_type": type(exc).__name__},
+        )
+        raise HTTPException(status_code=500, detail="Memory migration failed") from exc
+
+    # Database paths are intentionally omitted from the API response.
+    safe_report = {
+        key: value for key, value in report.items()
+        if key not in {"source_db", "destination_db"}
+    }
+    _log_analytics(
+        user_id=str(admin.get("sub") or "admin"),
+        feature="memory",
+        action="memory_v2_migration_preview" if req.dry_run else "memory_v2_migration_executed",
+        metadata=safe_report,
+    )
+    return {"ok": True, "migration": safe_report}
+
 
 @app.get("/memory/{user_id}")
 async def get_memory_endpoint(user_id: str, current_user: str = Depends(get_current_user)):
