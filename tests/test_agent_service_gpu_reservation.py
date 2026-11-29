@@ -143,8 +143,9 @@ def test_agent_service_uses_private_durable_registry_and_restart_recovery():
     source = SOURCE.read_text(encoding="utf-8")
     assert "from .deep_learning.registry import DeepLearningRegistry" in source
     assert "registry.recover_interrupted_agent_jobs()" in source
-    assert "create_agent_job(" in source\n    assert "owner_actor_id=actor_id" in source
-    assert "_get_agent_registry().get_agent_job(job_id)" in source
+    assert "create_agent_job(" in source
+    assert "owner_actor_id=actor_id" in source
+    assert "_get_agent_registry().get_agent_job(job_id, owner_actor_id=actor_id)" in source
     assert "_get_agent_registry().update_agent_job(" in source
 
 
