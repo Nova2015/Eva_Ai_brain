@@ -738,24 +738,48 @@ def clear_conversation_history(user_id: str) -> int:
 
 
 def get_facts(user_id: str) -> dict:
-    """Return the legacy-compatible structured facts for one user."""
+    """Return V2 facts overlaid on legacy V1 facts without requiring migration."""
     if not user_id:
         return {}
+    import json
     init_memory_db()
+    destination_path = Path(DB_PATH).expanduser().resolve()
+    legacy_path = Path(LEGACY_DB_PATH).expanduser().resolve()
     conn = _connect()
     try:
+        result = {}
         row = conn.execute(
             "SELECT facts FROM user_facts WHERE user_id = ?",
             (user_id,),
         ).fetchone()
-        if not row:
-            return {}
-        import json
-        try:
-            value = json.loads(row["facts"])
-        except (TypeError, ValueError):
-            return {}
-        return value if isinstance(value, dict) else {}
+        if legacy_path != destination_path and legacy_path.is_file():
+            legacy_conn = sqlite3.connect(legacy_path.as_uri() + "?mode=ro", uri=True)
+            legacy_conn.row_factory = sqlite3.Row
+            try:
+                table = legacy_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_facts'"
+                ).fetchone()
+                if table:
+                    legacy_row = legacy_conn.execute(
+                        "SELECT facts FROM user_facts WHERE user_id = ?", (user_id,)
+                    ).fetchone()
+                    if legacy_row:
+                        try:
+                            legacy_value = json.loads(legacy_row["facts"])
+                            if isinstance(legacy_value, dict):
+                                result.update(legacy_value)
+                        except (TypeError, ValueError):
+                            pass
+            finally:
+                legacy_conn.close()
+        if row:
+            try:
+                v2_value = json.loads(row["facts"])
+                if isinstance(v2_value, dict):
+                    result.update(v2_value)
+            except (TypeError, ValueError):
+                pass
+        return result
     finally:
         conn.close()
 
