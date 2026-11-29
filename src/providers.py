@@ -532,7 +532,11 @@ def _call_eva_local(messages: List[Dict[str, str]], model: str,
             continue
         print(f"[EVA LOCAL DEBUG] trying machine={cfg.get('machine')} base_url={cfg.get('base_url')!r} model={cfg.get('model')!r}")
         try:
-            return _call_eva_local_machine(cfg, messages, max_tokens, temperature, workload=workload)
+            if workload == "interactive_inference":
+                return _call_eva_local_machine(cfg, messages, max_tokens, temperature)
+            return _call_eva_local_machine(
+                cfg, messages, max_tokens, temperature, workload=workload
+            )
         except Exception as exc:
             print(f"[EVA LOCAL RAW ERROR - OUTER] {type(exc).__name__}: {exc}")
             errors.append(cfg["machine"] + ": " + classify_error(exc))
