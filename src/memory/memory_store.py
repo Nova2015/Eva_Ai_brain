@@ -841,7 +841,10 @@ def clear_legacy_user_data(user_id: str) -> dict:
     """
     if not user_id:
         return {"history_deleted": 0, "facts_deleted": 0}
-    legacy_path = Path(LEGACY_DB_PATH).expanduser().resolve()
+    configured_legacy_path = Path(LEGACY_DB_PATH).expanduser()
+    if configured_legacy_path.is_symlink():
+        raise ValueError("Refusing to clear legacy memory through a symbolic link")
+    legacy_path = configured_legacy_path.resolve()
     destination_path = Path(DB_PATH).expanduser().resolve()
     if not legacy_path.is_file():
         return {"history_deleted": 0, "facts_deleted": 0}
