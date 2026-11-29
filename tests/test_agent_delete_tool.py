@@ -243,3 +243,33 @@ def test_delete_fails_closed_when_attempted_registry_audit_cannot_persist(tmp_pa
     assert len(audit_events) == 1
     assert b'"outcome": "attempted"' in audit_events[0]
 
+
+
+def test_delete_fails_closed_when_local_attempted_audit_cannot_be_written(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "private-backups"
+    workspace.mkdir()
+    backup.mkdir()
+    original_write = _FakeStorage.atomic_write
+
+    def fail_local_audit(self, path, payload, replace=False):
+        if self.root == str(backup) and path.startswith("audit/"):
+            raise OSError("local audit storage unavailable")
+        return original_write(self, path, payload, replace=replace)
+
+    monkeypatch.setattr(_FakeStorage, "atomic_write", fail_local_audit)
+    monkeypatch.setattr(
+        agent_file_audit,
+        "_append_registry_audit",
+        lambda **event: pytest.fail("registry must not be called when local audit fails"),
+    )
+    executor = delete_tool.EVADeleteFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-delete-local-audit-failure", actor_id="alice",
+    )
+
+    with pytest.raises(OSError, match="local audit storage unavailable"):
+        executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
+
+    assert _FakeStorage.source_deleted is False
+    assert not any(path.endswith(".backup") for path in _FakeStorage.files)
