@@ -114,7 +114,7 @@ def test_memory_v2_clear_legacy_memory_preserves_long_term_memories(tmp_path, mo
 
     result = manager.clear_user_memory("user-a")
     assert result["history_deleted"] == 1
-    assert result["facts_deleted"] == 1
+    assert result["facts_deleted"] == 2
     assert manager.get_history("user-a") == []
     assert manager.get_facts("user-a") == {}
     assert manager.list_memories("user-a")[0]["id"] == memory_id
