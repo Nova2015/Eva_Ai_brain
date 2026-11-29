@@ -50,6 +50,8 @@ def _prepare_backup(backup_root, backup_id="a" * 32, path="cad/part.step", paylo
         "sha256": digest,
         "size_bytes": len(payload),
         "created_at": "2026-11-29T12:00:00+00:00",
+        "created_by_job_id": "job-delete-source",
+        "created_by_actor_id": "alice",
     }
     _FakeStorage.files[(str(backup_root), backup_id + ".json")] = json.dumps(manifest).encode()
     _FakeStorage.files[(str(backup_root), backup_id + ".backup")] = payload
@@ -329,6 +331,24 @@ def test_restore_fails_closed_when_local_attempted_audit_cannot_be_written(tmp_p
     )
 
     with pytest.raises(OSError, match="local audit storage unavailable"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert (str(workspace), "cad/part.step") not in _FakeStorage.files
+
+
+def test_restore_rejects_backup_created_by_another_actor(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "7" * 32
+    _prepare_backup(backup, backup_id)
+    executor = restore_tool.EVARestoreFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-restore-mallory", actor_id="mallory",
+    )
+
+    with pytest.raises(RuntimeError, match="manifest failed validation"):
         executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
 
     assert (str(workspace), "cad/part.step") not in _FakeStorage.files
