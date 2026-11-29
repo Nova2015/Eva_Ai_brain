@@ -142,19 +142,27 @@ def run_agent(job_id: str, task: str):
             if (conv.state.execution_status
                     == ConversationExecutionStatus.WAITING_FOR_CONFIRMATION):
                 pending = ConversationState.get_unmatched_actions(conv.state.events)
-                job["pending"] = [
-                    {"tool": a.tool_name,
-                     "summary": a.summary,
-                     "action": str(a.action)}  # full, kapleli nahi
-                    for a in pending
-                ]
-                job["approved"] = False
-                job["event"].clear()
-                job["status"] = "waiting_approval"
+                with job["approval_lock"]:
+                    # Clear before publishing the waiting state so an immediate
+                    # approval cannot be lost between status publication and wait().
+                    job["event"].clear()
+                    job["approved"] = False
+                    job["pending"] = [
+                        {"tool": a.tool_name,
+                         "summary": a.summary,
+                         "action": str(a.action)}
+                        for a in pending
+                    ]
+                    job["status"] = "waiting_approval"
+
                 got_answer = job["event"].wait(timeout=APPROVAL_TIMEOUT)
-                job["pending"] = []
-                if not got_answer or not job["approved"]:
-                    conv.reject_pending_actions("User rejected the actions")
+                with job["approval_lock"]:
+                    approved = got_answer and job["approved"]
+                    if not got_answer and job["status"] == "waiting_approval":
+                        job["status"] = "approval_timeout"
+                    job["pending"] = []
+                if not approved:
+                    conv.reject_pending_actions("User rejected or approval timed out")
                     continue
 
             job["status"] = "running"
@@ -196,8 +204,8 @@ def start(request: AgentRunRequest):
 
     job_id = uuid.uuid4().hex[:8]
     jobs[job_id] = {"status": "running", "pending": [], "approved": False,
-                    "event": threading.Event(), "log": [],
-                    "counts": Counter(), "workspace": workspace}
+                    "event": threading.Event(), "approval_lock": threading.Lock(),
+                    "log": [], "counts": Counter(), "workspace": workspace}
     threading.Thread(target=run_agent, args=(job_id, task), daemon=True).start()
     return {"job_id": job_id}
 
@@ -216,8 +224,12 @@ def approve(job_id: str, ok: bool):
     job = jobs.get(job_id)
     if not job or job["status"] != "waiting_approval":
         raise HTTPException(400, "nothing to approve")
-    job["approved"] = ok
-    job["event"].set()
+    with job["approval_lock"]:
+        if job["status"] != "waiting_approval":
+            raise HTTPException(409, "approval is no longer pending")
+        job["approved"] = ok
+        job["status"] = "approval_received"
+        job["event"].set()
     return {"ok": True}
 
 
