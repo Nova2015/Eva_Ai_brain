@@ -84,6 +84,11 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
             with SecureStorageDirectory(self.backup_root, create_missing=True) as backup:
                 backup.ensure_directory_tree(date_prefix)
                 backup.atomic_write(backup_relative, payload, replace=False)
+                backed_up = backup.read_bytes(
+                    backup_relative, max_bytes=_MAX_DELETE_BACKUP_BYTES
+                )
+                if hashlib.sha256(backed_up).hexdigest() != digest:
+                    raise RuntimeError("Backup verification failed; source file was not deleted.")
                 manifest = {
                     "backup_id": backup_id,
                     "relative_path": relative,
@@ -131,6 +136,12 @@ class EVADeleteFileTool(ToolDefinition[EVADeleteFileAction, EVADeleteFileObserva
             raise RuntimeError(
                 "EVA_AGENT_DELETE_ROOT must match the active agent workspace."
             )
+        backup_candidate = Path(backup_root).expanduser().resolve(strict=False)
+        try:
+            if os.path.commonpath([str(workspace), str(backup_candidate)]) == str(workspace):
+                raise RuntimeError("Delete backup root must be outside the active workspace.")
+        except ValueError:
+            pass
         return [
             cls(
                 description=(
