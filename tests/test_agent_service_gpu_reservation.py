@@ -75,3 +75,25 @@ def test_agent_conversation_and_tools_run_outside_gpu_reservation():
         and node.func.id == "EVAGPUReservedLLM"
     ]
     assert len(llm_constructors) == 1
+
+
+
+def test_agent_approval_wait_clears_event_before_publishing_waiting_state():
+    source = SOURCE.read_text(encoding="utf-8")
+    lock_block = source.index('with job["approval_lock"]:', source.index("def run_agent"))
+    clear_event = source.index('job["event"].clear()', lock_block)
+    publish_wait = source.index('job["status"] = "waiting_approval"', lock_block)
+    wait_call = source.index('job["event"].wait(timeout=APPROVAL_TIMEOUT)', publish_wait)
+    assert lock_block < clear_event < publish_wait < wait_call
+
+
+def test_agent_approval_is_single_use_and_synchronized():
+    source = SOURCE.read_text(encoding="utf-8")
+    approve_start = source.index("def approve(")
+    approve_end = source.index("\n\n@router.get", approve_start)
+    approve_source = source[approve_start:approve_end]
+    assert 'with job["approval_lock"]:' in approve_source
+    assert 'job["status"] != "waiting_approval"' in approve_source
+    assert 'job["status"] = "approval_received"' in approve_source
+    assert 'job["event"].set()' in approve_source
+    assert '"approval_lock": threading.Lock()' in source
