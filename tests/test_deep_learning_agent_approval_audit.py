@@ -82,7 +82,9 @@ def test_job_retention_preserves_jobs_with_immutable_approval_history(tmp_path):
 def test_agent_approval_state_and_audit_commit_atomically(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "agent-audit-atomic.sqlite3")
     job_id = _job(registry)
+    assert registry.get_agent_job(job_id)["owner_actor_id"] == "authenticated_agent_api_key"
     registry.update_agent_job(job_id, status="waiting_approval")
+    assert registry.get_agent_job(job_id)["status"] == "waiting_approval"
 
     event = registry.record_agent_approval(
         job_id, decision=True, actor_id="authenticated_agent_api_key"
@@ -97,7 +99,9 @@ def test_agent_approval_state_and_audit_commit_atomically(tmp_path):
 def test_agent_approval_audit_failure_rolls_back_job_state(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "agent-audit-rollback.sqlite3")
     job_id = _job(registry)
+    assert registry.get_agent_job(job_id)["owner_actor_id"] == "authenticated_agent_api_key"
     registry.update_agent_job(job_id, status="waiting_approval")
+    assert registry.get_agent_job(job_id)["status"] == "waiting_approval"
     with registry.connect() as conn:
         conn.execute(
             """CREATE TRIGGER reject_test_approval_audit
