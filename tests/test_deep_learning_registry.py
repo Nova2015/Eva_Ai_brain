@@ -1190,3 +1190,59 @@ def test_model_lifecycle_history_isolated_by_owner_and_workspace(tmp_path, monke
     assert len(scoped_events) == 1
     assert scoped_events[0]["actor_id"] == "alice"
     assert scoped_events[0]["action"] == "approve"
+
+
+
+def test_agent_job_registry_persists_private_job_state_across_instances(tmp_path):
+    db_path = tmp_path / "agent-jobs.sqlite3"
+    first = DeepLearningRegistry(db_path)
+    first.create_agent_job("agent-job-001", "Inspect the local CAD project", str(tmp_path))
+    first.update_agent_job(
+        "agent-job-001", status="waiting_approval",
+        pending=[{"tool": "terminal", "summary": "Run tests", "action": "pytest -q"}],
+        counts={"ActionEvent": 1}, log=["Approval requested"],
+    )
+    first.close()
+
+    second = DeepLearningRegistry(db_path)
+    job = second.get_agent_job("agent-job-001")
+    assert job["task"] == "Inspect the local CAD project"
+    assert job["workspace"] == str(tmp_path)
+    assert job["status"] == "waiting_approval"
+    assert job["pending"] == [
+        {"tool": "terminal", "summary": "Run tests", "action": "pytest -q"}
+    ]
+    assert job["counts"] == {"ActionEvent": 1}
+    assert job["log"] == ["Approval requested"]
+    second.close()
+
+
+def test_agent_job_restart_recovery_fails_closed_on_pending_approval(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "agent-recovery.sqlite3")
+    registry.create_agent_job("agent-job-002", "Review source", str(tmp_path))
+    registry.update_agent_job(
+        "agent-job-002", status="waiting_approval",
+        pending=[{"tool": "terminal", "summary": "Delete files", "action": "rm -rf"}],
+    )
+    assert registry.recover_interrupted_agent_jobs() == 1
+    recovered = registry.get_agent_job("agent-job-002")
+    assert recovered["status"] == "interrupted"
+    assert recovered["pending"] == []
+    assert recovered["approved"] is False
+    assert recovered["error_code"] == "service_restart"
+    registry.close()
+
+
+def test_agent_job_registry_rejects_invalid_status_and_unbounded_payloads(tmp_path):
+    import pytest
+
+    registry = DeepLearningRegistry(tmp_path / "agent-validation.sqlite3")
+    registry.create_agent_job("agent-job-003", "Task", str(tmp_path))
+    with pytest.raises(ValueError, match="Invalid agent job status"):
+        registry.update_agent_job("agent-job-003", status="approved_without_user")
+    with pytest.raises(ValueError, match="Invalid pending agent actions"):
+        registry.update_agent_job(
+            "agent-job-003", status="waiting_approval",
+            pending=[{} for _ in range(101)],
+        )
+    registry.close()
