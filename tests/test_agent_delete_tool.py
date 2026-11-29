@@ -42,7 +42,7 @@ class _FakeStorage:
     def delete_file(self, path, expected_identity):
         assert path == "models/part.step"
         assert expected_identity == ("device", 123)
-        self.source_deleted = True
+        type(self).source_deleted = True
 
 
 @pytest.fixture(autouse=True)
