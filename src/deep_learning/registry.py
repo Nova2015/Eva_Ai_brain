@@ -87,7 +87,7 @@ class DeepLearningRegistry:
     _REGISTRY_TABLES = {
         'dl_datasets', 'dl_training_jobs', 'dl_models',
         'dl_artifact_cleanup_claims', 'dl_model_lifecycle_events', 'dl_gpu_queue',
-        'agent_jobs',
+        'agent_jobs', 'agent_approval_audit',
     }
 
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
