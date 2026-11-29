@@ -301,3 +301,34 @@ def test_restore_fails_closed_when_attempted_registry_audit_cannot_persist(tmp_p
     assert len(audit_events) == 1
     assert b'"outcome": "attempted"' in audit_events[0]
 
+
+
+def test_restore_fails_closed_when_local_attempted_audit_cannot_be_written(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "8" * 32
+    _prepare_backup(backup, backup_id)
+    original_write = _FakeStorage.atomic_write
+
+    def fail_local_audit(self, path, payload, replace=False):
+        if self.root == str(backup) and path.startswith("audit/"):
+            raise OSError("local audit storage unavailable")
+        return original_write(self, path, payload, replace=replace)
+
+    monkeypatch.setattr(_FakeStorage, "atomic_write", fail_local_audit)
+    monkeypatch.setattr(
+        agent_file_audit,
+        "_append_registry_audit",
+        lambda **event: pytest.fail("registry must not be called when local audit fails"),
+    )
+    executor = restore_tool.EVARestoreFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-restore-local-audit-failure", actor_id="alice",
+    )
+
+    with pytest.raises(OSError, match="local audit storage unavailable"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert (str(workspace), "cad/part.step") not in _FakeStorage.files
