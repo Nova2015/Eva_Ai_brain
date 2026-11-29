@@ -1,4 +1,4 @@
-import os, subprocess, threading, uuid, hmac
+import os, subprocess, threading, uuid, hmac, json
 from pathlib import Path
 from dotenv import load_dotenv
 from collections import Counter
@@ -73,7 +73,20 @@ router = APIRouter()
 WORKSPACE = os.path.realpath(env("AGENT_WORKSPACE"))
 if not os.path.isdir(WORKSPACE):
     raise RuntimeError(f"Agent workspace does not exist: {WORKSPACE}")
-AGENT_KEY = env("AGENT_API_KEY")
+AGENT_KEY = os.getenv("AGENT_API_KEY", "").strip()
+_raw_agent_keys = os.getenv("AGENT_API_KEYS_JSON", "").strip()
+try:
+    _AGENT_API_KEYS = json.loads(_raw_agent_keys) if _raw_agent_keys else {}
+except json.JSONDecodeError as exc:
+    raise RuntimeError("AGENT_API_KEYS_JSON must be a valid JSON object") from exc
+if not isinstance(_AGENT_API_KEYS, dict) or any(
+    not isinstance(actor, str) or not actor.strip() or len(actor) > 128
+    or not isinstance(secret, str) or not secret
+    for actor, secret in _AGENT_API_KEYS.items()
+):
+    raise RuntimeError("AGENT_API_KEYS_JSON must map actor IDs to non-empty API keys")
+if not _AGENT_API_KEYS and not AGENT_KEY:
+    raise RuntimeError("env var missing: AGENT_API_KEY or AGENT_API_KEYS_JSON")
 MAX_STEPS = 30
 APPROVAL_TIMEOUT = 600
 MAX_ACTIVE_JOBS = 4
@@ -82,9 +95,17 @@ MAX_RETAINED_JOBS = 100
 api_key_header = APIKeyHeader(name="X-Agent-Key", auto_error=False)
 
 
-def require_key(key: str | None = Depends(api_key_header)):
-    if not key or not hmac.compare_digest(key, AGENT_KEY):
-        raise HTTPException(401, "bad key")
+def require_key(key: str | None = Depends(api_key_header)) -> str:
+    """Authenticate a configured principal and return its stable audit actor ID."""
+    if key:
+        for actor_id, secret in _AGENT_API_KEYS.items():
+            if hmac.compare_digest(key, secret):
+                return actor_id
+        # Backward compatibility: the legacy shared key has one explicit,
+        # non-personal principal and must not masquerade as an individual user.
+        if AGENT_KEY and hmac.compare_digest(key, AGENT_KEY):
+            return "legacy_shared_agent_api_key"
+    raise HTTPException(401, "bad key")
 
 
 jobs = {}
@@ -320,7 +341,11 @@ def status(job_id: str):
 
 
 @router.post("/agent/approve/{job_id}", dependencies=[Depends(require_key)])
-def approve(job_id: str, ok: bool):
+def approve(
+    job_id: str,
+    ok: bool,
+    actor_id: str = Depends(require_key),
+):
     job = jobs.get(job_id)
     if not job or job["status"] != "waiting_approval":
         raise HTTPException(400, "nothing to approve")
@@ -329,9 +354,10 @@ def approve(job_id: str, ok: bool):
             raise HTTPException(409, "approval is no longer pending")
         try:
             # State transition and immutable audit entry share one SQLite transaction.
-            # The current API authenticates one shared key, not an individual user.
+            # The authenticated principal is recorded in the same transaction
+            # as the approval decision, before any worker action is released.
             _get_agent_registry().record_agent_approval(
-                job_id, decision=ok, actor_id="authenticated_agent_api_key"
+                job_id, decision=ok, actor_id=actor_id
             )
         except Exception:
             # Never release a tool action unless both state and audit are durable.
