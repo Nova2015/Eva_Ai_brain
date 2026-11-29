@@ -78,6 +78,32 @@ def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_p
 
 
 
+
+def test_delete_keeps_local_completed_audit_if_registry_completion_write_fails(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "private-backups"
+    workspace.mkdir()
+    backup.mkdir()
+
+    def fail_completed(**event):
+        if event["outcome"] == "completed":
+            raise RuntimeError("completion registry unavailable")
+
+    monkeypatch.setattr(agent_file_audit, "_append_registry_audit", fail_completed)
+    executor = delete_tool.EVADeleteFileExecutor(
+        str(workspace), str(backup), job_id="job-delete-completion-failure", actor_id="alice"
+    )
+
+    with pytest.raises(RuntimeError, match="completion registry unavailable"):
+        executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
+
+    assert _FakeStorage.source_deleted is True
+    audit_events = [value for path, value in _FakeStorage.files.items() if path.startswith("audit/")]
+    assert len(audit_events) == 2
+    assert any(b'"outcome": "attempted"' in value for value in audit_events)
+    assert any(b'"outcome": "completed"' in value for value in audit_events)
+
+
 def test_delete_persists_authenticated_audit_to_real_registry(tmp_path, monkeypatch):
     from src.deep_learning.registry import DeepLearningRegistry
 
