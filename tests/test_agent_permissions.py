@@ -77,13 +77,13 @@ def test_registry_accepts_permission_denied_terminal_status():
 
 
 
-def test_dedicated_delete_tool_requires_delete_only():
+def test_dedicated_delete_tool_requires_source_read_backup_write_and_delete():
     assert required_permissions("eva_delete_file_tool", {"path": "models/part.step"}) == {
-        "delete"
+        "read", "write", "delete"
     }
 
 
-def test_dedicated_restore_tool_requires_write_only():
+def test_dedicated_restore_tool_requires_backup_read_and_destination_write():
     assert required_permissions("eva_restore_file_tool", {"backup_id": "a" * 32}) == {
-        "write"
+        "read", "write"
     }
