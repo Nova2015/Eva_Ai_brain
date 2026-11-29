@@ -164,4 +164,4 @@ def test_http_approval_route_authenticates_and_records_owner_decision(registry):
     events = registry.list_agent_approval_events("owned-job")
     assert len(events) == 1
     assert events[0]["actor_id"] == "alice"
-\n
+
