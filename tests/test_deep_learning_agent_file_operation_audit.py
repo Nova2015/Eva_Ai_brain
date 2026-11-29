@@ -131,3 +131,51 @@ def test_job_retention_preserves_jobs_with_file_operation_audit(tmp_path):
     assert len(registry.list_agent_file_operation_audit(
         "file-job-000", owner_actor_id="legacy_shared_agent_api_key"
     )) == 1
+
+
+
+def test_file_operation_audit_api_is_authenticated_and_owner_scoped(tmp_path, monkeypatch):
+    import importlib
+    import os
+
+    monkeypatch.setenv("AGENT_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("AGENT_API_KEYS_JSON", '{"alice":"alice-secret","mallory":"mallory-secret"}')
+    monkeypatch.delenv("AGENT_API_KEY", raising=False)
+    service = importlib.import_module("src.agent_service")
+
+    registry = DeepLearningRegistry(tmp_path / "file-audit-api.sqlite3")
+    registry.create_agent_job(
+        "api-owned-job", "inspect workspace", str(tmp_path),
+        owner_actor_id="alice",
+    )
+    registry.append_agent_file_operation_audit(
+        "api-owned-job", actor_id="alice", operation="delete",
+        backup_id="e" * 32, sha256="f" * 64, outcome="attempted",
+    )
+    registry.append_agent_file_operation_audit(
+        "api-owned-job", actor_id="alice", operation="delete",
+        backup_id="e" * 32, sha256="f" * 64, outcome="completed",
+    )
+    monkeypatch.setattr(service, "_get_agent_registry", lambda: registry)
+
+    assert service.require_key("alice-secret") == "alice"
+    assert service.file_operation_audit(
+        "api-owned-job", actor_id=service.require_key("alice-secret")
+    )["events"] == registry.list_agent_file_operation_audit(
+        "api-owned-job", owner_actor_id="alice"
+    )
+
+    with pytest.raises(Exception) as denied:
+        service.file_operation_audit(
+            "api-owned-job", actor_id=service.require_key("mallory-secret")
+        )
+    assert getattr(denied.value, "status_code", None) == 404
+
+    with pytest.raises(Exception) as unauthenticated:
+        service.require_key(None)
+    assert getattr(unauthenticated.value, "status_code", None) == 401
+
+    with pytest.raises(Exception) as missing:
+        service.file_operation_audit("missing-job", actor_id="alice")
+    assert getattr(missing.value, "status_code", None) == 404
+    registry.close()
