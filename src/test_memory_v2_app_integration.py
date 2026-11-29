@@ -190,10 +190,18 @@ def test_migration_preview_does_not_initialize_memory_manager():
         and node.test.value.id == "req"
         and node.test.attr == "dry_run"
     )
-    called = {
+    preview_calls = {
         child.func.id
-        for child in ast.walk(preview_branch)
+        for statement in preview_branch.body
+        for child in ast.walk(statement)
         if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
     }
-    assert "preview_legacy_data" in called
-    assert "get_memory_v2" not in called
+    fallback_calls = {
+        child.func.id
+        for statement in preview_branch.orelse
+        for child in ast.walk(statement)
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+    }
+    assert "preview_legacy_data" in preview_calls
+    assert "get_memory_v2" not in preview_calls
+    assert "get_memory_v2" in fallback_calls
