@@ -244,10 +244,16 @@ def diff(job_id: str):
     workspace = job["workspace"]
 
     def git(*args):
-        return subprocess.run(
-            ["git", *args], cwd=workspace,
-            capture_output=True, text=True
-        ).stdout
+        try:
+            result = subprocess.run(
+                ["git", *args], cwd=workspace,
+                capture_output=True, text=True, timeout=15, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise HTTPException(503, "Workspace Git operation is unavailable")
+        if result.returncode != 0:
+            raise HTTPException(503, "Unable to read workspace Git state")
+        return result.stdout
 
     return {"status": git("status", "--short"), "diff": git("diff")}
 app = FastAPI()
