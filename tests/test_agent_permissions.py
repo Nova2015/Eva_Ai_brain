@@ -1,0 +1,53 @@
+import pytest
+
+from src.agent_permissions import (
+    ACTOR_PERMISSIONS,
+    _load_permissions,
+    missing_permissions,
+    required_permissions,
+)
+
+
+def test_file_editor_view_requires_read_only():
+    assert required_permissions("file_editor", {"command": "view"}) == {"read"}
+
+
+@pytest.mark.parametrize("command", ["create", "str_replace", "insert", "undo_edit"])
+def test_file_editor_mutations_require_write(command):
+    assert required_permissions("file_editor", {"command": command}) == {"write"}
+
+
+def test_terminal_requires_all_capabilities_because_shell_is_unrestricted():
+    assert required_permissions("terminal", {"command": "echo safe"}) == {
+        "read", "write", "execute", "delete"
+    }
+
+
+def test_unknown_tool_or_action_fails_closed():
+    assert required_permissions("unknown_tool", {}) == {
+        "read", "write", "execute", "delete"
+    }
+    assert required_permissions("file_editor", {"command": "unknown"}) == {
+        "read", "write", "execute", "delete"
+    }
+
+
+def test_unconfigured_actor_has_no_grants():
+    assert missing_permissions("not-configured", frozenset({"read"})) == {"read"}
+
+
+def test_actor_grants_are_case_normalized():
+    grants = _load_permissions('{"agent-a": ["READ", "write"]}')
+    assert grants["agent-a"] == {"read", "write"}
+
+
+@pytest.mark.parametrize("raw", [
+    "[]",
+    '{" actor ": ["read"]}',
+    '{"actor": "read"}',
+    '{"actor": ["read", "read"]}',
+    '{"actor": ["admin"]}',
+])
+def test_invalid_permission_configuration_is_rejected(raw):
+    with pytest.raises(RuntimeError):
+        _load_permissions(raw)
