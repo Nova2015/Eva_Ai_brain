@@ -469,6 +469,24 @@ def permission_denials(job_id: str, actor_id: str = Depends(require_key)):
         raise HTTPException(503, "Permission denial audit storage is unavailable")
 
 
+@router.get("/agent/file-operation-audit/{job_id}")
+def file_operation_audit(job_id: str, actor_id: str = Depends(require_key)):
+    """Return minimal delete/restore audit metadata for the authenticated job owner."""
+    try:
+        registry = _get_agent_registry()
+        if registry.get_agent_job(job_id, owner_actor_id=actor_id) is None:
+            raise HTTPException(404, "job not found")
+        return {
+            "events": registry.list_agent_file_operation_audit(
+                job_id, owner_actor_id=actor_id
+            )
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "File operation audit storage is unavailable")
+
+
 @router.get("/agent/diff/{job_id}")
 def diff(job_id: str, actor_id: str = Depends(require_key)):
     job = jobs.get(job_id)
