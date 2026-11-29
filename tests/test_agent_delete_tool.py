@@ -41,9 +41,10 @@ class _FakeStorage:
         assert replace is False
         self.files[path] = payload
 
-    def delete_file(self, path, expected_identity):
+    def delete_file(self, path, expected_identity, expected_sha256=None):
         assert path == "models/part.step"
         assert expected_identity == ("device", 123)
+        assert expected_sha256 == hashlib.sha256(b"verified CAD data").hexdigest()
         type(self).source_deleted = True
 
 
