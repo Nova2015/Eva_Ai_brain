@@ -7512,6 +7512,8 @@ async def migrate_memory_v2_legacy_data(
             if not manager:
                 raise HTTPException(status_code=503, detail="Memory V2 unavailable")
             report = manager.migrate_legacy_data(dry_run=False)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Memory V1-to-V2 migration failed")
         _log_analytics(
