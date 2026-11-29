@@ -235,6 +235,21 @@ def test_diff_route_hides_foreign_actor_workspace(registry, monkeypatch):
 
 
 
+def test_agent_worker_rejects_workspace_directory_replacement(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    job = {
+        "workspace": str(workspace),
+        "workspace_identity": service._workspace_identity(str(workspace)),
+    }
+
+    workspace.rename(tmp_path / "original-workspace")
+    workspace.mkdir()
+
+    with pytest.raises(RuntimeError, match="workspace identity changed"):
+        service._assert_job_workspace_identity(job)
+
+
 def test_diff_route_rejects_workspace_directory_replacement(registry, monkeypatch, tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
