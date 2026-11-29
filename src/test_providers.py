@@ -1305,3 +1305,37 @@ def test_the_cloud_clients_keep_their_own_retry_policy(monkeypatch):
     providers._call_openai(MSG, "gpt-4o-mini", 16, None)
     assert "max_retries" not in Client.last_kwargs
     assert "timeout" not in Client.last_kwargs
+
+
+
+def test_local_dispatch_can_select_rag_gpu_priority(monkeypatch):
+    from contextlib import contextmanager
+    from src.deep_learning import gpu_coordinator
+
+    reservations = []
+
+    @contextmanager
+    def reservation(**kwargs):
+        reservations.append(kwargs)
+        yield
+
+    monkeypatch.setattr(gpu_coordinator, "gpu_resource_reservation", reservation)
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+
+    class Completions:
+        def create(self, **kwargs):
+            return _FakeCompletion("RAG-ANSWER")
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.chat = types.SimpleNamespace(completions=Completions())
+
+    fake = types.ModuleType("openai")
+    fake.OpenAI = Client
+    monkeypatch.setitem(sys.modules, "openai", fake)
+
+    result = providers.dispatch(
+        "local", MSG, model="local-model", gpu_workload="rag_inference"
+    )
+    assert result == "RAG-ANSWER"
+    assert reservations == [{"workload": "rag_inference"}]
