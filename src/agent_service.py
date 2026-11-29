@@ -74,10 +74,13 @@ jobs = {}
 
 
 def _run_local_llm_step(operation, *args, **kwargs):
-    """Serialize one OpenHands local-model step with EVA's shared GPU queue.
+    """Run one OpenHands SDK call while holding EVA's shared GPU slot.
 
-    The reservation is deliberately scoped to an SDK call, not approval waits
-    or tool execution, so long-running agent workflows do not monopolize GPU.
+    OpenHands' synchronous Conversation.run() may include both model requests
+    and tool execution. The SDK call boundary is the narrowest safe boundary
+    available in this integration; approval waits in run_agent() remain outside
+    the reservation. Tool execution inside Conversation.run() is therefore
+    serialized too, and may delay other GPU workloads until that call returns.
     """
     try:
         from .deep_learning.gpu_coordinator import gpu_resource_reservation
