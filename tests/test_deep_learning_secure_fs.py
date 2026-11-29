@@ -653,3 +653,50 @@ def test_delete_accepts_matching_opened_file_content_digest(secure_root):
         )
         with pytest.raises(SecureFilesystemError, match="Could not securely open file"):
             storage.read_bytes("part.step")
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX backend test")
+def test_delete_preserves_replacement_racing_atomic_quarantine_rename(
+    secure_root, monkeypatch
+):
+    import src.deep_learning.secure_fs as secure_fs_module
+    from src.deep_learning.secure_fs import IdentityMismatchError
+
+    original_payload = b"original CAD revision"
+    replacement_payload = b"replacement CAD revision"
+    with SecureStorageDirectory(secure_root) as storage:
+        storage.atomic_write("victim.step", original_payload)
+        storage.atomic_write("replacement.tmp", replacement_payload)
+        original_identity = storage.file_identity("victim.step")
+
+        original_stat = os.stat
+        race_triggered = False
+
+        def replace_after_identity_stat(path, *args, **kwargs):
+            nonlocal race_triggered
+            result = original_stat(path, *args, **kwargs)
+            if (
+                path == "victim.step"
+                and kwargs.get("dir_fd") is not None
+                and not race_triggered
+            ):
+                race_triggered = True
+                os.replace(
+                    secure_root / "replacement.tmp",
+                    secure_root / "victim.step",
+                )
+            return result
+
+        monkeypatch.setattr(
+            secure_fs_module.os, "stat", replace_after_identity_stat
+        )
+        with pytest.raises(IdentityMismatchError):
+            storage.delete_file(
+                "victim.step",
+                expected_identity=original_identity,
+                expected_sha256=hashlib.sha256(original_payload).hexdigest(),
+            )
+
+        assert race_triggered
+        assert storage.read_bytes("victim.step") == replacement_payload
+        assert not list(secure_root.glob(".secure-delete-*.tmp"))
