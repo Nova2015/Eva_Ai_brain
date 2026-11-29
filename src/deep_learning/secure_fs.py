@@ -474,8 +474,15 @@ class SecureDirectory:
         self,
         relative_path: str,
         expected_identity: FileIdentity | None = None,
+        expected_sha256: str | None = None,
     ) -> None:
-        """Delete one regular file; never follow a symlink or recurse."""
+        """Delete one regular file only when its opened-handle digest matches."""
+        if expected_sha256 is not None and (
+            not isinstance(expected_sha256, str)
+            or len(expected_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in expected_sha256)
+        ):
+            raise SecureFilesystemError("Expected SHA-256 must be lowercase hex.")
         with self._parent(relative_path) as (parent_fd, name):
             fd = os.open(
                 name,
@@ -485,27 +492,33 @@ class SecureDirectory:
             try:
                 opened = os.fstat(fd)
                 identity = self._identity_from_stat(opened)
-
                 if identity.object_type != "file":
                     raise SecureFilesystemError(
                         "delete_file only accepts regular files."
                     )
-
                 if expected_identity is not None and identity != expected_identity:
                     raise IdentityMismatchError(
                         "File identity does not match the expected identity."
                     )
-
-                current = os.stat(
-                    name,
-                    dir_fd=parent_fd,
-                    follow_symlinks=False,
-                )
+                if expected_sha256 is not None:
+                    digest = hashlib.sha256()
+                    while True:
+                        chunk = os.read(fd, 1024 * 1024)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                    after = os.fstat(fd)
+                    if self._identity_from_stat(after) != identity:
+                        raise IdentityMismatchError(
+                            "File identity changed while verifying deletion digest."
+                        )
+                    if digest.hexdigest() != expected_sha256:
+                        raise IdentityMismatchError(
+                            "File content changed after backup; deletion refused."
+                        )
+                current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
                 if self._identity_from_stat(current) != identity:
-                    raise IdentityMismatchError(
-                        "File changed before deletion."
-                    )
-
+                    raise IdentityMismatchError("File changed before deletion.")
                 os.unlink(name, dir_fd=parent_fd)
                 os.fsync(parent_fd)
             finally:
