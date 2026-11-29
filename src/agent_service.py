@@ -37,12 +37,15 @@ from openhands.sdk.tool import register_tool
 
 try:
     from .agent_delete_tool import EVADeleteFileTool
+    from .agent_restore_tool import EVARestoreFileTool
 except ImportError:
     from agent_delete_tool import EVADeleteFileTool
+    from agent_restore_tool import EVARestoreFileTool
 
-# Register EVA's dedicated delete tool; it remains disabled unless protected
-# workspace and backup roots are explicitly configured and validated.
+# Register dedicated file tools; both remain unavailable unless protected roots
+# are explicitly configured and validated for the active workspace.
 register_tool(EVADeleteFileTool.name, EVADeleteFileTool)
+register_tool(EVARestoreFileTool.name, EVARestoreFileTool)
 from openhands.sdk.conversation.state import (
     ConversationExecutionStatus,
     ConversationState,
@@ -217,6 +220,7 @@ def run_agent(job_id: str, task: str):
             and os.getenv("EVA_AGENT_DELETE_BACKUP_ROOT", "").strip()
         ):
             configured_agent_tools.append(Tool(name=EVADeleteFileTool.name))
+            configured_agent_tools.append(Tool(name=EVARestoreFileTool.name))
         agent = Agent(llm=llm, tools=configured_agent_tools)
 
         def on_event(event):
