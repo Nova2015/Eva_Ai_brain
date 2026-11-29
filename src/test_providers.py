@@ -1339,3 +1339,22 @@ def test_local_dispatch_can_select_rag_gpu_priority(monkeypatch):
     )
     assert result == "RAG-ANSWER"
     assert reservations == [{"workload": "rag_inference"}]
+
+
+
+def test_gpu_queue_timeout_does_not_mark_local_provider_unhealthy(monkeypatch):
+    from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+
+    monkeypatch.setattr(
+        providers, "failover_chain", lambda order=None: [("eva_local", "local-model")]
+    )
+
+    def timed_out(messages, model, max_tokens, temperature):
+        raise GPUReservationTimeout("GPU queue is busy")
+
+    monkeypatch.setitem(providers._ADAPTERS, "eva_local", timed_out)
+    with pytest.raises(GPUReservationTimeout, match="GPU queue is busy"):
+        providers.complete(MSG)
+
+    assert providers.status() == []
+    assert providers.eva_local_health()["requests"] == 0
