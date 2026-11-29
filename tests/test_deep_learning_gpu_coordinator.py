@@ -89,3 +89,28 @@ with gpu_resource_reservation(timeout=2):
     # os._exit bypasses Python context-manager cleanup; the OS must release it.
     with gpu_resource_reservation(timeout=1):
         pass
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["not-a-number", "nan", "inf", "0", "-1"],
+)
+def test_invalid_environment_timeout_uses_safe_default(monkeypatch, raw):
+    from src.deep_learning import gpu_coordinator
+
+    monkeypatch.setenv("EVA_GPU_RESOURCE_RESERVATION_TIMEOUT_SECONDS", raw)
+    assert gpu_coordinator._timeout_seconds() == 300.0
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
+def test_explicit_invalid_timeout_fails_before_touching_registry(
+    monkeypatch, tmp_path, timeout
+):
+    monkeypatch.setenv(
+        "EVA_DL_REGISTRY_DB",
+        str(tmp_path / "registry" / "registry.sqlite3"),
+    )
+    with pytest.raises(ValueError, match="finite and positive"):
+        with gpu_resource_reservation(timeout=timeout):
+            pytest.fail("invalid timeout must not acquire a GPU slot")
+    assert not (tmp_path / "registry").exists()
