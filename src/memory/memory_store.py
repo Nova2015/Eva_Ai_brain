@@ -963,7 +963,7 @@ def preview_legacy_data(source_db_path=None):
                 }
             report["facts_to_copy"] = (
                 sum(1 for row in legacy_facts if row[0] not in existing_users)
-                if not same_database and "user_facts" in destination_tables
+                if not same_database
                 else 0
             )
         return report
