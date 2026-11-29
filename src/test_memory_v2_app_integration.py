@@ -147,7 +147,9 @@ def test_legacy_memory_migration_route_is_admin_only_and_hides_database_paths():
         for decorator in decorator_sources
     )
     assert "Depends(require_admin)" in route_source
-    assert "manager.migrate_legacy_data(dry_run=req.dry_run)" in route_source
+    assert "if req.dry_run:" in route_source
+    assert "preview_legacy_data()" in route_source
+    assert "manager.migrate_legacy_data(dry_run=False)" in route_source
     assert '"source_db"' in route_source
     assert '"destination_db"' in route_source
     assert "if key not in" in route_source
@@ -170,3 +172,28 @@ def test_memory_migration_request_defaults_to_read_only_preview():
     assert isinstance(dry_run.value, ast.Constant)
     assert dry_run.value.value is True
 
+
+
+def test_migration_preview_does_not_initialize_memory_manager():
+    """The API preview path must bypass the manager's schema-initializing constructor."""
+    tree = _app_tree()
+    route = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "migrate_memory_v2_legacy_data"
+    )
+    preview_branch = next(
+        node for node in route.body
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Attribute)
+        and isinstance(node.test.value, ast.Name)
+        and node.test.value.id == "req"
+        and node.test.attr == "dry_run"
+    )
+    called = {
+        child.func.id
+        for child in ast.walk(preview_branch)
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+    }
+    assert "preview_legacy_data" in called
+    assert "get_memory_v2" not in called
