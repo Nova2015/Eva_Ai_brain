@@ -78,3 +78,81 @@ def test_memory_v2_forget_all_is_scoped_to_user(tmp_path, monkeypatch):
     assert manager.recent_chats("user-a") == []
     assert manager.list_memories("user-b")[0]["content"] == "B private saved memory"
     assert manager.recent_chats("user-b")[0]["message"] == "B question"
+
+
+
+def test_clear_user_memory_clears_v1_v2_history_and_facts_but_preserves_memories(
+    tmp_path, monkeypatch
+):
+    import json
+    import sqlite3
+
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    v2_path = tmp_path / "memory_v2.db"
+    v1_path = tmp_path / "memory_v1.db"
+    monkeypatch.setattr(store, "DB_PATH", v2_path)
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", v1_path)
+
+    manager = MemoryV2Manager()
+    manager.add_message("user-a", "user", "V2 private conversation")
+    manager.add_message("user-b", "user", "V2 other-user conversation")
+    manager.update_facts("user-a", {"v2_fact": "remove me"})
+    manager.update_facts("user-b", {"v2_fact": "keep me"})
+    manager.save_memory("user-a", "Long-term approved project memory", memory_type="project")
+    manager.save_memory("user-b", "Other user's long-term memory", memory_type="project")
+
+    legacy = sqlite3.connect(v1_path)
+    legacy.executescript(
+        """
+        CREATE TABLE conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            timestamp TEXT NOT NULL
+        );
+        CREATE TABLE user_facts (
+            user_id TEXT PRIMARY KEY,
+            facts TEXT NOT NULL
+        );
+        """
+    )
+    legacy.executemany(
+        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+        [
+            ("user-a", "assistant", "V1 private conversation", "2026-01-01T00:00:00"),
+            ("user-b", "assistant", "V1 other-user conversation", "2026-01-01T00:00:01"),
+        ],
+    )
+    legacy.executemany(
+        "INSERT INTO user_facts (user_id, facts) VALUES (?, ?)",
+        [
+            ("user-a", json.dumps({"v1_fact": "remove me"})),
+            ("user-b", json.dumps({"v1_fact": "keep me"})),
+        ],
+    )
+    legacy.commit()
+    legacy.close()
+
+    result = manager.clear_user_memory("user-a")
+
+    assert result == {"history_deleted": 2, "facts_deleted": 2}
+    assert manager.get_history("user-a", last_n=10) == []
+    assert manager.get_facts("user-a") == {}
+    assert manager.list_memories("user-a")[0]["content"] == "Long-term approved project memory"
+
+    assert manager.get_history("user-b", last_n=10)
+    assert manager.get_facts("user-b") == {
+        "v1_fact": "keep me",
+        "v2_fact": "keep me",
+    }
+    assert manager.list_memories("user-b")[0]["content"] == "Other user's long-term memory"
+
+    legacy = sqlite3.connect(v1_path)
+    assert legacy.execute("SELECT COUNT(*) FROM conversations WHERE user_id = 'user-a'").fetchone()[0] == 0
+    assert legacy.execute("SELECT COUNT(*) FROM conversations WHERE user_id = 'user-b'").fetchone()[0] == 1
+    assert legacy.execute("SELECT COUNT(*) FROM user_facts WHERE user_id = 'user-a'").fetchone()[0] == 0
+    assert legacy.execute("SELECT COUNT(*) FROM user_facts WHERE user_id = 'user-b'").fetchone()[0] == 1
+    legacy.close()
