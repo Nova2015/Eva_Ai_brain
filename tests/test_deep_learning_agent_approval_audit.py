@@ -6,7 +6,10 @@ from src.deep_learning.registry import DeepLearningRegistry
 
 
 def _job(registry):
-    registry.create_agent_job(\n        "job-audit-1", "inspect project", "/workspace",\n        owner_actor_id="authenticated_agent_api_key",\n    )
+    registry.create_agent_job(
+        "job-audit-1", "inspect project", "/workspace",
+        owner_actor_id="authenticated_agent_api_key",
+    )
     return "job-audit-1"
 
 
