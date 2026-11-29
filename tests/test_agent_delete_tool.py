@@ -1,4 +1,5 @@
 import hashlib
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -69,7 +70,10 @@ def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_p
     assert result.sha256 == hashlib.sha256(b"verified CAD data").hexdigest()
     assert _FakeStorage.source_deleted is True
     assert any(path.endswith(".backup") for path in _FakeStorage.files)
-    assert any(path.endswith(".json") for path in _FakeStorage.files)
+    manifest_path = next(path for path in _FakeStorage.files if path.endswith(".json"))
+    manifest = json.loads(_FakeStorage.files[manifest_path])
+    assert manifest["created_by_job_id"] == "job-delete-test"
+    assert manifest["created_by_actor_id"] == "alice"
     assert sum(path.startswith("audit/") for path in _FakeStorage.files) == 2
     assert [(event["outcome"], event["job_id"], event["actor_id"]) for event in registry_events] == [
         ("attempted", "job-delete-test", "alice"),
