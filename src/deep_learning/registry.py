@@ -543,6 +543,12 @@ class DeepLearningRegistry:
             "recorded_at": _now(),
         }
         with self.connect() as conn:
+            job = conn.execute(
+                "SELECT owner_actor_id FROM agent_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if job is None or job["owner_actor_id"] != event["actor_id"]:
+                raise PermissionError("Approval audit job owner mismatch.")
             conn.execute(
                 "INSERT INTO agent_approval_audit "
                 "(event_id, job_id, decision, actor_id, recorded_at) "
