@@ -145,6 +145,16 @@ def init_memory_db():
 
     _ensure_memory_lifecycle_columns(conn)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS conversation_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chats_user_created ON chats(user_id, created_at)"
     )
@@ -618,3 +628,58 @@ def export_memories(user_id: str) -> dict:
         "recent_chats": recent_chats(user_id, limit=100),
         "exported_at": _utc_now(),
     }
+
+def add_message(user_id: str, role: str, content: str):
+    """Persist one conversation turn in the Memory V2 database."""
+    role_value = (role or "").strip().lower()
+    text = (content or "").strip()
+    if not user_id or role_value not in {"user", "assistant", "system"} or not text:
+        return False
+    init_memory_db()
+    conn = _connect()
+    try:
+        conn.execute(
+            "INSERT INTO conversation_messages (user_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (user_id, role_value, text, _utc_now()),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def get_history(user_id: str, last_n: int = 6) -> list[dict]:
+    """Return recent messages in chronological order for one user."""
+    if not user_id:
+        return []
+    try:
+        limit = max(1, min(int(last_n), 100))
+    except (TypeError, ValueError):
+        limit = 6
+    init_memory_db()
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT role, content FROM conversation_messages WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+        return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
+    finally:
+        conn.close()
+
+
+def clear_conversation_history(user_id: str) -> int:
+    """Clear only conversation messages for a user; long-term memories remain."""
+    if not user_id:
+        return 0
+    init_memory_db()
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            "DELETE FROM conversation_messages WHERE user_id = ?",
+            (user_id,),
+        )
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
