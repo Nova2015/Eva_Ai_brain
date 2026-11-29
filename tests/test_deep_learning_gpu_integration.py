@@ -94,3 +94,50 @@ def test_local_ollama_inference_waits_for_the_same_slot_as_cuda_training(
         thread.join(timeout=3)
     assert not thread.is_alive()
     assert failures == []
+
+
+def test_eva_local_stream_holds_gpu_slot_until_stream_is_closed(
+    monkeypatch, tmp_path
+):
+    from src import providers
+
+    _configure_registry(monkeypatch, tmp_path)
+    monkeypatch.setenv("EVA_GPU_RESOURCE_RESERVATION_TIMEOUT_SECONDS", "0.1")
+    monkeypatch.setenv("EVA_LOCAL_ENABLED", "true")
+    monkeypatch.setenv("EVA_LOCAL_A_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("EVA_LOCAL_A_MODEL", "test-model")
+
+    class Delta:
+        content = "first-chunk"
+
+    class Choice:
+        delta = Delta()
+
+    class Chunk:
+        choices = [Choice()]
+
+    class Completions:
+        def create(self, **kwargs):
+            assert kwargs["stream"] is True
+            return iter([Chunk(), Chunk()])
+
+    fake_openai = types.ModuleType("openai")
+    fake_openai.OpenAI = lambda **kwargs: types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=Completions())
+    )
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    stream = providers.stream_eva_local(
+        [{"role": "user", "content": "test"}]
+    )
+    try:
+        assert next(stream) == "first-chunk"
+        with pytest.raises(TimeoutError, match="shared EVA GPU slot"):
+            with gpu_resource_reservation(timeout=0.1):
+                pytest.fail("Another EVA workload entered during active streaming")
+    finally:
+        stream.close()
+
+    # Closing the consumer early must release the OS lock as well.
+    with gpu_resource_reservation(timeout=1):
+        pass
