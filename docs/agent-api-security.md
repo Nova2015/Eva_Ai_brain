@@ -35,3 +35,16 @@ The approval audit endpoint is read-only and uses the same authentication:
 `GET /agent/approval-audit/{job_id}`
 
 It returns durable decision metadata (event ID, job ID, decision, actor ID, and timestamp), not prompts or tool payloads.
+
+## Delete backup and concurrent-writer guarantees
+
+EVA's approval-gated Delete flow verifies a backup and checks the source file's SHA-256 immediately before removing the directory entry. The secure backend also checks the opened file identity and rejects a replacement or a digest mismatch.
+
+The concurrency guarantee is platform-specific:
+
+- **Windows:** when a digest is supplied, the native file handle is opened without `FILE_SHARE_WRITE`. A competing writer cannot obtain a new write-capable handle while verification and handle-based deletion are in progress. Existing incompatible handles can cause the open to fail; in that case deletion is refused.
+- **POSIX:** the backend hashes through one opened file descriptor and checks the file identity again before unlinking. POSIX does not provide a portable mandatory share-deny-write mode through these APIs. A process that already has write access to the same inode may still modify its contents after the digest check and before unlink. The identity check prevents path replacement, but it does not make content verification plus unlink atomic against such a writer.
+
+For POSIX deployments, keep the workspace and backup roots private (owner-only directory permissions), ensure EVA is the only authorized writer for files subject to Delete, and stop or coordinate external writers before approving deletion. Treat untrusted same-user processes or pre-existing writable descriptors as outside the POSIX Delete race-protection guarantee. If that threat cannot be excluded, do not enable approval-gated Delete for that workspace; retain the backup and use a separately coordinated removal workflow instead.
+
+A successful digest check is evidence that the opened file matched the verified backup at check time; it is not a claim of atomic content-and-unlink semantics on POSIX.
