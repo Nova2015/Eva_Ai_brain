@@ -327,7 +327,13 @@ def approve(job_id: str, ok: bool):
             raise HTTPException(409, "approval is no longer pending")
         job["approved"] = ok
         job["status"] = "approval_received"
-        _persist_agent_job(job_id)
+        try:
+            _persist_agent_job(job_id)
+        except Exception:
+            # Never release a tool action when its approval was not durably stored.
+            job["approved"] = False
+            job["status"] = "waiting_approval"
+            raise HTTPException(503, "Unable to persist agent approval")
         job["event"].set()
     return {"ok": True}
 
