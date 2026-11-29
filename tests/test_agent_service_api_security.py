@@ -198,10 +198,12 @@ def test_file_operation_audit_route_is_owner_scoped_and_metadata_only(registry):
 
 def test_diff_route_hides_foreign_actor_workspace(registry, monkeypatch):
     _create_owned_job(registry)
+    workspace = str(Path(__file__).resolve().parents[1])
     service.jobs["owned-job"] = {
         "status": "done",
         "owner_actor_id": "alice",
-        "workspace": str(Path(__file__).resolve().parents[1]),
+        "workspace": workspace,
+        "workspace_identity": service._workspace_identity(workspace),
     }
     client = TestClient(service.app)
 
@@ -230,6 +232,34 @@ def test_diff_route_hides_foreign_actor_workspace(registry, monkeypatch):
         "diff": " M src/example.py",
     }
     assert len(calls) == 2
+
+
+
+def test_diff_route_rejects_workspace_directory_replacement(registry, monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    original_identity = service._workspace_identity(str(workspace))
+    service.jobs["replaced-job"] = {
+        "status": "done",
+        "owner_actor_id": "alice",
+        "workspace": str(workspace),
+        "workspace_identity": original_identity,
+    }
+
+    class GitResult:
+        returncode = 0
+        stdout = "sensitive replacement diff"
+
+    def replace_before_git(args, **kwargs):
+        moved = tmp_path / "original-workspace"
+        workspace.rename(moved)
+        workspace.mkdir()
+        return GitResult()
+
+    monkeypatch.setattr(service.subprocess, "run", replace_before_git)
+    with pytest.raises(HTTPException) as error:
+        service.diff("replaced-job", "alice")
+    assert error.value.status_code == 409
 
 def test_http_run_route_persists_authenticated_owner_and_rejects_workspace_escape(
     registry, monkeypatch, tmp_path
