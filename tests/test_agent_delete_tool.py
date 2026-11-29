@@ -32,7 +32,7 @@ class _FakeStorage:
         return value
 
     def ensure_directory_tree(self, path):
-        assert path == "2026/11/29"
+        assert path == datetime.now(timezone.utc).strftime("%Y/%m/%d")
 
     def atomic_write(self, path, payload, replace=False):
         assert replace is False
