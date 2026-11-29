@@ -41,6 +41,21 @@ from openhands.sdk.security.confirmation_policy import AlwaysConfirm
 from openhands.tools.file_editor import FileEditorTool
 from openhands.tools.terminal import TerminalTool
 
+class EVAGPUReservedLLM(LLM):
+    """OpenHands LLM that reserves EVA's GPU only during model API calls.
+
+    Conversation.run() can execute tools between model requests. Wrapping the
+    LLM transport entry points keeps those tool operations outside the GPU
+    reservation while still covering synchronous chat and Responses API calls.
+    """
+
+    def completion(self, *args, **kwargs):
+        return _run_local_llm_step(super().completion, *args, **kwargs)
+
+    def responses(self, *args, **kwargs):
+        return _run_local_llm_step(super().responses, *args, **kwargs)
+
+
 
 def env(name: str) -> str:
     v = os.environ.get(name)
@@ -74,13 +89,10 @@ jobs = {}
 
 
 def _run_local_llm_step(operation, *args, **kwargs):
-    """Run one OpenHands SDK call while holding EVA's shared GPU slot.
+    """Run one model transport operation while holding EVA's shared GPU slot.
 
-    OpenHands' synchronous Conversation.run() may include both model requests
-    and tool execution. The SDK call boundary is the narrowest safe boundary
-    available in this integration; approval waits in run_agent() remain outside
-    the reservation. Tool execution inside Conversation.run() is therefore
-    serialized too, and may delay other GPU workloads until that call returns.
+    The OpenHands LLM adapter calls this around synchronous completion methods;
+    conversation orchestration, tool execution, and approval waits stay outside.
     """
     try:
         from .deep_learning.gpu_coordinator import gpu_resource_reservation
@@ -97,7 +109,7 @@ def run_agent(job_id: str, task: str):
         if not LOCAL_GUARD_ACTIVE:
             raise RuntimeError("EVA local-only network guard is not active")
 
-        llm = LLM(
+        llm = EVAGPUReservedLLM(
             usage_id="agent",
             model=LOCAL_MODEL,
             api_key=SecretStr("ollama-local"),
@@ -118,7 +130,7 @@ def run_agent(job_id: str, task: str):
         conv = Conversation(agent=agent, workspace=job["workspace"],
                             callbacks=[on_event])
         conv.set_confirmation_policy(AlwaysConfirm())
-        _run_local_llm_step(conv.send_message, task)
+        conv.send_message(task)
 
         steps = 0
         while conv.state.execution_status != ConversationExecutionStatus.FINISHED:
@@ -146,7 +158,7 @@ def run_agent(job_id: str, task: str):
                     continue
 
             job["status"] = "running"
-            _run_local_llm_step(conv.run)
+            conv.run()
 
         job["status"] = "done"
     except Exception as e:
