@@ -848,6 +848,12 @@ def complete(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
                             max_tokens=max_tokens, temperature=temperature,
                             gpu_workload=gpu_workload)
         except Exception as exc:
+            # A GPU queue timeout means the model server was never contacted.
+            # It is an admission failure, not provider health telemetry; surface
+            # it to the caller instead of tripping local-provider breakers.
+            from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+            if isinstance(exc, GPUReservationTimeout):
+                raise
             code = classify_error(exc)
             record(pid, ok=False, code=code, latency_ms=int((time.time() - t0) * 1000))
             errors.append(f"{pid}: {code}")
