@@ -432,6 +432,8 @@ class DeepLearningRegistry:
                     "WHERE status NOT IN ('running', 'waiting_approval', 'approval_received') "
                     "AND NOT EXISTS (SELECT 1 FROM agent_approval_audit a "
                     "WHERE a.job_id = agent_jobs.job_id) "
+                    "AND NOT EXISTS (SELECT 1 FROM agent_permission_denials d "
+                    "WHERE d.job_id = agent_jobs.job_id) "
                     "ORDER BY updated_at ASC, job_id ASC LIMIT ?",
                     (prune_count,),
                 ).fetchall()
