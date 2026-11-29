@@ -1,0 +1,96 @@
+"""Integration checks that local inference and CUDA training share one GPU slot."""
+from __future__ import annotations
+
+import sys
+import threading
+import types
+
+import pytest
+
+from src.deep_learning.gpu_coordinator import gpu_resource_reservation
+
+
+def _configure_registry(monkeypatch, tmp_path):
+    registry_path = tmp_path / "private-registry" / "registry.sqlite3"
+    monkeypatch.setenv("EVA_DL_REGISTRY_DB", str(registry_path))
+
+
+def _hold_gpu_slot(monkeypatch, tmp_path):
+    _configure_registry(monkeypatch, tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+    failures = []
+
+    def holder():
+        try:
+            with gpu_resource_reservation(timeout=2):
+                entered.set()
+                if not release.wait(5):
+                    failures.append("test did not release GPU slot")
+        except Exception as exc:  # surfaced in the test thread
+            failures.append(repr(exc))
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    assert entered.wait(3), "GPU reservation holder did not acquire the slot"
+    return release, thread, failures
+
+
+def test_cuda_training_waits_for_the_same_slot_as_other_eva_workloads(
+    monkeypatch, tmp_path
+):
+    from src.deep_learning import worker
+
+    release, thread, failures = _hold_gpu_slot(monkeypatch, tmp_path)
+    monkeypatch.setenv("EVA_DL_GPU_RESERVATION_TIMEOUT_SECONDS", "0.1")
+    training_calls = []
+    monkeypatch.setattr(
+        worker, "_train_tabular",
+        lambda prepared, review, device: training_calls.append(device),
+    )
+    try:
+        with pytest.raises(TimeoutError, match="shared EVA GPU slot"):
+            worker._train_with_resource_reservation({}, {}, "cuda")
+        assert training_calls == []
+    finally:
+        release.set()
+        thread.join(timeout=3)
+    assert not thread.is_alive()
+    assert failures == []
+
+
+def test_local_ollama_inference_waits_for_the_same_slot_as_cuda_training(
+    monkeypatch, tmp_path
+):
+    from src import providers
+
+    release, thread, failures = _hold_gpu_slot(monkeypatch, tmp_path)
+    monkeypatch.setenv("EVA_GPU_RESOURCE_RESERVATION_TIMEOUT_SECONDS", "0.1")
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    called = []
+
+    class Completions:
+        def create(self, **kwargs):
+            called.append(kwargs)
+            return types.SimpleNamespace(
+                choices=[types.SimpleNamespace(
+                    message=types.SimpleNamespace(content="unexpected")
+                )]
+            )
+
+    fake_openai = types.ModuleType("openai")
+    fake_openai.OpenAI = lambda **kwargs: types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=Completions())
+    )
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+    try:
+        with pytest.raises(TimeoutError, match="shared EVA GPU slot"):
+            providers._call_local(
+                [{"role": "user", "content": "test"}], "gemma3:12b", 32, None
+            )
+        assert called == []
+    finally:
+        release.set()
+        thread.join(timeout=3)
+    assert not thread.is_alive()
+    assert failures == []
