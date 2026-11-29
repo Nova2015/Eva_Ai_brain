@@ -155,3 +155,67 @@ def test_legacy_agent_jobs_migrate_to_shared_principal_scope(tmp_path):
     migrated = DeepLearningRegistry(db_path)
     job = migrated.get_agent_job("legacy-job")
     assert job["owner_actor_id"] == "legacy_shared_agent_api_key"
+
+
+def test_restart_recovery_interrupts_active_jobs_without_resuming_approvals(tmp_path):
+    db_path = tmp_path / "agent-restart-recovery.sqlite3"
+    registry = DeepLearningRegistry(db_path)
+    active_states = ("running", "waiting_approval", "approval_received")
+    for index, state in enumerate(active_states):
+        job_id = f"restart-job-{index}"
+        registry.create_agent_job(
+            job_id, "inspect project", "/workspace",
+            owner_actor_id=f"actor-{index}",
+        )
+        registry.update_agent_job(
+            job_id, status=state,
+            pending=[{"tool": "file_editor", "summary": "pending action"}],
+            approved=state == "approval_received",
+        )
+    registry.create_agent_job(
+        "finished-job", "inspect project", "/workspace", owner_actor_id="actor-done"
+    )
+    registry.update_agent_job("finished-job", status="done", approved=True)
+    registry.close()
+
+    restarted = DeepLearningRegistry(db_path)
+    recovered = restarted.recover_interrupted_agent_jobs()
+
+    assert recovered == len(active_states)
+    for index in range(len(active_states)):
+        job = restarted.get_agent_job(
+            f"restart-job-{index}", owner_actor_id=f"actor-{index}"
+        )
+        assert job["status"] == "interrupted"
+        assert job["pending"] == []
+        assert job["approved"] is False
+        assert job["error_code"] == "service_restart"
+        assert job["owner_actor_id"] == f"actor-{index}"
+        assert restarted.get_agent_job(
+            f"restart-job-{index}", owner_actor_id="another-actor"
+        ) is None
+
+    finished = restarted.get_agent_job("finished-job", owner_actor_id="actor-done")
+    assert finished["status"] == "done"
+    assert finished["approved"] is True
+    assert restarted.recover_interrupted_agent_jobs() == 0
+
+
+def test_restart_recovery_does_not_create_approval_audit_or_resume_pending_actions(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "agent-restart-no-replay.sqlite3")
+    registry.create_agent_job(
+        "restart-no-replay", "inspect project", "/workspace", owner_actor_id="alice"
+    )
+    registry.update_agent_job(
+        "restart-no-replay", status="waiting_approval",
+        pending=[{"tool": "terminal", "summary": "run command"}],
+    )
+
+    assert registry.recover_interrupted_agent_jobs() == 1
+
+    job = registry.get_agent_job("restart-no-replay", owner_actor_id="alice")
+    assert job["status"] == "interrupted"
+    assert job["pending"] == []
+    assert job["approved"] is False
+    assert registry.list_agent_approval_events("restart-no-replay") == []
+
