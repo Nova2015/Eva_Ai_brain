@@ -73,6 +73,21 @@ def require_key(key: str | None = Depends(api_key_header)):
 jobs = {}
 
 
+def _run_local_llm_step(operation, *args, **kwargs):
+    """Serialize one OpenHands local-model step with EVA's shared GPU queue.
+
+    The reservation is deliberately scoped to an SDK call, not approval waits
+    or tool execution, so long-running agent workflows do not monopolize GPU.
+    """
+    try:
+        from .deep_learning.gpu_coordinator import gpu_resource_reservation
+    except ImportError:
+        from deep_learning.gpu_coordinator import gpu_resource_reservation
+
+    with gpu_resource_reservation(workload="interactive_inference"):
+        return operation(*args, **kwargs)
+
+
 def run_agent(job_id: str, task: str):
     job = jobs[job_id]
     try:
@@ -100,7 +115,7 @@ def run_agent(job_id: str, task: str):
         conv = Conversation(agent=agent, workspace=job["workspace"],
                             callbacks=[on_event])
         conv.set_confirmation_policy(AlwaysConfirm())
-        conv.send_message(task)
+        _run_local_llm_step(conv.send_message, task)
 
         steps = 0
         while conv.state.execution_status != ConversationExecutionStatus.FINISHED:
@@ -128,7 +143,7 @@ def run_agent(job_id: str, task: str):
                     continue
 
             job["status"] = "running"
-            conv.run()
+            _run_local_llm_step(conv.run)
 
         job["status"] = "done"
     except Exception as e:
