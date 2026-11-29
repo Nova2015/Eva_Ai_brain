@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import pytest
 
 from src import agent_delete_tool as delete_tool
+from src import agent_file_audit
 
 
 class _FakeStorage:
@@ -58,6 +59,8 @@ def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_p
     workspace.mkdir()
     backup = tmp_path / "private-backups"
     backup.mkdir()
+    registry_events = []
+    monkeypatch.setattr(agent_file_audit, "_append_registry_audit", lambda **event: registry_events.append(event))
     executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup), job_id="job-delete-test", actor_id="alice")
 
     result = executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
@@ -68,6 +71,10 @@ def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_p
     assert any(path.endswith(".backup") for path in _FakeStorage.files)
     assert any(path.endswith(".json") for path in _FakeStorage.files)
     assert sum(path.startswith("audit/") for path in _FakeStorage.files) == 2
+    assert [(event["outcome"], event["job_id"], event["actor_id"]) for event in registry_events] == [
+        ("attempted", "job-delete-test", "alice"),
+        ("completed", "job-delete-test", "alice"),
+    ]
 
 
 def test_backup_verification_failure_never_deletes_source(tmp_path):
