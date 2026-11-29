@@ -4,6 +4,7 @@ import json
 import pytest
 
 from src import agent_restore_tool as restore_tool
+from src import agent_file_audit
 
 
 class _FakeStorage:
@@ -55,7 +56,9 @@ def _prepare_backup(backup_root, backup_id="a" * 32, path="cad/part.step", paylo
     return digest
 
 
-def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path):
+def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path, monkeypatch):
+    registry_events = []
+    monkeypatch.setattr(agent_file_audit, "_append_registry_audit", lambda **event: registry_events.append(event))
     workspace = tmp_path / "workspace"
     backup = tmp_path / "backup"
     workspace.mkdir()
@@ -72,6 +75,10 @@ def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path):
     assert _FakeStorage.files[(str(workspace), "cad/part.step")] == b"STEP model"
     assert _FakeStorage.files[(str(workspace), "DIR:cad")] == b""
     assert sum(key[1].startswith("audit/") for key in _FakeStorage.files if key[0] == str(backup)) == 2
+    assert [(event["outcome"], event["job_id"], event["actor_id"]) for event in registry_events] == [
+        ("attempted", "job-restore-test", "alice"),
+        ("completed", "job-restore-test", "alice"),
+    ]
 
 
 def test_restore_never_overwrites_existing_destination(tmp_path):
