@@ -66,3 +66,11 @@ def test_agent_service_checks_permission_grants_before_publishing_approval():
     assert source.index("missing_permissions(") < source.index('job["status"] = "waiting_approval"')
     assert '"required_permissions": sorted(required)' in source
     assert '"missing_permissions": sorted(missing)' in source
+
+
+def test_registry_accepts_permission_denied_terminal_status():
+    from src.deep_learning.registry import DeepLearningRegistry
+    import inspect
+
+    source = inspect.getsource(DeepLearningRegistry.update_agent_job)
+    assert '"approval_timeout", "permission_denied", "done"' in source
