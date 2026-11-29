@@ -7630,6 +7630,7 @@ async def delete_memory_v2(memory_id: int, user_id: str = "user_001", current_us
 @app.get("/memory-v2/export")
 async def export_memory_v2(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
     _require_memory_owner(user_id, current_user)
+    manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
     return {"ok": True, **manager.export_memories(user_id)}
