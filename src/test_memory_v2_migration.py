@@ -1,0 +1,139 @@
+import json
+import sqlite3
+
+
+def _create_legacy_database(path, rows=None, facts=None):
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            timestamp TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE user_facts (
+            user_id TEXT PRIMARY KEY,
+            facts TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    for row in rows or []:
+        conn.execute(
+            """
+            INSERT INTO conversations (user_id, role, content, timestamp)
+            VALUES (?, ?, ?, ?)
+            """,
+            row,
+        )
+    for user_id, value, updated_at in facts or []:
+        conn.execute(
+            "INSERT INTO user_facts (user_id, facts, updated_at) VALUES (?, ?, ?)",
+            (user_id, json.dumps(value), updated_at),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_same_database_migration_is_dry_run_by_default_and_idempotent(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    db_path = tmp_path / "memory.db"
+    monkeypatch.setattr(store, "DB_PATH", db_path)
+    manager = MemoryV2Manager()
+    _create_legacy_database(
+        db_path,
+        rows=[
+            ("user-a", "user", "old question", "2026-01-01T10:00:00"),
+            ("user-a", "assistant", "old answer", "2026-01-01T10:00:01"),
+        ],
+        facts=[("user-a", {"profession": "engineer"}, "2026-01-01")],
+    )
+
+    preview = manager.migrate_legacy_data(source_db_path=db_path)
+    assert preview["same_database"] is True
+    assert preview["dry_run"] is True
+    assert preview["conversations_available"] == 2
+    assert preview["conversations_to_copy"] == 2
+    assert preview["conversations_copied"] == 0
+    assert preview["facts_available"] == 1
+    assert preview["facts_to_copy"] == 0
+
+    assert manager.get_history("user-a") == []
+    migrated = manager.migrate_legacy_data(source_db_path=db_path, dry_run=False)
+    assert migrated["conversations_copied"] == 2
+    assert manager.get_history("user-a") == [
+        {"role": "user", "content": "old question"},
+        {"role": "assistant", "content": "old answer"},
+    ]
+
+    repeated = manager.migrate_legacy_data(source_db_path=db_path, dry_run=False)
+    assert repeated["conversations_to_copy"] == 0
+    assert repeated["conversations_copied"] == 0
+
+    conn = sqlite3.connect(db_path)
+    assert conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM conversation_messages").fetchone()[0] == 2
+    conn.close()
+
+
+def test_separate_database_migration_preserves_existing_v2_facts(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    source = tmp_path / "legacy.db"
+    destination = tmp_path / "v2.db"
+    _create_legacy_database(
+        source,
+        rows=[("user-a", "user", "legacy conversation", "2026-02-01T09:00:00")],
+        facts=[
+            ("user-a", {"profession": "legacy engineer"}, "2026-01-01"),
+            ("user-b", {"location": "Pune"}, "2026-01-02"),
+        ],
+    )
+
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    manager = MemoryV2Manager()
+    manager.update_facts("user-a", {"profession": "current V2 engineer"})
+
+    preview = manager.migrate_legacy_data(source_db_path=source)
+    assert preview["same_database"] is False
+    assert preview["conversations_to_copy"] == 1
+    assert preview["facts_available"] == 2
+    assert preview["facts_to_copy"] == 1
+    assert manager.get_history("user-a") == []
+
+    result = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert result["conversations_copied"] == 1
+    assert result["facts_copied"] == 1
+    assert manager.get_facts("user-a") == {"profession": "current V2 engineer"}
+    assert manager.get_facts("user-b") == {"location": "Pune"}
+
+    repeated = manager.migrate_legacy_data(source_db_path=source, dry_run=False)
+    assert repeated["conversations_copied"] == 0
+    assert repeated["facts_copied"] == 0
+
+    source_conn = sqlite3.connect(source)
+    assert source_conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 1
+    source_conn.close()
+
+
+def test_missing_legacy_database_returns_empty_migration_report(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "v2.db")
+    manager = MemoryV2Manager()
+    result = manager.migrate_legacy_data(source_db_path=tmp_path / "missing.db")
+
+    assert result["conversations_available"] == 0
+    assert result["conversations_to_copy"] == 0
+    assert result["facts_available"] == 0
+    assert result["facts_to_copy"] == 0
