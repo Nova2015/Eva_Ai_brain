@@ -87,7 +87,7 @@ class DeepLearningRegistry:
     _REGISTRY_TABLES = {
         'dl_datasets', 'dl_training_jobs', 'dl_models',
         'dl_artifact_cleanup_claims', 'dl_model_lifecycle_events', 'dl_gpu_queue',
-        'agent_jobs', 'agent_approval_audit',
+        'agent_jobs', 'agent_approval_audit', 'agent_permission_denials',
     }
 
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
@@ -343,6 +343,23 @@ class DeepLearningRegistry:
                 CREATE TRIGGER IF NOT EXISTS agent_approval_audit_no_delete
                     BEFORE DELETE ON agent_approval_audit
                     BEGIN SELECT RAISE(ABORT, 'approval audit is append-only'); END;
+                CREATE TABLE IF NOT EXISTS agent_permission_denials (
+                    event_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    required_permissions_json TEXT NOT NULL,
+                    missing_permissions_json TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES agent_jobs(job_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_permission_denials_job_time
+                    ON agent_permission_denials(job_id, recorded_at, event_id);
+                CREATE TRIGGER IF NOT EXISTS agent_permission_denials_no_update
+                    BEFORE UPDATE ON agent_permission_denials
+                    BEGIN SELECT RAISE(ABORT, 'permission denial audit is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS agent_permission_denials_no_delete
+                    BEFORE DELETE ON agent_permission_denials
+                    BEGIN SELECT RAISE(ABORT, 'permission denial audit is append-only'); END;
             """)
             # Additive, idempotent migration for databases created by older builds.
             agent_columns = {
@@ -511,6 +528,66 @@ class DeepLearningRegistry:
                  event["actor_id"], event["recorded_at"]),
             )
         return event
+
+    def append_agent_permission_denial(
+        self, job_id: str, *, actor_id: str,
+        required_permissions: list[str], missing_permissions: list[str],
+    ) -> dict[str, Any]:
+        """Persist a minimal immutable permission-denial event without action payloads."""
+        if not isinstance(job_id, str) or not job_id or len(job_id) > 128:
+            raise ValueError("Invalid agent job ID.")
+        if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 128:
+            raise ValueError("Permission denial actor identity is required.")
+        allowed = {"read", "write", "execute", "delete"}
+        for label, values in (
+            ("required", required_permissions), ("missing", missing_permissions)
+        ):
+            if (not isinstance(values, list) or not values
+                    or any(not isinstance(value, str) or value not in allowed for value in values)
+                    or len(set(values)) != len(values)):
+                raise ValueError(f"Invalid {label} permission list.")
+        if not set(missing_permissions) <= set(required_permissions):
+            raise ValueError("Missing permissions must be a subset of required permissions.")
+        event = {
+            "event_id": uuid.uuid4().hex,
+            "job_id": job_id,
+            "actor_id": actor_id.strip(),
+            "required_permissions": sorted(required_permissions),
+            "missing_permissions": sorted(missing_permissions),
+            "recorded_at": _now(),
+        }
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO agent_permission_denials
+                   (event_id, job_id, actor_id, required_permissions_json,
+                    missing_permissions_json, recorded_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (event["event_id"], job_id, event["actor_id"],
+                 json.dumps(event["required_permissions"]),
+                 json.dumps(event["missing_permissions"]), event["recorded_at"]),
+            )
+        return event
+
+    def list_agent_permission_denials(self, job_id: str) -> list[dict[str, Any]]:
+        """List minimal immutable permission-denial events for one agent job."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT event_id, job_id, actor_id, required_permissions_json,
+                          missing_permissions_json, recorded_at
+                   FROM agent_permission_denials WHERE job_id = ?
+                   ORDER BY recorded_at, event_id""",
+                (job_id,),
+            ).fetchall()
+        return [
+            {
+                "event_id": row["event_id"], "job_id": row["job_id"],
+                "actor_id": row["actor_id"],
+                "required_permissions": json.loads(row["required_permissions_json"]),
+                "missing_permissions": json.loads(row["missing_permissions_json"]),
+                "recorded_at": row["recorded_at"],
+            }
+            for row in rows
+        ]
 
     def record_agent_approval(
         self, job_id: str, *, decision: bool, actor_id: str
