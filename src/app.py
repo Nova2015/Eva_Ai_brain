@@ -2430,8 +2430,7 @@ except Exception as exc:
     RAG2_AVAILABLE = False
     logger.warning(f"RAG 2.0 unavailable: {exc}")
 
-# MemoryManager loaded lazily inside get_memory() to save RAM
-MemoryManager = None  # will be imported on first use
+# Application memory is provided by MemoryV2Manager only.
 
 try:
     from tensorflow import keras
@@ -2509,15 +2508,7 @@ ADMIN_PASSWORD = ""
 from rate_limit import limiter  # shared instance; runtime_engine reuses it
 
 # _________ Lazy singletons ______________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬
-_memory = None
 _memory_v2 = None
-
-def get_memory():
-    global _memory
-    if _memory is None:
-        from memory_manager import MemoryManager
-        _memory = MemoryManager()
-    return _memory
 
 def get_memory_v2():
     global _memory_v2
