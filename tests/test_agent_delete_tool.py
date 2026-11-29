@@ -272,4 +272,5 @@ def test_delete_fails_closed_when_local_attempted_audit_cannot_be_written(tmp_pa
         executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
 
     assert _FakeStorage.source_deleted is False
-    assert not any(path.endswith(".backup") for path in _FakeStorage.files)
+    assert any(path.endswith(".backup") for path in _FakeStorage.files)
+    assert any(path.endswith(".json") for path in _FakeStorage.files)
