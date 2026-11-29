@@ -875,6 +875,105 @@ def clear_legacy_user_data(user_id: str) -> dict:
 
 
 
+def preview_legacy_data(source_db_path=None):
+    """Build a migration preview using read-only SQLite connections only.
+
+    This function never initializes, creates, or writes the destination database.
+    """
+    destination_path = Path(DB_PATH).expanduser().resolve()
+    legacy_path = (
+        Path(source_db_path).expanduser().resolve()
+        if source_db_path is not None
+        else LEGACY_DB_PATH.expanduser().resolve()
+    )
+    same_database = legacy_path == destination_path
+    report = {
+        "source_db": str(legacy_path),
+        "destination_db": str(destination_path),
+        "same_database": same_database,
+        "dry_run": True,
+        "conversations_available": 0,
+        "conversations_to_copy": 0,
+        "conversations_copied": 0,
+        "facts_available": 0,
+        "facts_to_copy": 0,
+        "facts_copied": 0,
+    }
+    if not legacy_path.is_file():
+        return report
+
+    source_conn = None
+    destination_conn = None
+    try:
+        source_conn = sqlite3.connect(legacy_path.as_uri() + "?mode=ro", uri=True)
+        source_conn.row_factory = sqlite3.Row
+        if same_database:
+            destination_conn = source_conn
+        elif destination_path.is_file():
+            destination_conn = sqlite3.connect(
+                destination_path.as_uri() + "?mode=ro", uri=True
+            )
+            destination_conn.row_factory = sqlite3.Row
+
+        source_tables = {
+            row[0] for row in source_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        destination_tables = set()
+        if destination_conn is not None:
+            destination_tables = {
+                row[0] for row in destination_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+
+        if "conversations" in source_tables:
+            legacy_messages = source_conn.execute(
+                "SELECT user_id, role, content, timestamp FROM conversations ORDER BY id"
+            ).fetchall()
+            report["conversations_available"] = len(legacy_messages)
+            existing_counts = {}
+            if "conversation_messages" in destination_tables:
+                for row in destination_conn.execute(
+                    "SELECT user_id, role, content, created_at FROM conversation_messages"
+                ).fetchall():
+                    identity = tuple(row)
+                    existing_counts[identity] = existing_counts.get(identity, 0) + 1
+            legacy_counts = {}
+            for row in legacy_messages:
+                identity = tuple(row)
+                legacy_counts[identity] = legacy_counts.get(identity, 0) + 1
+            report["conversations_to_copy"] = sum(
+                max(0, count - existing_counts.get(identity, 0))
+                for identity, count in legacy_counts.items()
+            ) if "conversation_messages" in destination_tables else len(legacy_messages)
+
+        if "user_facts" in source_tables:
+            legacy_facts = source_conn.execute(
+                "SELECT user_id, facts, updated_at FROM user_facts ORDER BY user_id"
+            ).fetchall()
+            report["facts_available"] = len(legacy_facts)
+            existing_users = set()
+            if "user_facts" in destination_tables:
+                existing_users = {
+                    row[0] for row in destination_conn.execute(
+                        "SELECT user_id FROM user_facts"
+                    ).fetchall()
+                }
+            report["facts_to_copy"] = (
+                sum(1 for row in legacy_facts if row[0] not in existing_users)
+                if not same_database and "user_facts" in destination_tables
+                else 0
+            )
+        return report
+    finally:
+        if source_conn is not None:
+            source_conn.close()
+        if destination_conn is not None and destination_conn is not source_conn:
+            destination_conn.close()
+
+
 def migrate_legacy_data(source_db_path=None, dry_run=True):
     """Safely copy V1 conversations and missing facts into the V2 database.
 
@@ -888,6 +987,8 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
         else LEGACY_DB_PATH.expanduser().resolve()
     )
     same_database = legacy_path == destination_path
+    if dry_run:
+        return preview_legacy_data(source_db_path)
     init_memory_db()
 
     report = {
