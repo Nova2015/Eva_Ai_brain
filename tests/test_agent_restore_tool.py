@@ -82,6 +82,38 @@ def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path, 
 
 
 
+
+def test_restore_keeps_local_completed_audit_if_registry_completion_write_fails(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "9" * 32
+    _prepare_backup(backup, backup_id)
+
+    def fail_completed(**event):
+        if event["outcome"] == "completed":
+            raise RuntimeError("completion registry unavailable")
+
+    monkeypatch.setattr(agent_file_audit, "_append_registry_audit", fail_completed)
+    executor = restore_tool.EVARestoreFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-restore-completion-failure", actor_id="alice",
+    )
+
+    with pytest.raises(RuntimeError, match="completion registry unavailable"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert _FakeStorage.files[(str(workspace), "cad/part.step")] == b"STEP model"
+    audit_events = [
+        value for (root, path), value in _FakeStorage.files.items()
+        if root == str(backup) and path.startswith("audit/")
+    ]
+    assert len(audit_events) == 2
+    assert any(b'"outcome": "attempted"' in value for value in audit_events)
+    assert any(b'"outcome": "completed"' in value for value in audit_events)
+
+
 def test_restore_persists_authenticated_audit_to_real_registry(tmp_path, monkeypatch):
     from src.deep_learning.registry import DeepLearningRegistry
 
