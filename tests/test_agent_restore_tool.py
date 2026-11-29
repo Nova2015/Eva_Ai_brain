@@ -62,7 +62,7 @@ def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path):
     backup.mkdir()
     backup_id = "a" * 32
     digest = _prepare_backup(backup)
-    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup), job_id="job-restore-test", actor_id="alice")
 
     result = executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
 
@@ -82,7 +82,7 @@ def test_restore_never_overwrites_existing_destination(tmp_path):
     backup_id = "b" * 32
     _prepare_backup(backup, backup_id)
     _FakeStorage.files[(str(workspace), "cad/part.step")] = b"user's newer file"
-    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup), job_id="job-restore-test", actor_id="alice")
 
     with pytest.raises(FileExistsError):
         executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
@@ -96,7 +96,7 @@ def test_restore_rejects_invalid_backup_ids(tmp_path, backup_id):
     backup = tmp_path / "backup"
     workspace.mkdir()
     backup.mkdir()
-    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup), job_id="job-restore-test", actor_id="alice")
     with pytest.raises(ValueError, match="valid 32-character"):
         executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
 
@@ -109,7 +109,7 @@ def test_restore_rejects_tampered_backup_bytes(tmp_path):
     backup_id = "c" * 32
     _prepare_backup(backup, backup_id)
     _FakeStorage.files[(str(backup), backup_id + ".backup")] = b"tampered"
-    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup), job_id="job-restore-test", actor_id="alice")
 
     with pytest.raises(RuntimeError, match="integrity verification failed"):
         executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
@@ -123,7 +123,7 @@ def test_restore_rejects_unsafe_manifest_destination(tmp_path, path):
     backup.mkdir()
     backup_id = "d" * 32
     _prepare_backup(backup, backup_id, path=path)
-    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup))
+    executor = restore_tool.EVARestoreFileExecutor(str(workspace), str(backup), job_id="job-restore-test", actor_id="alice")
 
     with pytest.raises(RuntimeError, match="manifest failed validation"):
         executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
@@ -142,7 +142,7 @@ def test_restore_tool_requires_explicit_protected_roots(monkeypatch, tmp_path):
         workspace = Workspace()
 
     with pytest.raises(RuntimeError, match="disabled"):
-        restore_tool.EVARestoreFileTool.create(State())
+        restore_tool.EVARestoreFileTool.create(State(), job_id="job-restore-test", actor_id="alice")
 
 
 def test_restore_tool_rejects_backup_root_inside_workspace(monkeypatch, tmp_path):
@@ -159,4 +159,4 @@ def test_restore_tool_rejects_backup_root_inside_workspace(monkeypatch, tmp_path
         workspace = Workspace()
 
     with pytest.raises(RuntimeError, match="outside the active workspace"):
-        restore_tool.EVARestoreFileTool.create(State())
+        restore_tool.EVARestoreFileTool.create(State(), job_id="job-restore-test", actor_id="alice")
