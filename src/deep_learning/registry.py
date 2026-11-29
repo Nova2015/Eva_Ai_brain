@@ -327,6 +327,22 @@ class DeepLearningRegistry:
                 );
                 CREATE INDEX IF NOT EXISTS idx_agent_jobs_status_updated
                     ON agent_jobs(status, updated_at);
+                CREATE TABLE IF NOT EXISTS agent_approval_audit (
+                    event_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    decision INTEGER NOT NULL CHECK (decision IN (0, 1)),
+                    actor_id TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    FOREIGN KEY(job_id) REFERENCES agent_jobs(job_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_approval_audit_job_time
+                    ON agent_approval_audit(job_id, recorded_at, event_id);
+                CREATE TRIGGER IF NOT EXISTS agent_approval_audit_no_update
+                    BEFORE UPDATE ON agent_approval_audit
+                    BEGIN SELECT RAISE(ABORT, 'approval audit is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS agent_approval_audit_no_delete
+                    BEFORE DELETE ON agent_approval_audit
+                    BEGIN SELECT RAISE(ABORT, 'approval audit is append-only'); END;
             """)
             # Additive, idempotent migration for databases created by older builds.
             existing_columns = {
