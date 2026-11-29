@@ -33,6 +33,16 @@ OLLAMA_BASE_URL = os.getenv(
 ).rstrip("/")
 
 from openhands.sdk import LLM, Agent, Conversation, Tool
+from openhands.sdk.tool import register_tool
+
+try:
+    from .agent_delete_tool import EVADeleteFileTool
+except ImportError:
+    from agent_delete_tool import EVADeleteFileTool
+
+# Register EVA's dedicated delete tool; it remains disabled unless protected
+# workspace and backup roots are explicitly configured and validated.
+register_tool(EVADeleteFileTool.name, EVADeleteFileTool)
 from openhands.sdk.conversation.state import (
     ConversationExecutionStatus,
     ConversationState,
@@ -199,6 +209,7 @@ def run_agent(job_id: str, task: str):
         agent = Agent(llm=llm, tools=[
             Tool(name=TerminalTool.name),
             Tool(name=FileEditorTool.name),
+            Tool(name=EVADeleteFileTool.name),
         ])
 
         def on_event(event):
