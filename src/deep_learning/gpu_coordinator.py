@@ -49,10 +49,16 @@ def _aging_seconds() -> float:
     return value if math.isfinite(value) and value > 0 else _DEFAULT_AGING_SECONDS
 
 
-def _registry():
-    # Lazy import avoids coupling the registry module to this coordinator.
-    from .registry import registry
-    return registry
+@contextmanager
+def _registry_context():
+    # Resolve the configured path at call time; tests and deployments may set
+    # EVA_DL_REGISTRY_DB before starting a worker process.
+    from .registry import DeepLearningRegistry
+    instance = DeepLearningRegistry(get_registry_db_path())
+    try:
+        yield instance
+    finally:
+        instance.close()
 
 
 def _process_identity() -> tuple[int, float]:
@@ -73,7 +79,7 @@ def _create_ticket(workload: str) -> str:
         raise ValueError(f"Unsupported GPU workload class: {workload!r}")
     pid, started = _process_identity()
     ticket = uuid.uuid4().hex
-    with _registry().connect() as conn:
+    with _registry_context() as store, store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """INSERT INTO dl_gpu_queue
@@ -121,7 +127,7 @@ def _remove_dead_tickets(conn) -> None:
 
 
 def _is_queue_head(ticket: str) -> bool:
-    with _registry().connect() as conn:
+    with _registry_context() as store, store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         _remove_dead_tickets(conn)
         aging = _aging_seconds()
@@ -142,7 +148,7 @@ def _is_queue_head(ticket: str) -> bool:
 
 
 def _delete_ticket(ticket: str) -> None:
-    with _registry().connect() as conn:
+    with _registry_context() as store, store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM dl_gpu_queue WHERE ticket_id=?", (ticket,))
 
