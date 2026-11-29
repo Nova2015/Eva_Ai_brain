@@ -855,8 +855,8 @@ def _assert_legacy_sqlite_rollback_journal(path: Path) -> None:
         raise ValueError("Unable to safely inspect legacy SQLite database") from exc
     if (
         len(header) < 20
-        or header[:16] != b"SQLite format 3\\x00"
-        or header[18:20] != b"\\x01\\x01"
+        or header[:16] != b"SQLite format 3\x00"
+        or header[18:20] != b"\x01\x01"
     ):
         raise ValueError(
             "Refusing to clear legacy memory unless SQLite uses rollback-journal mode"
