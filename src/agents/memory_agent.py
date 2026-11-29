@@ -1,17 +1,12 @@
 from collections import Counter
 
 
-def _load_memory_store():
-    try:
-        from memory.memory_store import list_memories, recent_chats
-        return list_memories, recent_chats
-    except Exception:
-        return None, None
-
-
 def run_memory_task(user_id="user_001", instruction="", payload=None):
-    list_memories, recent_chats = _load_memory_store()
-    if not list_memories:
+    try:
+        from memory.memory_manager import MemoryV2Manager
+
+        memory = MemoryV2Manager()
+    except Exception:
         return {
             "status": "warning",
             "summary": "Memory Agent could not load Memory V2 storage.",
@@ -19,8 +14,8 @@ def run_memory_task(user_id="user_001", instruction="", payload=None):
             "project_summary": "",
         }
 
-    memories = list_memories(user_id, limit=500)
-    chats = recent_chats(user_id, limit=25)
+    memories = memory.list_memories(user_id, limit=500)
+    chats = memory.recent_chats(user_id, limit=25)
     normalized = Counter((m.get("content") or "").strip().lower() for m in memories)
     duplicates = [
         {"content": content, "count": count}
