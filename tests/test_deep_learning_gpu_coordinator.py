@@ -114,3 +114,84 @@ def test_explicit_invalid_timeout_fails_before_touching_registry(
         with gpu_resource_reservation(timeout=timeout):
             pytest.fail("invalid timeout must not acquire a GPU slot")
     assert not (tmp_path / "registry").exists()
+
+
+
+def test_gpu_queue_orders_interactive_then_rag_then_training(monkeypatch, tmp_path):
+    from src.deep_learning import gpu_coordinator as coordinator
+
+    _configure_private_registry(monkeypatch, tmp_path)
+    training = coordinator._create_ticket("background_training")
+    rag = coordinator._create_ticket("rag_inference")
+    interactive = coordinator._create_ticket("interactive_inference")
+    try:
+        assert coordinator._is_queue_head(interactive)
+        coordinator._delete_ticket(interactive)
+        assert coordinator._is_queue_head(rag)
+        coordinator._delete_ticket(rag)
+        assert coordinator._is_queue_head(training)
+    finally:
+        coordinator._delete_ticket(training)
+        coordinator._delete_ticket(rag)
+        coordinator._delete_ticket(interactive)
+
+
+def test_gpu_queue_aging_prevents_training_starvation(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from src.deep_learning import gpu_coordinator as coordinator
+    from src.deep_learning.registry import DeepLearningRegistry
+
+    _configure_private_registry(monkeypatch, tmp_path)
+    training = coordinator._create_ticket("background_training")
+    interactive = coordinator._create_ticket("interactive_inference")
+    aged = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+    try:
+        with DeepLearningRegistry(
+            tmp_path / "private-registry" / "registry.sqlite3"
+        ) as store:
+            with store.connect() as conn:
+                conn.execute(
+                    "UPDATE dl_gpu_queue SET created_at=? WHERE ticket_id=?",
+                    (aged, training),
+                )
+        assert coordinator._is_queue_head(training)
+    finally:
+        coordinator._delete_ticket(training)
+        coordinator._delete_ticket(interactive)
+
+
+def test_gpu_queue_removes_ticket_after_owner_process_crash(monkeypatch, tmp_path):
+    from src.deep_learning import gpu_coordinator as coordinator
+    from src.deep_learning.registry import DeepLearningRegistry
+
+    _configure_private_registry(monkeypatch, tmp_path)
+    child_code = """
+import os
+from src.deep_learning.gpu_coordinator import _create_ticket
+print(_create_ticket("background_training"), flush=True)
+os._exit(0)
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", child_code],
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+    dead_ticket = child.stdout.strip().splitlines()[-1]
+    current = coordinator._create_ticket("interactive_inference")
+    try:
+        assert coordinator._is_queue_head(current)
+        with DeepLearningRegistry(
+            tmp_path / "private-registry" / "registry.sqlite3"
+        ) as store:
+            with store.connect() as conn:
+                remaining = conn.execute(
+                    "SELECT ticket_id FROM dl_gpu_queue"
+                ).fetchall()
+        assert [row["ticket_id"] for row in remaining] == [current]
+        assert dead_ticket not in [row["ticket_id"] for row in remaining]
+    finally:
+        coordinator._delete_ticket(current)
