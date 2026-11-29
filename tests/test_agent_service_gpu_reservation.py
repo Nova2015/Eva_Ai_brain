@@ -243,3 +243,20 @@ def test_agent_approval_uses_authenticated_actor_identity_for_audit():
     assert "actor_id: str = Depends(require_key)" in approve
     assert "record_agent_approval(" in approve
     assert "actor_id=actor_id" in approve
+
+
+def test_file_tools_receive_server_owned_job_and_authenticated_actor_context():
+    runner = _function(_tree(), "run_agent")
+    source = SOURCE.read_text(encoding="utf-8")
+    setup_start = source.index("audit_context = {", source.index("def run_agent"))
+    setup_end = source.index("agent = Agent(", setup_start)
+    setup = source[setup_start:setup_end]
+
+    assert '"job_id": job_id' in setup
+    assert '"actor_id": job["owner_actor_id"]' in setup
+    assert 'Tool(name=EVADeleteFileTool.name, params=dict(audit_context))' in setup
+    assert 'Tool(name=EVARestoreFileTool.name, params=dict(audit_context))' in setup
+    assert "request" not in setup
+    assert "task" not in setup
+    assert "actor_id" in source[source.index("def start("):source.index("def status(")]
+    assert '"owner_actor_id": actor_id' in source
