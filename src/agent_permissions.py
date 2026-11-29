@@ -59,10 +59,13 @@ def required_permissions(tool_name: str, action: Any) -> frozenset[str]:
     commands are narrower and classified from the validated SDK action.
     """
     name = (tool_name or "").strip().lower()
-    if name in {"eva_delete_file_tool"}:
-        return frozenset({"delete"})
-    if name in {"eva_restore_file_tool"}:
-        return frozenset({"write"})
+    if name == "eva_delete_file_tool":
+        # Secure deletion first reads the source and writes a verified backup,
+        # then removes the source. Require every capability used by that flow.
+        return frozenset({"read", "write", "delete"})
+    if name == "eva_restore_file_tool":
+        # Restore reads and verifies backup data before creating the destination.
+        return frozenset({"read", "write"})
     if name in {"terminal", "bash", "bash_tool"}:
         return _ALL_PERMISSIONS
     if name in {"file_editor", "file_editor_tool"}:
