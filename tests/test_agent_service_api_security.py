@@ -317,3 +317,63 @@ def test_status_route_does_not_expose_raw_tool_action_arguments(registry):
     assert "summary" not in pending
     assert "action" not in pending
     assert "content" not in pending
+
+@pytest.mark.parametrize("start_error", [RuntimeError, OSError])
+def test_http_run_route_cleans_up_when_worker_thread_cannot_start(
+    registry, monkeypatch, start_error
+):
+    class FailingThread:
+        def __init__(self, *, target, args, daemon):
+            self.args = args
+
+        def start(self):
+            raise start_error("worker could not start")
+
+    monkeypatch.setattr(service.threading, "Thread", FailingThread)
+    client = TestClient(service.app)
+    response = client.post(
+        "/agent/run",
+        json={
+            "task": "inspect the workspace",
+            "workspace": str(Path(__file__).resolve().parents[1]),
+        },
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Unable to start agent worker"
+    assert service.jobs == {}
+    persisted = registry.list_agent_jobs(owner_actor_id="alice")
+    assert len(persisted) == 1
+    assert persisted[0]["status"] == "error"
+
+
+def test_http_run_route_preserves_503_when_worker_failure_status_cannot_persist(
+    registry, monkeypatch
+):
+    class FailingThread:
+        def __init__(self, *, target, args, daemon):
+            pass
+
+        def start(self):
+            raise OSError("worker could not start")
+
+    monkeypatch.setattr(service.threading, "Thread", FailingThread)
+    monkeypatch.setattr(
+        service, "_persist_agent_job",
+        lambda job_id: (_ for _ in ()).throw(RuntimeError("registry unavailable")),
+    )
+    client = TestClient(service.app)
+    response = client.post(
+        "/agent/run",
+        json={
+            "task": "inspect the workspace",
+            "workspace": str(Path(__file__).resolve().parents[1]),
+        },
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Unable to start agent worker"
+    assert service.jobs == {}
+
