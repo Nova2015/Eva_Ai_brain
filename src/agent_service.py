@@ -483,14 +483,16 @@ def permission_denials(job_id: str, actor_id: str = Depends(require_key)):
 def file_operation_audit(job_id: str, actor_id: str = Depends(require_key)):
     """Return minimal delete/restore audit metadata for the authenticated job owner."""
     try:
-        registry = _get_agent_registry()
-        if registry.get_agent_job(job_id, owner_actor_id=actor_id) is None:
+        try:
+            from .agent_file_audit_api import list_owner_file_operation_audit
+        except ImportError:
+            from agent_file_audit_api import list_owner_file_operation_audit
+        events = list_owner_file_operation_audit(
+            _get_agent_registry(), job_id=job_id, actor_id=actor_id
+        )
+        if events is None:
             raise HTTPException(404, "job not found")
-        return {
-            "events": registry.list_agent_file_operation_audit(
-                job_id, owner_actor_id=actor_id
-            )
-        }
+        return {"events": events}
     except HTTPException:
         raise
     except Exception:
