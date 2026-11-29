@@ -118,3 +118,54 @@ def test_memory_v2_clear_legacy_memory_preserves_long_term_memories(tmp_path, mo
     assert manager.get_history("user-a") == []
     assert manager.get_facts("user-a") == {}
     assert manager.list_memories("user-a")[0]["id"] == memory_id
+
+
+
+def test_memory_v2_history_reads_legacy_rows_without_migration(tmp_path, monkeypatch):
+    import sqlite3
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    destination = tmp_path / "v2.db"
+    legacy = tmp_path / "legacy.db"
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", legacy)
+
+    legacy_conn = sqlite3.connect(legacy)
+    legacy_conn.execute(
+        """
+        CREATE TABLE conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            timestamp TEXT NOT NULL
+        )
+        """
+    )
+    legacy_conn.executemany(
+        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+        [
+            ("user-a", "user", "legacy question", "2026-01-01T10:00:00"),
+            ("user-a", "assistant", "legacy answer", "2026-01-01T10:00:01"),
+            ("user-b", "user", "other user's private message", "2026-01-01T10:00:02"),
+        ],
+    )
+    legacy_conn.commit()
+    legacy_conn.close()
+
+    manager = MemoryV2Manager()
+    assert manager.add_message("user-a", "user", "new V2 question")
+    history = manager.get_history("user-a", last_n=10)
+    assert history[:2] == [
+        {"role": "user", "content": "legacy question"},
+        {"role": "assistant", "content": "legacy answer"},
+    ]
+    assert history[-1] == {"role": "user", "content": "new V2 question"}
+    assert all("other user's" not in item["content"] for item in history)
+
+    source_conn = sqlite3.connect(legacy)
+    assert source_conn.execute(
+        "SELECT COUNT(*) FROM conversations WHERE user_id = ?", ("user-a",)
+    ).fetchone()[0] == 2
+    source_conn.close()
