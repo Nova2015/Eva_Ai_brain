@@ -290,3 +290,39 @@ def test_clear_legacy_user_data_refuses_symbolic_link_target(tmp_path, monkeypat
     conn = sqlite3.connect(target)
     assert conn.execute("SELECT content FROM conversations").fetchone()[0] == "must remain"
     conn.close()
+
+
+def test_clear_legacy_user_data_refuses_symlinked_parent_directory(tmp_path, monkeypatch):
+    import sqlite3
+
+    from memory import memory_store as store
+
+    real_directory = tmp_path / "real"
+    real_directory.mkdir()
+    target = real_directory / "legacy.db"
+    conn = sqlite3.connect(target)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+        ("user-a", "user", "must remain", "2026-01-01"),
+    )
+    conn.commit()
+    conn.close()
+
+    linked_directory = tmp_path / "linked"
+    try:
+        linked_directory.symlink_to(real_directory, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("Directory symbolic links are unavailable in this environment")
+
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", linked_directory / "legacy.db")
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory-v2.db")
+
+    with pytest.raises(ValueError, match="symbolic link or junction"):
+        store.clear_legacy_user_data("user-a")
+
+    conn = sqlite3.connect(target)
+    assert conn.execute("SELECT content FROM conversations").fetchone()[0] == "must remain"
+    conn.close()
