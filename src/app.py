@@ -7501,12 +7501,17 @@ async def migrate_memory_v2_legacy_data(
     admin: Dict[str, Any] = Depends(require_admin),
 ):
     """Admin-only, explicit V1-to-V2 migration. Defaults to a read-only preview."""
-    manager = get_memory_v2()
-    if not manager:
-        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
-
     try:
-        report = manager.migrate_legacy_data(dry_run=req.dry_run)
+        if req.dry_run:
+            # Preview must not instantiate MemoryV2Manager: its constructor
+            # initializes the destination schema and therefore writes to disk.
+            from memory.memory_store import preview_legacy_data
+            report = preview_legacy_data()
+        else:
+            manager = get_memory_v2()
+            if not manager:
+                raise HTTPException(status_code=503, detail="Memory V2 unavailable")
+            report = manager.migrate_legacy_data(dry_run=False)
     except Exception as exc:
         logger.exception("Memory V1-to-V2 migration failed")
         _log_analytics(
