@@ -127,3 +127,36 @@ def test_restore_rejects_unsafe_manifest_destination(tmp_path, path):
 
     with pytest.raises(RuntimeError, match="manifest failed validation"):
         executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+
+def test_restore_tool_requires_explicit_protected_roots(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.delenv("EVA_AGENT_DELETE_ROOT", raising=False)
+    monkeypatch.delenv("EVA_AGENT_DELETE_BACKUP_ROOT", raising=False)
+
+    class Workspace:
+        working_dir = str(workspace)
+
+    class State:
+        workspace = Workspace()
+
+    with pytest.raises(RuntimeError, match="disabled"):
+        restore_tool.EVARestoreFileTool.create(State())
+
+
+def test_restore_tool_rejects_backup_root_inside_workspace(monkeypatch, tmp_path):
+    workspace = tmp_path / "workspace"
+    backup = workspace / "backups"
+    backup.mkdir(parents=True)
+    monkeypatch.setenv("EVA_AGENT_DELETE_ROOT", str(workspace))
+    monkeypatch.setenv("EVA_AGENT_DELETE_BACKUP_ROOT", str(backup))
+
+    class Workspace:
+        working_dir = str(workspace)
+
+    class State:
+        workspace = Workspace()
+
+    with pytest.raises(RuntimeError, match="outside the active workspace"):
+        restore_tool.EVARestoreFileTool.create(State())
