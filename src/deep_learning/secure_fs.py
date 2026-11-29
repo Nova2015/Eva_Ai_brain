@@ -13,6 +13,7 @@ Security model:
 from __future__ import annotations
 
 import errno
+import hashlib
 import ctypes
 from dataclasses import dataclass
 import os
