@@ -51,3 +51,18 @@ def test_actor_grants_are_case_normalized():
 def test_invalid_permission_configuration_is_rejected(raw):
     with pytest.raises(RuntimeError):
         _load_permissions(raw)
+
+
+def test_agent_service_checks_permission_grants_before_publishing_approval():
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[1] / "src" / "agent_service.py"
+    ).read_text(encoding="utf-8")
+    assert "required_permissions(" in source
+    assert "missing_permissions(" in source
+    assert 'job["status"] = "permission_denied"' in source
+    assert "conv.reject_pending_actions(" in source
+    assert source.index("missing_permissions(") < source.index('job["status"] = "waiting_approval"')
+    assert '"required_permissions": sorted(required)' in source
+    assert '"missing_permissions": sorted(missing)' in source
