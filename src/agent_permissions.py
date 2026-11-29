@@ -59,6 +59,8 @@ def required_permissions(tool_name: str, action: Any) -> frozenset[str]:
     commands are narrower and classified from the validated SDK action.
     """
     name = (tool_name or "").strip().lower()
+    if name in {"eva_delete_file_tool"}:
+        return frozenset({"delete"})
     if name in {"terminal", "bash", "bash_tool"}:
         return _ALL_PERMISSIONS
     if name in {"file_editor", "file_editor_tool"}:
