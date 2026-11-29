@@ -89,7 +89,41 @@ def require_key(key: str | None = Depends(api_key_header)):
 
 jobs = {}
 JOBS_LOCK = threading.RLock()
+_AGENT_REGISTRY = None
+_AGENT_REGISTRY_LOCK = threading.Lock()
 _ACTIVE_JOB_STATUSES = {"running", "waiting_approval", "approval_received"}
+
+
+def _get_agent_registry():
+    """Open the private local registry and fail closed if durable state is unavailable."""
+    global _AGENT_REGISTRY
+    if _AGENT_REGISTRY is None:
+        with _AGENT_REGISTRY_LOCK:
+            if _AGENT_REGISTRY is None:
+                try:
+                    from .deep_learning.registry import DeepLearningRegistry
+                except ImportError:
+                    from deep_learning.registry import DeepLearningRegistry
+                registry = DeepLearningRegistry()
+                registry.recover_interrupted_agent_jobs()
+                _AGENT_REGISTRY = registry
+    return _AGENT_REGISTRY
+
+
+def _persist_agent_job(job_id: str) -> None:
+    job = jobs[job_id]
+    raw_status = job["status"]
+    error_code = None
+    if raw_status.startswith("error"):
+        status_value = "error"
+        error_code = raw_status.split(":", 1)[-1].strip()[:128] or "agent_error"
+    else:
+        status_value = raw_status
+    _get_agent_registry().update_agent_job(
+        job_id, status=status_value, pending=job["pending"],
+        approved=job["approved"], counts=dict(job["counts"]),
+        log=job["log"][-50:], error_code=error_code,
+    )
 
 
 def _prune_terminal_jobs_locked() -> None:
@@ -143,6 +177,7 @@ def run_agent(job_id: str, task: str):
             job["counts"][type(event).__name__] += 1
             job["log"].append(str(event)[:500])
             del job["log"][:-50]
+            _persist_agent_job(job_id)
 
         conv = Conversation(agent=agent, workspace=job["workspace"],
                             callbacks=[on_event])
@@ -154,6 +189,7 @@ def run_agent(job_id: str, task: str):
             steps += 1
             if steps > MAX_STEPS:
                 job["status"] = "error: too many steps"
+                _persist_agent_job(job_id)
                 return
 
             if (conv.state.execution_status
@@ -171,6 +207,7 @@ def run_agent(job_id: str, task: str):
                         for a in pending
                     ]
                     job["status"] = "waiting_approval"
+                _persist_agent_job(job_id)
 
                 got_answer = job["event"].wait(timeout=APPROVAL_TIMEOUT)
                 with job["approval_lock"]:
@@ -178,6 +215,9 @@ def run_agent(job_id: str, task: str):
                     if not got_answer and job["status"] == "waiting_approval":
                         job["status"] = "approval_timeout"
                     job["pending"] = []
+                    if approved:
+                        job["status"] = "running"
+                _persist_agent_job(job_id)
                 if not approved:
                     conv.reject_pending_actions("User rejected or approval timed out")
                     continue
@@ -186,10 +226,15 @@ def run_agent(job_id: str, task: str):
             conv.run()
 
         job["status"] = "done"
+        _persist_agent_job(job_id)
     except Exception as exc:
         # Exception messages can contain prompts, paths, tokens, or provider data.
         # Expose only the exception class through the status API.
         job["status"] = f"error: {type(exc).__name__}"
+        try:
+            _persist_agent_job(job_id)
+        except Exception:
+            pass
 
 
 def validate_workspace(requested: str) -> str:
@@ -232,6 +277,10 @@ def start(request: AgentRunRequest):
         _prune_terminal_jobs_locked()
         if len(jobs) >= MAX_RETAINED_JOBS:
             raise HTTPException(503, "Agent job registry is full")
+        try:
+            _get_agent_registry().create_agent_job(job_id, task, workspace)
+        except Exception:
+            raise HTTPException(503, "Durable agent job storage is unavailable")
         jobs[job_id] = {"status": "running", "pending": [], "approved": False,
                         "event": threading.Event(),
                         "approval_lock": threading.Lock(),
@@ -242,6 +291,8 @@ def start(request: AgentRunRequest):
         ).start()
     except RuntimeError:
         with JOBS_LOCK:
+            jobs[job_id]["status"] = "error: worker_start_failed"
+            _persist_agent_job(job_id)
             jobs.pop(job_id, None)
         raise HTTPException(503, "Unable to start agent worker")
     return {"job_id": job_id}
@@ -250,10 +301,20 @@ def start(request: AgentRunRequest):
 @router.get("/agent/status/{job_id}", dependencies=[Depends(require_key)])
 def status(job_id: str):
     job = jobs.get(job_id)
-    if not job:
+    if job:
+        return {"status": job["status"], "pending": job["pending"],
+                "counts": dict(job["counts"]), "log": job["log"][-20:]}
+    try:
+        persisted = _get_agent_registry().get_agent_job(job_id)
+    except Exception:
+        raise HTTPException(503, "Durable agent job storage is unavailable")
+    if not persisted:
         raise HTTPException(404)
-    return {"status": job["status"], "pending": job["pending"],
-            "counts": dict(job["counts"]), "log": job["log"][-20:]}
+    persisted_status = persisted["status"]
+    if persisted_status == "error":
+        persisted_status = f"error: {persisted.get('error_code') or 'AgentError'}"
+    return {"status": persisted_status, "pending": persisted["pending"],
+            "counts": persisted["counts"], "log": persisted["log"][-20:]}
 
 
 @router.post("/agent/approve/{job_id}", dependencies=[Depends(require_key)])
@@ -266,6 +327,7 @@ def approve(job_id: str, ok: bool):
             raise HTTPException(409, "approval is no longer pending")
         job["approved"] = ok
         job["status"] = "approval_received"
+        _persist_agent_job(job_id)
         job["event"].set()
     return {"ok": True}
 
