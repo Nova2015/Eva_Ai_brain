@@ -19,6 +19,10 @@ from .storage import SecureStorageDirectory, SecureFilesystemError
 _LOCK_NAME = "eva_gpu_resource.lock"
 
 
+class GPUReservationTimeout(TimeoutError):
+    """The local EVA GPU slot was unavailable before a workload could start."""
+
+
 def _timeout_seconds() -> float:
     try:
         value = float(os.getenv("EVA_GPU_RESOURCE_RESERVATION_TIMEOUT_SECONDS", "300"))
@@ -73,7 +77,7 @@ def gpu_resource_reservation(*, timeout: float | None = None) -> Iterator[None]:
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("Timed out waiting for the shared EVA GPU slot")
+                        raise GPUReservationTimeout("Timed out waiting for the shared EVA GPU slot")
                     time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
             try:
                 yield
