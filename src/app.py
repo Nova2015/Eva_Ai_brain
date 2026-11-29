@@ -7304,6 +7304,14 @@ async def list_documents(workspace_id: Optional[str] = None, current_user: str =
 # Memory  (protected)
 # ______________________________________________
 
+def _require_memory_owner(requested_user_id: str, authenticated_user: str) -> None:
+    """Require authenticated callers to access only their own Memory V2 data."""
+    if not authenticated_user or authenticated_user == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if not requested_user_id or requested_user_id != authenticated_user:
+        raise HTTPException(status_code=403, detail="Memory access denied")
+
+
 @app.get("/memory")
 async def list_memory(
     user_id: str = "user_001",
@@ -7311,6 +7319,7 @@ async def list_memory(
     memory_type: str = "",
     current_user: str = Depends(get_optional_user),
 ):
+    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7327,6 +7336,7 @@ async def list_memory(
 
 @app.post("/memory")
 async def create_memory(req: MemoryV2CreateRequest, current_user: str = Depends(get_optional_user)):
+    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7350,6 +7360,7 @@ async def create_memory(req: MemoryV2CreateRequest, current_user: str = Depends(
 
 @app.put("/memory/{memory_id}")
 async def update_memory_endpoint(memory_id: int, req: MemoryV2UpdateRequest, current_user: str = Depends(get_optional_user)):
+    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7375,6 +7386,7 @@ async def validate_memory_endpoint(
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
+    _require_memory_owner(req.user_id, current_user)
     validated = manager.validate_memory(
         req.user_id,
         memory_id,
@@ -7416,6 +7428,7 @@ async def supersede_memory_endpoint(
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
+    _require_memory_owner(req.user_id, current_user)
     superseded = manager.supersede_memory(
         req.user_id,
         memory_id,
@@ -7446,6 +7459,7 @@ async def supersede_memory_endpoint(
 
 @app.delete("/memory/{memory_id}")
 async def delete_memory_endpoint(memory_id: int, user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
+    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7463,6 +7477,7 @@ async def delete_memory_endpoint(memory_id: int, user_id: str = "user_001", curr
 
 @app.post("/memory/search")
 async def search_memory(req: MemoryV2SearchRequest, current_user: str = Depends(get_optional_user)):
+    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7475,6 +7490,7 @@ async def search_memory(req: MemoryV2SearchRequest, current_user: str = Depends(
 
 @app.post("/memory/forget-all")
 async def forget_all_memory(req: MemoryV2UserRequest, current_user: str = Depends(get_optional_user)):
+    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7527,6 +7543,7 @@ async def migrate_memory_v2_legacy_data(
 
 @app.get("/memory/{user_id}")
 async def get_memory_endpoint(user_id: str, current_user: str = Depends(get_current_user)):
+    _require_memory_owner(user_id, current_user)
     memory = get_memory_v2()
     if not memory:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
@@ -7539,6 +7556,7 @@ async def get_memory_endpoint(user_id: str, current_user: str = Depends(get_curr
 
 @app.post("/memory/clear")
 async def clear_memory(req: MemoryClearRequest, current_user: str = Depends(get_current_user)):
+    _require_memory_owner(req.user_id, current_user)
     memory = get_memory_v2()
     if not memory:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
@@ -7556,6 +7574,7 @@ async def list_memory_v2(
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
 
+    _require_memory_owner(user_id, current_user)
     memories = manager.list_memories(user_id, memory_type=memory_type, limit=200)
     search_results = manager.retrieve_items(user_id, q, limit=8) if q else []
     return {
@@ -7568,6 +7587,7 @@ async def list_memory_v2(
 
 @app.post("/memory-v2")
 async def create_memory_v2(req: MemoryV2CreateRequest, current_user: str = Depends(get_optional_user)):
+    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
@@ -7591,6 +7611,7 @@ async def create_memory_v2(req: MemoryV2CreateRequest, current_user: str = Depen
 
 @app.delete("/memory-v2/{memory_id}")
 async def delete_memory_v2(memory_id: int, user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
+    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
@@ -7608,7 +7629,7 @@ async def delete_memory_v2(memory_id: int, user_id: str = "user_001", current_us
 
 @app.get("/memory-v2/export")
 async def export_memory_v2(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    manager = get_memory_v2()
+    _require_memory_owner(user_id, current_user)
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
     return {"ok": True, **manager.export_memories(user_id)}
