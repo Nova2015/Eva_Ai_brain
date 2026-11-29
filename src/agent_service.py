@@ -213,6 +213,7 @@ def _run_local_llm_step(operation, *args, **kwargs):
 def run_agent(job_id: str, task: str):
     job = jobs[job_id]
     try:
+        _assert_job_workspace_identity(job)
         if not LOCAL_GUARD_ACTIVE:
             raise RuntimeError("EVA local-only network guard is not active")
 
@@ -347,6 +348,10 @@ def run_agent(job_id: str, task: str):
                     continue
 
             job["status"] = "running"
+            # Revalidate immediately before OpenHands can execute the next
+            # model/tool cycle; the directory may have been replaced while
+            # the worker was waiting for approval.
+            _assert_job_workspace_identity(job)
             conv.run()
 
         job["status"] = "done"
@@ -370,6 +375,16 @@ def _workspace_identity(path: str) -> tuple[int, int]:
     if not stat.S_ISDIR(info.st_mode):
         raise HTTPException(409, "Workspace identity changed")
     return info.st_dev, info.st_ino
+
+
+def _assert_job_workspace_identity(job: dict) -> None:
+    """Fail closed if a job's workspace path no longer names its original directory."""
+    expected = job.get("workspace_identity")
+    if expected is None:
+        raise RuntimeError("Agent workspace identity is unavailable")
+    actual = _workspace_identity(job["workspace"])
+    if actual != expected:
+        raise RuntimeError("Agent workspace identity changed")
 
 
 def validate_workspace(requested: str) -> str:
