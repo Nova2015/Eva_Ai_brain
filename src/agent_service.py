@@ -80,11 +80,13 @@ try:
 except json.JSONDecodeError as exc:
     raise RuntimeError("AGENT_API_KEYS_JSON must be a valid JSON object") from exc
 if not isinstance(_AGENT_API_KEYS, dict) or any(
-    not isinstance(actor, str) or not actor.strip() or len(actor) > 128
-    or not isinstance(secret, str) or not secret
+    not isinstance(actor, str) or not actor.strip() or actor != actor.strip()
+    or len(actor) > 128 or not isinstance(secret, str) or not secret
     for actor, secret in _AGENT_API_KEYS.items()
 ):
     raise RuntimeError("AGENT_API_KEYS_JSON must map actor IDs to non-empty API keys")
+if len(set(_AGENT_API_KEYS.values())) != len(_AGENT_API_KEYS):
+    raise RuntimeError("AGENT_API_KEYS_JSON must use a unique API key for each actor")
 if not _AGENT_API_KEYS and not AGENT_KEY:
     raise RuntimeError("env var missing: AGENT_API_KEY or AGENT_API_KEYS_JSON")
 MAX_STEPS = 30
