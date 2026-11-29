@@ -326,3 +326,62 @@ def test_clear_legacy_user_data_refuses_symlinked_parent_directory(tmp_path, mon
     conn = sqlite3.connect(target)
     assert conn.execute("SELECT content FROM conversations").fetchone()[0] == "must remain"
     conn.close()
+
+
+
+def test_clear_legacy_user_data_refuses_wal_database(tmp_path, monkeypatch):
+    import sqlite3
+
+    from memory import memory_store as store
+
+    legacy = tmp_path / "legacy-wal.db"
+    conn = sqlite3.connect(legacy)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+        ("user-a", "user", "must remain", "2026-01-01"),
+    )
+    assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() == "wal"
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", legacy)
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory-v2.db")
+
+    with pytest.raises(ValueError, match="rollback-journal mode"):
+        store.clear_legacy_user_data("user-a")
+
+    conn = sqlite3.connect(legacy)
+    assert conn.execute("SELECT content FROM conversations").fetchone()[0] == "must remain"
+    conn.close()
+
+
+def test_clear_legacy_user_data_refuses_existing_sqlite_sidecar(tmp_path, monkeypatch):
+    import sqlite3
+
+    from memory import memory_store as store
+
+    legacy = tmp_path / "legacy.db"
+    conn = sqlite3.connect(legacy)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, content TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO conversations (user_id, content) VALUES (?, ?)",
+        ("user-a", "must remain"),
+    )
+    conn.commit()
+    conn.close()
+    (tmp_path / "legacy.db-wal").write_bytes(b"untrusted sidecar")
+
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", legacy)
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory-v2.db")
+
+    with pytest.raises(ValueError, match="sidecar files exist"):
+        store.clear_legacy_user_data("user-a")
+
+    conn = sqlite3.connect(legacy)
+    assert conn.execute("SELECT content FROM conversations").fetchone()[0] == "must remain"
+    conn.close()
