@@ -442,7 +442,7 @@ class DeepLearningRegistry:
         """Atomically persist the latest agent job state and bounded diagnostics."""
         if status not in {
             "running", "waiting_approval", "approval_received",
-            "approval_timeout", "done", "interrupted", "error",
+            "approval_timeout", "permission_denied", "done", "interrupted", "error",
         }:
             raise ValueError("Invalid agent job status.")
         if pending is not None and (
