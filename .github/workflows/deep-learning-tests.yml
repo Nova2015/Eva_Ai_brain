@@ -49,6 +49,8 @@ on:
       - "src/app.py"
       - "src/test_memory_v2_history.py"
       - "src/test_memory_v2_agent.py"
+      - "src/test_memory_v2_retrieval.py"
+      - "src/test_memory_v2_lifecycle.py"
       - "src/test_memory_v2_app_integration.py"
       - "src/test_memory_v2_migration.py"
       - "src/providers.py"
