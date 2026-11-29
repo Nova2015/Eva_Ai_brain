@@ -372,7 +372,9 @@ def test_read_only_preview_does_not_create_destination_or_modify_source(
     assert report["conversations_available"] == 1
     assert report["conversations_to_copy"] == 1
     assert report["facts_available"] == 1
-    assert report["facts_to_copy"] == 0
+    # A missing destination will be initialized during migration, so all
+    # legacy facts are eligible to copy even though preview must not create it.
+    assert report["facts_to_copy"] == 1
     assert not destination.exists()
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
 
@@ -388,6 +390,7 @@ def test_read_only_preview_does_not_modify_existing_destination(
     _create_legacy_database(
         source,
         rows=[("user-a", "user", "not yet copied", "2026-08-02T10:00:00")],
+        facts=[("user-a", {"profession": "engineer"}, "2026-08-02")],
     )
     # An existing destination with the V2 table is inspected, never initialized.
     conn = sqlite3.connect(destination)
@@ -410,4 +413,7 @@ def test_read_only_preview_does_not_modify_existing_destination(
     report = store.preview_legacy_data(source_db_path=source)
 
     assert report["conversations_to_copy"] == 1
+    # The destination has no user_facts table yet; migration initialization
+    # creates it, so the preview must still count this missing fact.
+    assert report["facts_to_copy"] == 1
     assert hashlib.sha256(destination.read_bytes()).hexdigest() == before
