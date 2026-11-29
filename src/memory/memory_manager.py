@@ -12,6 +12,7 @@ from .memory_store import (
     get_history,
     init_memory_db,
     list_memories,
+    recent_chats,
     migrate_legacy_data,
     save_chat,
     save_memory as store_memory,
