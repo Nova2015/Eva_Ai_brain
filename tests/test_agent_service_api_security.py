@@ -269,6 +269,22 @@ def test_agent_worker_stops_before_sdk_start_when_workspace_is_replaced(
     assert persisted == ["replaced-job"]
 
 
+def test_agent_worker_rejects_workspace_parent_directory_replacement(tmp_path):
+    parent = tmp_path / "parent"
+    workspace = parent / "workspace"
+    workspace.mkdir(parents=True)
+    job = {
+        "workspace": str(workspace),
+        "workspace_identity": service._workspace_identity(str(workspace)),
+    }
+
+    parent.rename(tmp_path / "original-parent")
+    (parent / "workspace").mkdir(parents=True)
+
+    with pytest.raises(RuntimeError, match="workspace identity changed"):
+        service._assert_job_workspace_identity(job)
+
+
 def test_agent_worker_rejects_workspace_directory_replacement(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
