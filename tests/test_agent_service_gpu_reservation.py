@@ -192,3 +192,19 @@ def test_agent_approval_is_audited_before_worker_release():
     assert "append_agent_approval_event(" not in approve_source
     assert 'actor_id="authenticated_agent_api_key"' in approve_source
     assert "Unable to persist agent approval" in approve_source
+
+
+def test_agent_approval_audit_endpoint_is_authenticated_and_read_only():
+    source = SOURCE.read_text(encoding="utf-8")
+    route_start = source.index('def approval_audit(')
+    route_end = source.index('\n\n@router.get', route_start)
+    route = source[route_start:route_end]
+    decorator_start = source.rfind('@router.get("/agent/approval-audit/', 0, route_start)
+    decorator = source[decorator_start:route_start]
+    assert 'dependencies=[Depends(require_key)]' in decorator
+    assert 'registry.list_agent_approval_events(job_id)' in route
+    assert 'registry.get_agent_job(job_id) is None' in route
+    assert 'HTTPException(404, "job not found")' in route
+    assert 'HTTPException(503, "Approval audit storage is unavailable")' in route
+    assert 'registry.update_agent_job(' not in route
+    assert 'registry.append_agent_approval_event(' not in route
