@@ -842,9 +842,15 @@ def clear_legacy_user_data(user_id: str) -> dict:
     if not user_id:
         return {"history_deleted": 0, "facts_deleted": 0}
     configured_legacy_path = Path(LEGACY_DB_PATH).expanduser()
-    if configured_legacy_path.is_symlink():
-        raise ValueError("Refusing to clear legacy memory through a symbolic link")
-    legacy_path = configured_legacy_path.resolve()
+    absolute_legacy_path = Path(os.path.abspath(configured_legacy_path))
+    path_parts = (absolute_legacy_path, *absolute_legacy_path.parents)
+    for path_part in path_parts:
+        is_junction = getattr(path_part, "is_junction", lambda: False)
+        if path_part.is_symlink() or is_junction():
+            raise ValueError(
+                "Refusing to clear legacy memory through a symbolic link or junction"
+            )
+    legacy_path = absolute_legacy_path.resolve()
     destination_path = Path(DB_PATH).expanduser().resolve()
     if not legacy_path.is_file():
         return {"history_deleted": 0, "facts_deleted": 0}
