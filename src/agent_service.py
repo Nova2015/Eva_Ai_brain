@@ -1,4 +1,4 @@
-import os, subprocess, threading, uuid, hmac, json
+import os, stat, subprocess, threading, uuid, hmac, json
 from pathlib import Path
 from dotenv import load_dotenv
 from collections import Counter
@@ -361,6 +361,17 @@ def run_agent(job_id: str, task: str):
             pass
 
 
+def _workspace_identity(path: str) -> tuple[int, int]:
+    """Return the directory identity without following a replaced symlink."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        raise HTTPException(409, "Workspace identity changed")
+    if not stat.S_ISDIR(info.st_mode):
+        raise HTTPException(409, "Workspace identity changed")
+    return info.st_dev, info.st_ino
+
+
 def validate_workspace(requested: str) -> str:
     if not requested or not requested.strip():
         raise HTTPException(400, "workspace is required")
@@ -389,6 +400,7 @@ def start(request: AgentRunRequest, actor_id: str = Depends(require_key)):
         raise HTTPException(400, "task is required")
 
     workspace = validate_workspace(request.workspace)
+    workspace_identity = _workspace_identity(workspace)
 
     job_id = uuid.uuid4().hex
     with JOBS_LOCK:
@@ -411,7 +423,8 @@ def start(request: AgentRunRequest, actor_id: str = Depends(require_key)):
                         "event": threading.Event(),
                         "approval_lock": threading.Lock(),
                         "log": [], "counts": Counter(), "workspace": workspace,
-                        "owner_actor_id": actor_id}
+                        "owner_actor_id": actor_id,
+                        "workspace_identity": workspace_identity}
     try:
         threading.Thread(
             target=run_agent, args=(job_id, task), daemon=True
@@ -552,8 +565,13 @@ def diff(job_id: str, actor_id: str = Depends(require_key)):
         raise HTTPException(404, "job not found")
 
     workspace = job["workspace"]
+    expected_identity = job.get("workspace_identity")
+    if expected_identity is None or _workspace_identity(workspace) != tuple(expected_identity):
+        raise HTTPException(409, "Workspace identity changed")
 
     def git(*args):
+        if _workspace_identity(workspace) != tuple(expected_identity):
+            raise HTTPException(409, "Workspace identity changed")
         try:
             result = subprocess.run(
                 ["git", *args], cwd=workspace,
@@ -561,6 +579,9 @@ def diff(job_id: str, actor_id: str = Depends(require_key)):
             )
         except (OSError, subprocess.TimeoutExpired):
             raise HTTPException(503, "Workspace Git operation is unavailable")
+        # Detect a directory/symlink swap that occurred while Git was running.
+        if _workspace_identity(workspace) != tuple(expected_identity):
+            raise HTTPException(409, "Workspace identity changed")
         if result.returncode != 0:
             raise HTTPException(503, "Unable to read workspace Git state")
         return result.stdout
