@@ -503,7 +503,7 @@ def _call_local(messages: List[Dict[str, str]], model: str,
     base = os.getenv("OLLAMA_URL", "").rstrip("/")
     client = openai.OpenAI(api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
                            base_url=f"{base}/v1")
-    with gpu_resource_reservation():
+    with gpu_resource_reservation(workload="interactive_inference"):
         resp = client.chat.completions.create(
             **_messages_with_optional_temperature(model, messages, max_tokens, temperature))
     return resp.choices[0].message.content or ""
@@ -556,7 +556,7 @@ def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
     from src.deep_learning.gpu_coordinator import gpu_resource_reservation
     t0 = time.time()
     try:
-        with gpu_resource_reservation():
+        with gpu_resource_reservation(workload="interactive_inference"):
             resp = client.chat.completions.create(
                 **_messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature))
     except Exception as exc:
@@ -604,7 +604,7 @@ def stream_eva_local(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
     max_tokens = min(max_tokens, _eva_local_max_tokens())
     client = _eva_local_client(cfg["base_url"])
     from src.deep_learning.gpu_coordinator import gpu_resource_reservation
-    with gpu_resource_reservation():
+    with gpu_resource_reservation(workload="interactive_inference"):
         kwargs = _messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature)
         kwargs["stream"] = True
         # Step 12: one health record per stream  success when it completes having
