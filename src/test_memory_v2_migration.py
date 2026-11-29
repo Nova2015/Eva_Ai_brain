@@ -74,6 +74,12 @@ def test_same_database_migration_is_dry_run_by_default_and_idempotent(tmp_path, 
         {"role": "assistant", "content": "old answer"},
     ]
 
+    # The V2 read-through must not duplicate rows that migration copied.
+    assert manager.get_history("user-a", last_n=10) == [
+        {"role": "user", "content": "old question"},
+        {"role": "assistant", "content": "old answer"},
+    ]
+
     repeated = manager.migrate_legacy_data(source_db_path=db_path, dry_run=False)
     assert repeated["conversations_to_copy"] == 0
     assert repeated["conversations_copied"] == 0
