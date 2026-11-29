@@ -58,6 +58,9 @@ def record_file_operation_audit(
         "outcome": outcome,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
+    if job_id is not None:
+        event["job_id"] = job_id
+        event["actor_id"] = actor_id.strip()
     storage.ensure_directory_tree("audit")
     storage.atomic_write(
         f"audit/{event['event_id']}.json",
