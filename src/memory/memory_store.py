@@ -6,6 +6,7 @@ from datetime import datetime
 
 
 DB_PATH = Path(os.getenv("EVA_MEMORY_DB", Path(__file__).resolve().parents[2] / "memory.db"))
+LEGACY_DB_PATH = Path(__file__).resolve().parents[2] / "memory.db"
 
 MEMORY_TIERS = frozenset({"episodic", "semantic"})
 VALIDATION_STATUSES = frozenset({
@@ -657,7 +658,11 @@ def add_message(user_id: str, role: str, content: str):
 
 
 def get_history(user_id: str, last_n: int = 6) -> list[dict]:
-    """Return recent messages in chronological order for one user."""
+    """Return V2 and legacy V1 messages in chronological order for one user.
+
+    Legacy rows are read-only and remain in their source database. This
+    read-through keeps existing conversations visible before explicit migration.
+    """
     if not user_id:
         return []
     try:
@@ -665,14 +670,47 @@ def get_history(user_id: str, last_n: int = 6) -> list[dict]:
     except (TypeError, ValueError):
         limit = 6
     init_memory_db()
+    destination_path = Path(DB_PATH).expanduser().resolve()
+    legacy_path = Path(LEGACY_DB_PATH).expanduser().resolve()
     conn = _connect()
+    legacy_conn = None
     try:
-        rows = conn.execute(
-            "SELECT role, content FROM conversation_messages WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-            (user_id, limit),
-        ).fetchall()
-        return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
+        combined = []
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_messages'"
+        ).fetchone():
+            combined.extend(
+                (row["created_at"], 1, row["id"], row["role"], row["content"])
+                for row in conn.execute(
+                    "SELECT id, role, content, created_at FROM conversation_messages WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            )
+
+        if legacy_path.is_file():
+            if legacy_path == destination_path:
+                legacy_conn = conn
+            else:
+                legacy_conn = sqlite3.connect(legacy_path.as_uri() + "?mode=ro", uri=True)
+                legacy_conn.row_factory = sqlite3.Row
+            legacy_table = legacy_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations'"
+            ).fetchone()
+            if legacy_table:
+                combined.extend(
+                    (row["timestamp"], 0, row["id"], row["role"], row["content"])
+                    for row in legacy_conn.execute(
+                        "SELECT id, role, content, timestamp FROM conversations WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                )
+
+        combined.sort(key=lambda item: (item[0] or "", item[1], item[2]))
+        recent = combined[-limit:]
+        return [{"role": item[3], "content": item[4]} for item in recent]
     finally:
+        if legacy_conn is not None and legacy_conn is not conn:
+            legacy_conn.close()
         conn.close()
 
 
@@ -766,7 +804,7 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
     legacy_path = (
         Path(source_db_path).expanduser().resolve()
         if source_db_path is not None
-        else Path(__file__).resolve().parents[2] / "memory.db"
+        else LEGACY_DB_PATH.expanduser().resolve()
     )
     same_database = legacy_path == destination_path
     init_memory_db()
