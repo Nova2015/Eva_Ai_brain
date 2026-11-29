@@ -53,8 +53,14 @@ def _aging_seconds() -> float:
 def _registry_context():
     # Resolve the configured path at call time; tests and deployments may set
     # EVA_DL_REGISTRY_DB before starting a worker process.
-    from .registry import DeepLearningRegistry
-    instance = DeepLearningRegistry(get_registry_db_path())
+    from .registry import DeepLearningRegistry, registry
+    configured = get_registry_db_path().expanduser()
+    if not configured.is_absolute():
+        configured = Path.cwd() / configured
+    if registry.db_path == configured:
+        yield registry
+        return
+    instance = DeepLearningRegistry(configured)
     try:
         yield instance
     finally:
@@ -74,12 +80,15 @@ def _process_identity() -> tuple[int, float]:
     return os.getpid(), started
 
 
-def _create_ticket(workload: str) -> str:
+def _create_ticket(workload: str, *, store=None) -> str:
     if workload not in _WORKLOAD_PRIORITIES:
         raise ValueError(f"Unsupported GPU workload class: {workload!r}")
+    if store is None:
+        with _registry_context() as current:
+            return _create_ticket(workload, store=current)
     pid, started = _process_identity()
     ticket = uuid.uuid4().hex
-    with _registry_context() as store, store.connect() as conn:
+    with store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """INSERT INTO dl_gpu_queue
@@ -126,8 +135,11 @@ def _remove_dead_tickets(conn) -> None:
             )
 
 
-def _is_queue_head(ticket: str) -> bool:
-    with _registry_context() as store, store.connect() as conn:
+def _is_queue_head(ticket: str, *, store=None) -> bool:
+    if store is None:
+        with _registry_context() as current:
+            return _is_queue_head(ticket, store=current)
+    with store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         _remove_dead_tickets(conn)
         aging = _aging_seconds()
@@ -147,8 +159,12 @@ def _is_queue_head(ticket: str) -> bool:
         return row is not None and row["ticket_id"] == ticket
 
 
-def _delete_ticket(ticket: str) -> None:
-    with _registry_context() as store, store.connect() as conn:
+def _delete_ticket(ticket: str, *, store=None) -> None:
+    if store is None:
+        with _registry_context() as current:
+            _delete_ticket(ticket, store=current)
+            return
+    with store.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM dl_gpu_queue WHERE ticket_id=?", (ticket,))
 
@@ -233,31 +249,32 @@ def gpu_resource_reservation(
     if workload not in _WORKLOAD_PRIORITIES:
         raise ValueError(f"Unsupported GPU workload class: {workload!r}")
 
-    ticket = _create_ticket(workload)
     deadline = time.monotonic() + wait_seconds
-    try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise GPUReservationTimeout(
-                    f"Timed out waiting for the shared EVA GPU slot in priority queue ({workload})"
-                )
-            acquired = False
-            try:
-                with _os_gpu_lock(min(0.1, remaining)):
-                    acquired = True
-                    if _is_queue_head(ticket):
-                        try:
-                            yield
-                        finally:
-                            # Remove our queue entry before releasing the GPU lock.
-                            _delete_ticket(ticket)
-                        return
-            except GPUReservationTimeout:
-                if acquired:
-                    # Do not mistake a workload's own timeout for lock contention.
-                    raise
-            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
-    finally:
-        # Also clean up if queue inspection or acquisition failed.
-        _delete_ticket(ticket)
+    with _registry_context() as store:
+        ticket = _create_ticket(workload, store=store)
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise GPUReservationTimeout(
+                        f"Timed out waiting for the shared EVA GPU slot in priority queue ({workload})"
+                    )
+                acquired = False
+                try:
+                    with _os_gpu_lock(min(0.1, remaining)):
+                        acquired = True
+                        if _is_queue_head(ticket, store=store):
+                            try:
+                                yield
+                            finally:
+                                # Remove our queue entry before releasing the GPU lock.
+                                _delete_ticket(ticket, store=store)
+                            return
+                except GPUReservationTimeout:
+                    if acquired:
+                        # Do not mistake a workload's own timeout for lock contention.
+                        raise
+                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+        finally:
+            # Also clean up if queue inspection or acquisition failed.
+            _delete_ticket(ticket, store=store)
