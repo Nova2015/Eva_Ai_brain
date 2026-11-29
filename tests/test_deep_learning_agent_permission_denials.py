@@ -91,3 +91,22 @@ def test_permission_denial_audit_schema_is_idempotent(tmp_path):
 
     second = DeepLearningRegistry(db_path)
     assert second.list_agent_permission_denials("job-denial-1") == []
+
+
+def test_job_retention_preserves_jobs_with_permission_denial_history(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "permission-denial-retention.sqlite3")
+    for index in range(100):
+        job_id = f"denial-job-{index:03d}"
+        registry.create_agent_job(job_id, "inspect project", "/workspace")
+        registry.update_agent_job(job_id, status="done")
+
+    retained_job_id = "denial-job-000"
+    registry.append_agent_permission_denial(
+        retained_job_id, actor_id="alice",
+        required_permissions=["delete"], missing_permissions=["delete"],
+    )
+    registry.create_agent_job("denial-job-100", "inspect project", "/workspace")
+
+    assert registry.get_agent_job(retained_job_id) is not None
+    assert registry.list_agent_permission_denials(retained_job_id)[0]["actor_id"] == "alice"
+    assert registry.get_agent_job("denial-job-100") is not None
