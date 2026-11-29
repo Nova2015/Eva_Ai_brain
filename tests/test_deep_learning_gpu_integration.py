@@ -157,3 +157,51 @@ except TimeoutError:
     # Closing the consumer early must release the OS lock as well.
     with gpu_resource_reservation(timeout=1):
         pass
+
+
+def test_gpu_slot_timeout_does_not_mark_eva_local_machine_unhealthy(
+    monkeypatch, tmp_path
+):
+    from src import providers
+    from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+
+    release, thread, failures = _hold_gpu_slot(monkeypatch, tmp_path)
+    monkeypatch.setenv("EVA_GPU_RESOURCE_RESERVATION_TIMEOUT_SECONDS", "0.1")
+    request_calls = []
+    health_events = []
+    provider_events = []
+
+    class Completions:
+        def create(self, **kwargs):
+            request_calls.append(kwargs)
+            raise AssertionError("model server must not be contacted")
+
+    fake_client = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=Completions())
+    )
+    monkeypatch.setattr(providers, "_eva_local_client", lambda base_url: fake_client)
+    monkeypatch.setattr(
+        providers, "_record_health",
+        lambda *args, **kwargs: health_events.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        providers, "record",
+        lambda *args, **kwargs: provider_events.append((args, kwargs)),
+    )
+    try:
+        with pytest.raises(GPUReservationTimeout):
+            providers._call_eva_local_machine(
+                {"machine": "A", "base_url": "http://127.0.0.1:11434/v1",
+                 "model": "test-model"},
+                [{"role": "user", "content": "test"}],
+                32,
+                None,
+            )
+        assert request_calls == []
+        assert health_events == []
+        assert provider_events == []
+    finally:
+        release.set()
+        thread.join(timeout=3)
+    assert not thread.is_alive()
+    assert failures == []
