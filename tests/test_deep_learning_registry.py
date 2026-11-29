@@ -1246,3 +1246,19 @@ def test_agent_job_registry_rejects_invalid_status_and_unbounded_payloads(tmp_pa
             pending=[{} for _ in range(101)],
         )
     registry.close()
+
+
+
+def test_agent_job_registry_prunes_oldest_terminal_records_at_capacity(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "agent-retention.sqlite3")
+    for index in range(100):
+        registry.create_agent_job(
+            f"agent-job-{index:03d}", "Task", str(tmp_path)
+        )
+    registry.update_agent_job("agent-job-000", status="done")
+    registry.create_agent_job("agent-job-new", "New task", str(tmp_path))
+    assert registry.get_agent_job("agent-job-000") is None
+    assert registry.get_agent_job("agent-job-new")["status"] == "running"
+    with registry.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM agent_jobs").fetchone()[0] == 100
+    registry.close()
