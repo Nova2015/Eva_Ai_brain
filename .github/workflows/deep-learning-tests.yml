@@ -16,6 +16,7 @@ on:
       - "tests/test_agent_permissions.py"
       - "src/agent_delete_tool.py"
       - "src/agent_restore_tool.py"
+      - "src/agent_file_audit.py"
       - "tests/test_agent_delete_tool.py"
       - "tests/test_agent_restore_tool.py"
       - "start-eva-services.ps1"
