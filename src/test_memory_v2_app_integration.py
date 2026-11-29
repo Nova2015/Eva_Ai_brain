@@ -146,14 +146,7 @@ def test_legacy_memory_migration_route_is_admin_only_and_hides_database_paths():
         decorator and '"/admin/memory-v2/migrate"' in decorator
         for decorator in decorator_sources
     )
-    assert "require_admin" in route_source or any(
-        "require_admin" in (decorator or "")
-        for decorator in decorator_sources
-    )
-    assert "Depends(require_admin)" in source[
-        source.index("async def migrate_memory_v2_legacy_data") - 120:
-        source.index("async def migrate_memory_v2_legacy_data")
-    ]
+    assert "Depends(require_admin)" in route_source
     assert "manager.migrate_legacy_data(dry_run=req.dry_run)" in route_source
     assert '"source_db"' in route_source
     assert '"destination_db"' in route_source
