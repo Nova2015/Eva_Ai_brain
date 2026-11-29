@@ -467,6 +467,47 @@ class DeepLearningRegistry:
             if cursor.rowcount != 1:
                 raise KeyError("Agent job not found.")
 
+    def append_agent_approval_event(
+        self, job_id: str, *, decision: bool, actor_id: str
+    ) -> dict[str, Any]:
+        """Append an immutable approval decision without storing action payloads."""
+        if not isinstance(job_id, str) or not job_id or len(job_id) > 128:
+            raise ValueError("Invalid agent job ID.")
+        if not isinstance(decision, bool):
+            raise ValueError("Approval decision must be boolean.")
+        if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 256:
+            raise ValueError("Approval actor identity is required.")
+        event = {
+            "event_id": uuid.uuid4().hex,
+            "job_id": job_id,
+            "decision": decision,
+            "actor_id": actor_id.strip(),
+            "recorded_at": _now(),
+        }
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO agent_approval_audit "
+                "(event_id, job_id, decision, actor_id, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (event["event_id"], job_id, int(decision),
+                 event["actor_id"], event["recorded_at"]),
+            )
+        return event
+
+    def list_agent_approval_events(self, job_id: str) -> list[dict[str, Any]]:
+        """List immutable approval decisions for one durable agent job."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT event_id, job_id, decision, actor_id, recorded_at "
+                "FROM agent_approval_audit WHERE job_id = ? "
+                "ORDER BY recorded_at, event_id",
+                (job_id,),
+            ).fetchall()
+        return [
+            {**dict(row), "decision": bool(row["decision"])}
+            for row in rows
+        ]
+
     def get_agent_job(self, job_id: str) -> dict[str, Any] | None:
         """Read one persisted agent job without exposing database internals."""
         with self.connect() as conn:
