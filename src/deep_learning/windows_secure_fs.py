@@ -1712,11 +1712,33 @@ class WindowsSecureDirectory:
                         raise SecureFilesystemError("Invalid expected SHA-256 for file deletion.")
                     digest = hashlib.sha256()
                     while True:
-                        chunk = self.read_file(target_handle, 1024 * 1024)
-                        if not chunk:
+                        amount = 1024 * 1024
+                        buffer = ctypes.create_string_buffer(amount)
+                        bytes_read = wintypes.DWORD()
+                        ok = self._kernel32.ReadFile(
+                            target_handle,
+                            ctypes.cast(buffer, ctypes.c_void_p),
+                            amount,
+                            ctypes.byref(bytes_read),
+                            None,
+                        )
+                        if not ok:
+                            error = ctypes.get_last_error()
+                            if error == 38:  # ERROR_HANDLE_EOF
+                                break
+                            raise SecureFilesystemUnavailable(
+                                f"ReadFile failed during delete verification: "
+                                f"{ctypes.WinError(error)}"
+                            )
+                        count = int(bytes_read.value)
+                        if count > amount:
+                            raise SecureFilesystemUnavailable(
+                                "ReadFile returned an invalid byte count."
+                            )
+                        if count == 0:
                             break
-                        digest.update(chunk)
-                    if self.get_file_identity(target_handle) != identity:
+                        digest.update(buffer.raw[:count])
+                    if self._identity(target_handle, object_type="file") != identity:
                         raise IdentityMismatchError(
                             "File identity changed while verifying deletion digest."
                         )
