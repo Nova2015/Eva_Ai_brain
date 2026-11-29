@@ -118,3 +118,21 @@ def test_agent_git_diff_checks_failures_and_bounds_execution_time():
     assert "subprocess.TimeoutExpired" in diff_source
     assert 'HTTPException(503, "Unable to read workspace Git state")' in diff_source
     assert 'HTTPException(503, "Workspace Git operation is unavailable")' in diff_source
+
+
+
+def test_agent_job_registry_has_bounded_concurrency_and_retention():
+    source = SOURCE.read_text(encoding="utf-8")
+    assert "MAX_ACTIVE_JOBS = 4" in source
+    assert "MAX_RETAINED_JOBS = 100" in source
+    assert "JOBS_LOCK = threading.RLock()" in source
+    assert "def _prune_terminal_jobs_locked()" in source
+    start = source.index("def start(")
+    status = source.index("\n\n@router.get", start)
+    start_source = source[start:status]
+    assert "with JOBS_LOCK:" in start_source
+    assert "active_jobs >= MAX_ACTIVE_JOBS" in start_source
+    assert "HTTPException(429" in start_source
+    assert "_prune_terminal_jobs_locked()" in start_source
+    assert "len(jobs) >= MAX_RETAINED_JOBS" in start_source
+    assert "jobs.pop(job_id, None)" in start_source
