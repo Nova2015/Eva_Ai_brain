@@ -58,7 +58,7 @@ def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_p
     workspace.mkdir()
     backup = tmp_path / "private-backups"
     backup.mkdir()
-    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup))
+    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup), job_id="job-delete-test", actor_id="alice")
 
     result = executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
 
@@ -76,7 +76,7 @@ def test_backup_verification_failure_never_deletes_source(tmp_path):
     backup = tmp_path / "private-backups"
     backup.mkdir()
     _FakeStorage.corrupt_backup = True
-    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup))
+    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup), job_id="job-delete-test", actor_id="alice")
 
     with pytest.raises(RuntimeError, match="Backup verification failed"):
         executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
@@ -97,7 +97,7 @@ def test_delete_rejects_absolute_traversal_and_nonportable_paths(tmp_path, path)
     workspace.mkdir()
     backup = tmp_path / "private-backups"
     backup.mkdir()
-    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup))
+    executor = delete_tool.EVADeleteFileExecutor(str(workspace), str(backup), job_id="job-delete-test", actor_id="alice")
 
     with pytest.raises(ValueError, match="safe workspace-relative|traversal"):
         executor(delete_tool.EVADeleteFileAction(path=path))
@@ -116,4 +116,4 @@ def test_delete_tool_requires_explicit_protected_roots(monkeypatch, tmp_path):
         workspace = Workspace()
 
     with pytest.raises(RuntimeError, match="disabled"):
-        delete_tool.EVADeleteFileTool.create(State())
+        delete_tool.EVADeleteFileTool.create(State(), job_id="job-delete-test", actor_id="alice")
