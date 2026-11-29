@@ -97,3 +97,10 @@ def test_agent_approval_is_single_use_and_synchronized():
     assert 'job["status"] = "approval_received"' in approve_source
     assert 'job["event"].set()' in approve_source
     assert '"approval_lock": threading.Lock()' in source
+
+
+
+def test_agent_status_does_not_expose_exception_messages():
+    source = SOURCE.read_text(encoding="utf-8")
+    assert 'job["status"] = f"error: {type(exc).__name__}"' in source
+    assert 'job["status"] = f"error: {e}"' not in source
