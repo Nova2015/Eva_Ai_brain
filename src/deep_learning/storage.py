@@ -203,12 +203,20 @@ class SecureStorageDirectory:
         relative_path: str | os.PathLike[str],
         *,
         expected_identity=None,
+        expected_sha256: str | None = None,
     ) -> None:
         self._ensure_open()
         _relative_parts(relative_path)
+        if expected_sha256 is not None and (
+            not isinstance(expected_sha256, str)
+            or len(expected_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in expected_sha256)
+        ):
+            raise SecureFilesystemError("Expected SHA-256 must be lowercase hex.")
         self._backend.delete_file(
             relative_path,
             expected_identity=expected_identity,
+            expected_sha256=expected_sha256,
         )
 
     def delete_directory(self, relative_path: str | os.PathLike[str]) -> None:
