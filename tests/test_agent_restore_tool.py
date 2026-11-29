@@ -81,7 +81,8 @@ def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path, 
     ]
 
 
-def test_restore_never_overwrites_existing_destination(tmp_path):
+def test_restore_never_overwrites_existing_destination(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_file_audit, "_append_registry_audit", lambda **event: None)
     workspace = tmp_path / "workspace"
     backup = tmp_path / "backup"
     workspace.mkdir()
