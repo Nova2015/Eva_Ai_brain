@@ -496,6 +496,42 @@ class DeepLearningRegistry:
             )
         return event
 
+    def record_agent_approval(
+        self, job_id: str, *, decision: bool, actor_id: str
+    ) -> dict[str, Any]:
+        """Atomically persist the approval state and its immutable audit event."""
+        if not isinstance(job_id, str) or not job_id or len(job_id) > 128:
+            raise ValueError("Invalid agent job ID.")
+        if not isinstance(decision, bool):
+            raise ValueError("Approval decision must be boolean.")
+        if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 256:
+            raise ValueError("Approval actor identity is required.")
+
+        event = {
+            "event_id": uuid.uuid4().hex,
+            "job_id": job_id,
+            "decision": decision,
+            "actor_id": actor_id.strip(),
+            "recorded_at": _now(),
+        }
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                "UPDATE agent_jobs SET status='approval_received', approved=?, updated_at=? "
+                "WHERE job_id=? AND status='waiting_approval'",
+                (int(decision), event["recorded_at"], job_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("Agent job is not awaiting approval.")
+            conn.execute(
+                "INSERT INTO agent_approval_audit "
+                "(event_id, job_id, decision, actor_id, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (event["event_id"], job_id, int(decision),
+                 event["actor_id"], event["recorded_at"]),
+            )
+        return event
+
     def list_agent_approval_events(self, job_id: str) -> list[dict[str, Any]]:
         """List immutable approval decisions for one durable agent job."""
         with self.connect() as conn:
