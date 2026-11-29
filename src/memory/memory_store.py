@@ -752,3 +752,152 @@ def clear_user_facts(user_id: str) -> int:
         return cur.rowcount
     finally:
         conn.close()
+
+
+
+def migrate_legacy_data(source_db_path=None, dry_run=True):
+    """Safely copy V1 conversations and missing facts into the V2 database.
+
+    The source database and its legacy tables are never modified. Dry-run is
+    the default. Conversation identity is based on user, role, content and
+    timestamp; existing V2 facts always win on user_id conflicts.
+    """
+    destination_path = Path(DB_PATH).expanduser().resolve()
+    legacy_path = (
+        Path(source_db_path).expanduser().resolve()
+        if source_db_path is not None
+        else Path(__file__).resolve().parents[2] / "memory.db"
+    )
+    same_database = legacy_path == destination_path
+
+    init_memory_db()
+    report = {
+        "source_db": str(legacy_path),
+        "destination_db": str(destination_path),
+        "same_database": same_database,
+        "dry_run": bool(dry_run),
+        "conversations_available": 0,
+        "conversations_to_copy": 0,
+        "conversations_copied": 0,
+        "facts_available": 0,
+        "facts_to_copy": 0,
+        "facts_copied": 0,
+    }
+
+    if not same_database and not legacy_path.is_file():
+        return report
+
+    source_conn = None
+    destination_conn = None
+    try:
+        if same_database:
+            destination_conn = sqlite3.connect(destination_path)
+            source_conn = destination_conn
+        else:
+            source_conn = sqlite3.connect(
+                f"file:{legacy_path.as_posix()}?mode=ro", uri=True
+            )
+            destination_conn = sqlite3.connect(destination_path)
+
+        source_tables = {
+            row[0] for row in source_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        destination_tables = {
+            row[0] for row in destination_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+
+        if "conversations" in source_tables and "conversation_messages" in destination_tables:
+            report["conversations_available"] = source_conn.execute(
+                "SELECT COUNT(*) FROM conversations"
+            ).fetchone()[0]
+            report["conversations_to_copy"] = source_conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM conversations AS legacy
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM conversation_messages AS current
+                    WHERE current.user_id = legacy.user_id
+                      AND current.role = legacy.role
+                      AND current.content = legacy.content
+                      AND current.created_at = legacy.timestamp
+                )
+                """
+            ).fetchone()[0]
+
+        if "user_facts" in source_tables and "user_facts" in destination_tables:
+            report["facts_available"] = source_conn.execute(
+                "SELECT COUNT(*) FROM user_facts"
+            ).fetchone()[0]
+            if not same_database:
+                report["facts_to_copy"] = source_conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM user_facts AS legacy
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM user_facts AS current
+                        WHERE current.user_id = legacy.user_id
+                    )
+                    """
+                ).fetchone()[0]
+
+        if dry_run:
+            return report
+
+        destination_conn.execute("BEGIN IMMEDIATE")
+        if report["conversations_to_copy"]:
+            legacy_rows = source_conn.execute(
+                """
+                SELECT user_id, role, content, timestamp
+                FROM conversations ORDER BY id
+                """
+            ).fetchall()
+            for user_id, role, message, timestamp in legacy_rows:
+                exists = destination_conn.execute(
+                    """
+                    SELECT 1 FROM conversation_messages
+                    WHERE user_id = ? AND role = ? AND content = ? AND created_at = ?
+                    LIMIT 1
+                    """,
+                    (user_id, role, message, timestamp),
+                ).fetchone()
+                if not exists:
+                    destination_conn.execute(
+                        """
+                        INSERT INTO conversation_messages
+                            (user_id, role, content, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (user_id, role, message, timestamp),
+                    )
+                    report["conversations_copied"] += 1
+
+        if report["facts_to_copy"]:
+            facts_rows = source_conn.execute(
+                "SELECT user_id, facts, updated_at FROM user_facts ORDER BY user_id"
+            ).fetchall()
+            for user_id, facts, updated_at in facts_rows:
+                cur = destination_conn.execute(
+                    """
+                    INSERT INTO user_facts (user_id, facts, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(user_id) DO NOTHING
+                    """,
+                    (user_id, facts, updated_at),
+                )
+                report["facts_copied"] += max(cur.rowcount, 0)
+
+        destination_conn.commit()
+        return report
+    except Exception:
+        if destination_conn is not None:
+            destination_conn.rollback()
+        raise
+    finally:
+        if source_conn is not None:
+            source_conn.close()
+        if destination_conn is not None and destination_conn is not source_conn:
+            destination_conn.close()
