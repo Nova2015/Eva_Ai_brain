@@ -260,3 +260,20 @@ def test_file_tools_receive_server_owned_job_and_authenticated_actor_context():
     assert "task" not in setup
     assert "actor_id" in source[source.index("def start("):source.index("def status(")]
     assert '"owner_actor_id": actor_id' in source
+
+def test_approval_won_lock_at_timeout_is_not_discarded():
+    source = SOURCE.read_text(encoding="utf-8")
+    runner_start = source.index("def run_agent(")
+    runner_end = source.index("\n\ndef validate_workspace", runner_start)
+    runner = source[runner_start:runner_end]
+
+    wait = runner.index('job["event"].wait(timeout=APPROVAL_TIMEOUT)')
+    lock = runner.index('with job["approval_lock"]:', wait)
+    approved = runner.index('approved = (', lock)
+    assert wait < lock < approved
+    decision = runner[approved:runner.index('job["pending"] = []', approved)]
+    assert 'job["status"] == "approval_received"' in decision
+    assert 'job["approved"] is True' in decision
+    assert "got_answer" not in runner
+    assert 'if not approved and job["status"] == "waiting_approval":' in runner
+
