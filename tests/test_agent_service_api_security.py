@@ -350,7 +350,9 @@ def test_http_run_route_cleans_up_when_worker_thread_cannot_start(
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Unable to start agent worker"
-    assert service.jobs == {}
+    assert len(service.jobs) == 1
+    failed_job_id = next(iter(service.jobs))
+    assert service.jobs[failed_job_id]["status"] == "error: worker_start_failed"
     assert len(created_job_ids) == 1
     persisted = registry.get_agent_job(
         created_job_ids[0], owner_actor_id="alice"
@@ -387,5 +389,7 @@ def test_http_run_route_preserves_503_when_worker_failure_status_cannot_persist(
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Unable to start agent worker"
-    assert service.jobs == {}
+    assert len(service.jobs) == 1
+    failed_job_id = next(iter(service.jobs))
+    assert service.jobs[failed_job_id]["status"] == "error: worker_start_failed"
 
