@@ -22,12 +22,22 @@ def _called_names(tree):
     return names
 
 
-def test_app_routes_do_not_call_legacy_memory_manager():
-    """The legacy getter may remain for compatibility, but app flows must not call it."""
-    calls = _called_names(_app_tree())
+def test_app_uses_only_memory_v2_manager():
+    """The application must not expose or call the removed V1 memory getter."""
+    tree = _app_tree()
+    calls = _called_names(tree)
+    definitions = {node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    imports = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    }
 
     assert "get_memory_v2" in calls
     assert "get_memory" not in calls
+    assert "get_memory" not in definitions
+    assert "memory_manager" not in imports
 
 
 def test_app_uses_memory_v2_message_api():
