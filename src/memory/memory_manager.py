@@ -11,6 +11,7 @@ from .memory_store import (
     get_history,
     init_memory_db,
     list_memories,
+    migrate_legacy_data,
     save_chat,
     save_memory as store_memory,
     supersede_memory,
@@ -248,3 +249,6 @@ class MemoryV2Manager:
 
     def clear_conversation_history(self, user_id):
         return clear_conversation_history(user_id)
+
+    def migrate_legacy_data(self, source_db_path=None, dry_run=True):
+        return migrate_legacy_data(source_db_path=source_db_path, dry_run=dry_run)
