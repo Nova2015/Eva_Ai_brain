@@ -370,7 +370,16 @@ def test_preview_counts_match_actual_partial_migration_with_duplicates_and_facts
 
     monkeypatch.setattr(store, "DB_PATH", destination)
     manager = MemoryV2Manager()
-    manager.add_message("user-a", "user", "same legacy message", "2026-08-03T10:00:00")
+    conn = sqlite3.connect(destination)
+    conn.execute(
+        """
+        INSERT INTO conversation_messages (user_id, role, content, created_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        ("user-a", "user", "same legacy message", "2026-08-03T10:00:00"),
+    )
+    conn.commit()
+    conn.close()
     manager.update_facts("user-a", {"profession": "current V2"})
 
     preview = store.preview_legacy_data(source_db_path=source)
