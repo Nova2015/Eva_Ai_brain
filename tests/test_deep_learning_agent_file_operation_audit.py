@@ -166,3 +166,52 @@ def test_file_operation_audit_api_helper_authenticates_owner_scope(tmp_path):
     assert "Depends(require_key)" in route
     assert "list_owner_file_operation_audit(" in route
     assert 'HTTPException(404, "job not found")' in route
+
+
+
+def test_local_file_audit_persists_authenticated_owner_context(tmp_path, monkeypatch):
+    import json
+
+    from src import agent_file_audit
+
+    class _Storage:
+        def __init__(self):
+            self.files = {}
+
+        def ensure_directory_tree(self, path):
+            assert path == "audit"
+
+        def atomic_write(self, path, data, *, replace=False):
+            assert replace is False
+            assert path.startswith("audit/")
+            self.files[path] = data
+
+    storage = _Storage()
+    registry_events = []
+    monkeypatch.setattr(
+        agent_file_audit,
+        "_append_registry_audit",
+        lambda **kwargs: registry_events.append(kwargs),
+    )
+
+    event = agent_file_audit.record_file_operation_audit(
+        storage,
+        operation="delete",
+        backup_id="e" * 32,
+        sha256="f" * 64,
+        outcome="attempted",
+        job_id="owner-job",
+        actor_id="alice",
+    )
+
+    persisted = json.loads(storage.files[f"audit/{event['event_id']}.json"])
+    assert persisted["job_id"] == "owner-job"
+    assert persisted["actor_id"] == "alice"
+    assert registry_events == [{
+        "job_id": "owner-job",
+        "actor_id": "alice",
+        "operation": "delete",
+        "backup_id": "e" * 32,
+        "sha256": "f" * 64,
+        "outcome": "attempted",
+    }]
