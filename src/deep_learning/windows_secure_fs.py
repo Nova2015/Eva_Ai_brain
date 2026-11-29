@@ -1665,6 +1665,13 @@ class WindowsSecureDirectory:
         expected_sha256: str | None = None,
     ) -> None:
         """Delete one file or empty directory through its native handle."""
+        if expected_sha256 is not None and (
+            directory
+            or not isinstance(expected_sha256, str)
+            or len(expected_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in expected_sha256)
+        ):
+            raise SecureFilesystemError("Invalid expected SHA-256 for file deletion.")
         with self._parent_handle(relative_path) as (name, parent):
             target_handle = self._nt_open(
                 name,
@@ -1704,12 +1711,6 @@ class WindowsSecureDirectory:
                     )
 
                 if expected_sha256 is not None:
-                    if directory or (
-                        not isinstance(expected_sha256, str)
-                        or len(expected_sha256) != 64
-                        or any(char not in "0123456789abcdef" for char in expected_sha256)
-                    ):
-                        raise SecureFilesystemError("Invalid expected SHA-256 for file deletion.")
                     digest = hashlib.sha256()
                     while True:
                         amount = 1024 * 1024
