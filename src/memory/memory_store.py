@@ -146,6 +146,14 @@ def init_memory_db():
     _ensure_memory_lifecycle_columns(conn)
 
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_facts (
+            user_id TEXT PRIMARY KEY,
+            facts TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS conversation_messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
@@ -679,6 +687,67 @@ def clear_conversation_history(user_id: str) -> int:
             "DELETE FROM conversation_messages WHERE user_id = ?",
             (user_id,),
         )
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+
+
+def get_facts(user_id: str) -> dict:
+    """Return the legacy-compatible structured facts for one user."""
+    if not user_id:
+        return {}
+    init_memory_db()
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT facts FROM user_facts WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return {}
+        import json
+        try:
+            value = json.loads(row["facts"])
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+    finally:
+        conn.close()
+
+
+def update_facts(user_id: str, new_facts: dict) -> bool:
+    """Merge structured facts without promoting them to validated memories."""
+    if not user_id or not isinstance(new_facts, dict) or not new_facts:
+        return False
+    import json
+    current = get_facts(user_id)
+    current.update(new_facts)
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO user_facts (user_id, facts, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                facts = excluded.facts,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, json.dumps(current, ensure_ascii=False), _utc_now()),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def clear_user_facts(user_id: str) -> int:
+    if not user_id:
+        return 0
+    init_memory_db()
+    conn = _connect()
+    try:
+        cur = conn.execute("DELETE FROM user_facts WHERE user_id = ?", (user_id,))
         conn.commit()
         return cur.rowcount
     finally:
