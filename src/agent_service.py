@@ -310,10 +310,16 @@ def run_agent(job_id: str, task: str):
                     job["status"] = "waiting_approval"
                 _persist_agent_job(job_id)
 
-                got_answer = job["event"].wait(timeout=APPROVAL_TIMEOUT)
+                job["event"].wait(timeout=APPROVAL_TIMEOUT)
                 with job["approval_lock"]:
-                    approved = got_answer and job["approved"]
-                    if not got_answer and job["status"] == "waiting_approval":
+                    # The lock-protected state is authoritative. An approval can
+                    # win the lock just as wait() reaches its timeout; do not
+                    # discard a decision that was durably recorded first.
+                    approved = (
+                        job["status"] == "approval_received"
+                        and job["approved"] is True
+                    )
+                    if not approved and job["status"] == "waiting_approval":
                         job["status"] = "approval_timeout"
                     job["pending"] = []
                     if approved:
