@@ -73,6 +73,9 @@ class EVARestoreFileExecutor(ToolExecutor[EVARestoreFileAction, EVARestoreFileOb
             size = manifest.get("size_bytes")
             if (
                 manifest.get("backup_id") != backup_id
+                or not isinstance(manifest.get("created_by_job_id"), str)
+                or not manifest.get("created_by_job_id")
+                or manifest.get("created_by_actor_id") != self.actor_id
                 or not isinstance(relative, str)
                 or not relative
                 or "\x00" in relative
