@@ -331,10 +331,19 @@ def approve(job_id: str, ok: bool):
         job["status"] = "approval_received"
         try:
             _persist_agent_job(job_id)
+            # The current API authenticates one shared key, not an individual user.
+            # Record that identity honestly rather than inventing a human actor.
+            _get_agent_registry().append_agent_approval_event(
+                job_id, decision=ok, actor_id="authenticated_agent_api_key"
+            )
         except Exception:
-            # Never release a tool action when its approval was not durably stored.
+            # Never release a tool action unless both state and audit are durable.
             job["approved"] = False
             job["status"] = "waiting_approval"
+            try:
+                _persist_agent_job(job_id)
+            except Exception:
+                pass
             raise HTTPException(503, "Unable to persist agent approval")
         job["event"].set()
     return {"ok": True}
