@@ -153,7 +153,7 @@ def test_agent_approval_is_persisted_before_worker_is_released():
     approve_start = source.index("def approve(")
     approve_end = source.index("\n\n@router.get", approve_start)
     approve_source = source[approve_start:approve_end]
-    assert approve_source.index("_persist_agent_job(job_id)") < approve_source.index('job["event"].set()')
+    assert approve_source.index("record_agent_approval(") < approve_source.index('job["event"].set()')
 
 
 
@@ -163,10 +163,11 @@ def test_agent_approval_fails_closed_if_durable_write_fails():
     approve_end = source.index("\n\n@router.get", approve_start)
     approve_source = source[approve_start:approve_end]
     assert "except Exception:" in approve_source
-    assert 'job["approved"] = False' in approve_source
-    assert 'job["status"] = "waiting_approval"' in approve_source
+    assert "record_agent_approval(" in approve_source
     assert 'HTTPException(503, "Unable to persist agent approval")' in approve_source
-    assert approve_source.index("_persist_agent_job(job_id)") < approve_source.index('job["event"].set()')
+    assert 'job["event"].set()' in approve_source
+    assert approve_source.index("record_agent_approval(") < approve_source.index('job["event"].set()')
+    assert approve_source.index('job["approved"] = ok') > approve_source.index("except Exception:")
 
 
 def test_agent_event_log_persists_only_event_type_not_payload():
