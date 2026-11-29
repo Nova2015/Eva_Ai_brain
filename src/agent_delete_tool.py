@@ -16,6 +16,11 @@ from typing import Sequence
 
 from pydantic import Field
 
+try:
+    from .agent_file_audit import record_file_operation_audit
+except ImportError:
+    from agent_file_audit import record_file_operation_audit
+
 from openhands.sdk import Action, Observation, TextContent, ToolDefinition
 from openhands.sdk.tool import ToolExecutor
 
@@ -99,11 +104,21 @@ class EVADeleteFileExecutor(ToolExecutor[EVADeleteFileAction, EVADeleteFileObser
                     json.dumps(manifest, sort_keys=True).encode("utf-8"),
                     replace=False,
                 )
+                record_file_operation_audit(
+                    backup, operation="delete", backup_id=backup_id,
+                    sha256=digest, outcome="attempted",
+                )
 
             # Delete only the exact object whose bytes were backed up. If a
             # symlink/reparse point or replacement races this operation, the
             # secure backend rejects it and the backup remains recoverable.
             source.delete_file(relative, expected_identity=before)
+
+        with SecureStorageDirectory(self.backup_root) as backup:
+            record_file_operation_audit(
+                backup, operation="delete", backup_id=backup_id,
+                sha256=digest, outcome="completed",
+            )
 
         return EVADeleteFileObservation(
             deleted=True,
