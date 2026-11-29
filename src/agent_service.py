@@ -112,6 +112,10 @@ def _validate_agent_api_key_uniqueness(
         raise RuntimeError(
             "AGENT_API_KEY must differ from every actor-specific API key"
         )
+    if legacy_key and "legacy_shared_agent_api_key" in actor_keys:
+        raise RuntimeError(
+            "legacy_shared_agent_api_key is reserved while AGENT_API_KEY is configured"
+        )
 
 
 _validate_agent_api_key_uniqueness(_AGENT_API_KEYS, AGENT_KEY)
