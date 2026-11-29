@@ -352,3 +352,26 @@ def test_restore_rejects_backup_created_by_another_actor(tmp_path, monkeypatch):
         executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
 
     assert (str(workspace), "cad/part.step") not in _FakeStorage.files
+
+
+@pytest.mark.parametrize("missing_field", ["created_by_job_id", "created_by_actor_id"])
+def test_restore_rejects_legacy_manifest_without_owner_metadata(tmp_path, missing_field):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "6" * 32
+    _prepare_backup(backup, backup_id)
+    manifest_key = (str(backup), backup_id + ".json")
+    manifest = json.loads(_FakeStorage.files[manifest_key].decode("utf-8"))
+    manifest.pop(missing_field)
+    _FakeStorage.files[manifest_key] = json.dumps(manifest).encode("utf-8")
+    executor = restore_tool.EVARestoreFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-restore-test", actor_id="alice",
+    )
+
+    with pytest.raises(RuntimeError, match="manifest failed validation"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert (str(workspace), "cad/part.step") not in _FakeStorage.files
