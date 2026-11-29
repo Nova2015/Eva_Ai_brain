@@ -53,7 +53,7 @@ def test_agent_approval_audit_is_append_only(tmp_path):
 
 def test_agent_approval_audit_rejects_missing_job_and_invalid_actor(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "agent-audit-validation.sqlite3")
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(PermissionError, match="owner mismatch"):
         registry.append_agent_approval_event(
             "missing-job", decision=True, actor_id="authenticated_agent_api_key"
         )
@@ -67,7 +67,10 @@ def test_job_retention_preserves_jobs_with_immutable_approval_history(tmp_path):
     registry = DeepLearningRegistry(tmp_path / "agent-audit-retention.sqlite3")
     for index in range(100):
         job_id = f"job-{index:03d}"
-        registry.create_agent_job(job_id, "inspect project", "/workspace")
+        registry.create_agent_job(
+            job_id, "inspect project", "/workspace",
+            owner_actor_id="authenticated_agent_api_key",
+        )
         registry.update_agent_job(job_id, status="done")
 
     retained_job_id = "job-000"
@@ -219,3 +222,23 @@ def test_restart_recovery_does_not_create_approval_audit_or_resume_pending_actio
     assert job["approved"] is False
     assert registry.list_agent_approval_events("restart-no-replay") == []
 
+def test_agent_approval_audit_requires_authenticated_job_owner(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "agent-approval-owner.sqlite3")
+    registry.create_agent_job(
+        "owned-approval-job", "inspect project", "/workspace",
+        owner_actor_id="alice",
+    )
+
+    with pytest.raises(PermissionError, match="owner mismatch"):
+        registry.append_agent_approval_event(
+            "owned-approval-job", decision=True, actor_id="mallory"
+        )
+
+    assert registry.list_agent_approval_events("owned-approval-job") == []
+
+    event = registry.append_agent_approval_event(
+        "owned-approval-job", decision=False, actor_id="alice"
+    )
+    assert event["actor_id"] == "alice"
+    assert registry.list_agent_approval_events("owned-approval-job") == [event]
+    registry.close()
