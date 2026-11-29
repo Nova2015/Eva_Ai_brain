@@ -161,7 +161,7 @@ def _call_eva_local(prompt: str, model: str, system: str, history: List[Dict] = 
     for h in (history or []):
         messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
     messages.append({"role": "user", "content": prompt})
-    content = providers.dispatch("eva_local", messages, max_tokens=max_tokens, temperature=temperature)
+    content = providers.dispatch("eva_local", messages, max_tokens=max_tokens, temperature=temperature, gpu_workload="rag_inference")
     _log_raw_model_response(content or "")
     return (content or "").strip()
 
