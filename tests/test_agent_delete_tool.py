@@ -33,7 +33,7 @@ class _FakeStorage:
         return value
 
     def ensure_directory_tree(self, path):
-        assert path == datetime.now(timezone.utc).strftime("%Y/%m/%d")
+        assert path == "audit"
 
     def atomic_write(self, path, payload, replace=False):
         assert replace is False
@@ -67,6 +67,7 @@ def test_delete_creates_and_verifies_backup_before_identity_checked_delete(tmp_p
     assert _FakeStorage.source_deleted is True
     assert any(path.endswith(".backup") for path in _FakeStorage.files)
     assert any(path.endswith(".json") for path in _FakeStorage.files)
+    assert sum(path.startswith("audit/") for path in _FakeStorage.files) == 2
 
 
 def test_backup_verification_failure_never_deletes_source(tmp_path):
