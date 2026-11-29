@@ -114,3 +114,37 @@ def test_agent_approval_audit_failure_rolls_back_job_state(tmp_path):
     assert job["status"] == "waiting_approval"
     assert job["approved"] is None
     assert registry.list_agent_approval_events(job_id) == []
+
+
+
+def test_agent_job_owner_scope_blocks_cross_actor_reads_and_approvals(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "agent-owner-scope.sqlite3")
+    registry.create_agent_job(
+        "owned-job", "inspect project", "/workspace", owner_actor_id="alice"
+    )
+    registry.update_agent_job("owned-job", status="waiting_approval")
+
+    assert registry.get_agent_job("owned-job", owner_actor_id="alice") is not None
+    assert registry.get_agent_job("owned-job", owner_actor_id="mallory") is None
+
+    with pytest.raises(RuntimeError, match="not awaiting approval"):
+        registry.record_agent_approval(
+            "owned-job", decision=True, actor_id="mallory"
+        )
+
+    job = registry.get_agent_job("owned-job", owner_actor_id="alice")
+    assert job["status"] == "waiting_approval"
+    assert registry.list_agent_approval_events("owned-job") == []
+
+
+def test_legacy_agent_jobs_migrate_to_shared_principal_scope(tmp_path):
+    db_path = tmp_path / "legacy-agent.sqlite3"
+    registry = DeepLearningRegistry(db_path)
+    registry.create_agent_job("legacy-job", "inspect project", "/workspace")
+    with registry.connect() as conn:
+        conn.execute("ALTER TABLE agent_jobs DROP COLUMN owner_actor_id")
+    registry.close()
+
+    migrated = DeepLearningRegistry(db_path)
+    job = migrated.get_agent_job("legacy-job")
+    assert job["owner_actor_id"] == "legacy_shared_agent_api_key"
