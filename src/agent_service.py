@@ -76,6 +76,8 @@ if not os.path.isdir(WORKSPACE):
 AGENT_KEY = env("AGENT_API_KEY")
 MAX_STEPS = 30
 APPROVAL_TIMEOUT = 600
+MAX_ACTIVE_JOBS = 4
+MAX_RETAINED_JOBS = 100
 
 api_key_header = APIKeyHeader(name="X-Agent-Key", auto_error=False)
 
@@ -86,6 +88,21 @@ def require_key(key: str | None = Depends(api_key_header)):
 
 
 jobs = {}
+JOBS_LOCK = threading.RLock()
+_ACTIVE_JOB_STATUSES = {"running", "waiting_approval", "approval_received"}
+
+
+def _prune_terminal_jobs_locked() -> None:
+    """Keep the in-memory job registry bounded without evicting active work."""
+    while len(jobs) >= MAX_RETAINED_JOBS:
+        terminal_id = next(
+            (job_id for job_id, job in jobs.items()
+             if job.get("status") not in _ACTIVE_JOB_STATUSES),
+            None,
+        )
+        if terminal_id is None:
+            break
+        del jobs[terminal_id]
 
 
 def _run_local_llm_step(operation, *args, **kwargs):
@@ -204,11 +221,29 @@ def start(request: AgentRunRequest):
 
     workspace = validate_workspace(request.workspace)
 
-    job_id = uuid.uuid4().hex[:8]
-    jobs[job_id] = {"status": "running", "pending": [], "approved": False,
-                    "event": threading.Event(), "approval_lock": threading.Lock(),
-                    "log": [], "counts": Counter(), "workspace": workspace}
-    threading.Thread(target=run_agent, args=(job_id, task), daemon=True).start()
+    job_id = uuid.uuid4().hex
+    with JOBS_LOCK:
+        active_jobs = sum(
+            job.get("status") in _ACTIVE_JOB_STATUSES
+            for job in jobs.values()
+        )
+        if active_jobs >= MAX_ACTIVE_JOBS:
+            raise HTTPException(429, "Agent capacity is full; retry later")
+        _prune_terminal_jobs_locked()
+        if len(jobs) >= MAX_RETAINED_JOBS:
+            raise HTTPException(503, "Agent job registry is full")
+        jobs[job_id] = {"status": "running", "pending": [], "approved": False,
+                        "event": threading.Event(),
+                        "approval_lock": threading.Lock(),
+                        "log": [], "counts": Counter(), "workspace": workspace}
+    try:
+        threading.Thread(
+            target=run_agent, args=(job_id, task), daemon=True
+        ).start()
+    except RuntimeError:
+        with JOBS_LOCK:
+            jobs.pop(job_id, None)
+        raise HTTPException(503, "Unable to start agent worker")
     return {"job_id": job_id}
 
 
