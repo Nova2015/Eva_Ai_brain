@@ -230,7 +230,10 @@ def test_agent_api_key_configuration_validates_principals_and_secrets():
     assert "AGENT_API_KEYS_JSON must be a valid JSON object" in source
     assert "AGENT_API_KEYS_JSON must map actor IDs to non-empty API keys" in source
     assert "actor != actor.strip()" in source
-    assert "len(set(_AGENT_API_KEYS.values())) != len(_AGENT_API_KEYS)" in source
+    assert "def _validate_agent_api_key_uniqueness(" in source
+    assert "len(set(actor_keys.values())) != len(actor_keys)" in source
+    assert "legacy_key in actor_keys.values()" in source
+    assert "AGENT_API_KEY must differ from every actor-specific API key" in source
     assert "AGENT_API_KEYS_JSON must use a unique API key for each actor" in source
     assert "AGENT_API_KEY or AGENT_API_KEYS_JSON" in source
 
