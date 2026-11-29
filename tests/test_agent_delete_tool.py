@@ -279,3 +279,38 @@ def test_delete_fails_closed_when_local_attempted_audit_cannot_be_written(tmp_pa
     assert _FakeStorage.source_deleted is False
     assert any(path.endswith(".backup") for path in _FakeStorage.files)
     assert any(path.endswith(".json") for path in _FakeStorage.files)
+
+
+
+def test_delete_preserves_source_and_verified_backup_when_content_changes_before_unlink(
+    tmp_path, monkeypatch
+):
+    from src.deep_learning.secure_fs import IdentityMismatchError
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    backup = tmp_path / "private-backups"
+    backup.mkdir()
+
+    def reject_changed_content(self, path, expected_identity, expected_sha256=None):
+        assert path == "models/part.step"
+        assert expected_sha256 == hashlib.sha256(b"verified CAD data").hexdigest()
+        raise IdentityMismatchError("File content changed after backup; deletion refused.")
+
+    monkeypatch.setattr(_FakeStorage, "delete_file", reject_changed_content)
+    monkeypatch.setattr(
+        agent_file_audit,
+        "_append_registry_audit",
+        lambda **event: None,
+    )
+    executor = delete_tool.EVADeleteFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-delete-content-race", actor_id="alice",
+    )
+
+    with pytest.raises(IdentityMismatchError, match="content changed after backup"):
+        executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
+
+    assert _FakeStorage.source_deleted is False
+    assert any(path.endswith(".backup") for path in _FakeStorage.files)
+    assert any(path.endswith(".json") for path in _FakeStorage.files)
