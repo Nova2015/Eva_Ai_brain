@@ -366,15 +366,31 @@ def run_agent(job_id: str, task: str):
             pass
 
 
-def _workspace_identity(path: str) -> tuple[int, int]:
-    """Return the directory identity without following a replaced symlink."""
-    try:
-        info = os.stat(path, follow_symlinks=False)
-    except OSError:
-        raise HTTPException(409, "Workspace identity changed")
-    if not stat.S_ISDIR(info.st_mode):
-        raise HTTPException(409, "Workspace identity changed")
-    return info.st_dev, info.st_ino
+def _workspace_identity(path: str) -> tuple[tuple[str, int, int], ...]:
+    """Capture every directory identity from the filesystem root to the workspace.
+
+    Checking only the leaf directory misses replacement of one of its parents.
+    Use lstat-style metadata for each component and reject symlinks so a swapped
+    ancestor cannot redirect a later OpenHands or Git operation.
+    """
+    absolute = Path(os.path.abspath(path))
+    anchor = Path(absolute.anchor)
+    components = [anchor]
+    current = anchor
+    for part in absolute.parts[1:]:
+        current = current / part
+        components.append(current)
+
+    identities = []
+    for component in components:
+        try:
+            info = os.stat(str(component), follow_symlinks=False)
+        except OSError:
+            raise HTTPException(409, "Workspace identity changed")
+        if not stat.S_ISDIR(info.st_mode):
+            raise HTTPException(409, "Workspace identity changed")
+        identities.append((str(component), info.st_dev, info.st_ino))
+    return tuple(identities)
 
 
 def _assert_job_workspace_identity(job: dict) -> None:
