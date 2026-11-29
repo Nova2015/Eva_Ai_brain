@@ -415,11 +415,21 @@ def start(request: AgentRunRequest, actor_id: str = Depends(require_key)):
         threading.Thread(
             target=run_agent, args=(job_id, task), daemon=True
         ).start()
-    except RuntimeError:
+    except Exception:
+        # Thread.start() can fail for reasons beyond RuntimeError (for example,
+        # OS resource exhaustion). Keep the API response deterministic and
+        # never leave a failed worker in the in-memory active-job registry.
         with JOBS_LOCK:
-            jobs[job_id]["status"] = "error: worker_start_failed"
-            _persist_agent_job(job_id)
-            jobs.pop(job_id, None)
+            if job_id in jobs:
+                jobs[job_id]["status"] = "error: worker_start_failed"
+                try:
+                    _persist_agent_job(job_id)
+                except Exception:
+                    # The original durable row remains non-runnable and startup
+                    # recovery will fail it closed if this status write also fails.
+                    pass
+                finally:
+                    jobs.pop(job_id, None)
         raise HTTPException(503, "Unable to start agent worker")
     return {"job_id": job_id}
 
