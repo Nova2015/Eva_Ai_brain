@@ -86,7 +86,7 @@ class DeepLearningRegistry:
     SQLITE_APPLICATION_ID = 1163282756  # ASCII EVA registry identifier
     _REGISTRY_TABLES = {
         'dl_datasets', 'dl_training_jobs', 'dl_models',
-        'dl_artifact_cleanup_claims', 'dl_model_lifecycle_events',
+        'dl_artifact_cleanup_claims', 'dl_model_lifecycle_events', 'dl_gpu_queue',
     }
 
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
@@ -298,6 +298,19 @@ class DeepLearningRegistry:
                     last_error TEXT,
                     PRIMARY KEY(model_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS dl_gpu_queue (
+                    ticket_id TEXT PRIMARY KEY,
+                    workload TEXT NOT NULL CHECK (
+                        workload IN ('interactive_inference', 'rag_inference', 'background_training')
+                    ),
+                    priority INTEGER NOT NULL CHECK (priority IN (0, 1, 2)),
+                    created_at TEXT NOT NULL,
+                    hostname TEXT NOT NULL,
+                    process_id INTEGER NOT NULL,
+                    process_started_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dl_gpu_queue_order
+                    ON dl_gpu_queue(priority, created_at, ticket_id);
             """)
             # Additive, idempotent migration for databases created by older builds.
             existing_columns = {
