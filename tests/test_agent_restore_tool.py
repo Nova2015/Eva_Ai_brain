@@ -241,3 +241,31 @@ def test_restore_tool_factory_binds_only_server_owned_audit_context(monkeypatch,
     assert tools[0].executor.job_id == "job-1"
     assert tools[0].executor.actor_id == "alice"
 
+def test_restore_fails_closed_when_attempted_registry_audit_cannot_persist(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "backup"
+    workspace.mkdir()
+    backup.mkdir()
+    backup_id = "f" * 32
+    _prepare_backup(backup, backup_id)
+
+    def unavailable_registry(**event):
+        raise RuntimeError("audit registry unavailable")
+
+    monkeypatch.setattr(agent_file_audit, "_append_registry_audit", unavailable_registry)
+    executor = restore_tool.EVARestoreFileExecutor(
+        str(workspace), str(backup),
+        job_id="job-restore-audit-failure", actor_id="alice",
+    )
+
+    with pytest.raises(RuntimeError, match="audit registry unavailable"):
+        executor(restore_tool.EVARestoreFileAction(backup_id=backup_id))
+
+    assert (str(workspace), "cad/part.step") not in _FakeStorage.files
+    audit_events = [
+        value for (root, path), value in _FakeStorage.files.items()
+        if root == str(backup) and path.startswith("audit/")
+    ]
+    assert len(audit_events) == 1
+    assert b'"outcome": "attempted"' in audit_events[0]
+
