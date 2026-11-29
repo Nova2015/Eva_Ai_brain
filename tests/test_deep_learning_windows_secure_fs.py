@@ -901,6 +901,15 @@ def test_delete_verifies_digest_on_the_same_native_handle():
     relative_path = f"delete-digest-{uuid.uuid4().hex}.tmp"
     payload = b"verified Windows CAD payload"
     identity = None
+    original_nt_open = secure._nt_open
+    digest_share_modes = []
+
+    def track_nt_open(name, parent=None, **kwargs):
+        if kwargs.get("share_access") is not None:
+            digest_share_modes.append(kwargs["share_access"])
+        return original_nt_open(name, parent, **kwargs)
+
+    secure._nt_open = track_nt_open
     try:
         handle = secure.create_exclusive(relative_path)
         secure.write_file(handle, payload)
@@ -929,6 +938,7 @@ def test_delete_verifies_digest_on_the_same_native_handle():
             expected_identity=identity,
             expected_sha256=hashlib.sha256(payload).hexdigest(),
         )
+        assert digest_share_modes == [0x1 | 0x4, 0x1 | 0x4]
     finally:
         try:
             secure.delete_file(relative_path)
