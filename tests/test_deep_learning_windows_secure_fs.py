@@ -891,3 +891,58 @@ def test_validate_private_file_accepts_securely_created_file():
         except FileNotFoundError:
             pass
         secure.close()
+
+
+
+def test_delete_verifies_digest_on_the_same_native_handle():
+    import hashlib
+
+    secure = WindowsSecureDirectory(_storage_root())
+    relative_path = f"delete-digest-{uuid.uuid4().hex}.tmp"
+    payload = b"verified Windows CAD payload"
+    identity = None
+    try:
+        handle = secure.create_exclusive(relative_path)
+        secure.write_file(handle, payload)
+        secure.flush_file(handle)
+        identity = secure.get_file_identity(handle)
+        secure.close_file(handle)
+
+        with pytest.raises(
+            IdentityMismatchError,
+            match="content changed after backup",
+        ):
+            secure.delete_file(
+                relative_path,
+                expected_identity=identity,
+                expected_sha256=hashlib.sha256(b"stale backup").hexdigest(),
+            )
+
+        read_handle = secure.open_read(relative_path)
+        try:
+            assert secure.read_file(read_handle, len(payload)) == payload
+        finally:
+            secure.close_file(read_handle)
+
+        secure.delete_file(
+            relative_path,
+            expected_identity=identity,
+            expected_sha256=hashlib.sha256(payload).hexdigest(),
+        )
+    finally:
+        try:
+            secure.delete_file(relative_path)
+        except FileNotFoundError:
+            pass
+        secure.close()
+
+
+@pytest.mark.parametrize("digest", ["", "g" * 64, "A" * 64, "0" * 63])
+def test_delete_rejects_malformed_expected_digest(digest):
+    secure = WindowsSecureDirectory.__new__(WindowsSecureDirectory)
+    with pytest.raises(SecureFilesystemError, match="Invalid expected SHA-256"):
+        secure._delete_entry(
+            "file.bin",
+            directory=False,
+            expected_sha256=digest,
+        )
