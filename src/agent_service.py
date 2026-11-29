@@ -277,7 +277,9 @@ def run_agent(job_id: str, task: str):
                     pending_details.append({
                         "tool": action_event.tool_name,
                         "summary": action_event.summary,
-                        "action": str(action_event.action),
+                        # Never expose serialized SDK action arguments through
+                        # the status API: file-editor payloads may contain full
+                        # file contents, commands, or sensitive paths.
                         "required_permissions": sorted(required),
                         "missing_permissions": sorted(missing),
                     })
