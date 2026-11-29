@@ -256,3 +256,37 @@ def test_memory_v2_reads_legacy_facts_without_migration_and_v2_wins(tmp_path, mo
         "location": "Pune",
     }
     assert manager.get_facts("user-b") == {}
+
+
+def test_clear_legacy_user_data_refuses_symbolic_link_target(tmp_path, monkeypatch):
+    import sqlite3
+
+    from memory import memory_store as store
+
+    target = tmp_path / "actual-legacy.db"
+    conn = sqlite3.connect(target)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+        ("user-a", "user", "must remain", "2026-01-01"),
+    )
+    conn.commit()
+    conn.close()
+
+    link = tmp_path / "legacy.db"
+    try:
+        link.symlink_to(target)
+    except (NotImplementedError, OSError):
+        pytest.skip("Symbolic links are unavailable in this environment")
+
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", link)
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory-v2.db")
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        store.clear_legacy_user_data("user-a")
+
+    conn = sqlite3.connect(target)
+    assert conn.execute("SELECT content FROM conversations").fetchone()[0] == "must remain"
+    conn.close()
