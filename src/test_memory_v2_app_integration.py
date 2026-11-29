@@ -183,7 +183,7 @@ def test_migration_preview_does_not_initialize_memory_manager():
         and node.name == "migrate_memory_v2_legacy_data"
     )
     preview_branch = next(
-        node for node in route.body
+        node for node in ast.walk(route)
         if isinstance(node, ast.If)
         and isinstance(node.test, ast.Attribute)
         and isinstance(node.test.value, ast.Name)
