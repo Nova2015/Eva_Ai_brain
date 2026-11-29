@@ -5863,7 +5863,7 @@ async def chat(request: Request, req: ChatRequest, current_user: str = Depends(g
                 run.event("Vision agent returned analysis", 70, data={"provider": result.get("provider", "vision-agent")})
                 agent_status = get_agent_status("vision")
                 try:
-                    memory = get_memory()
+                    memory = get_memory_v2()
                     user_question = original_question or f"Analyze uploaded image: {req.image_filename or 'image'}"
                     if req.memory_enabled:
                         memory.add_message(req.user_id, "user", user_question)
@@ -6270,7 +6270,9 @@ async def chat(request: Request, req: ChatRequest, current_user: str = Depends(g
         user_memory = ""
         if req.memory_enabled:
             try:
-                memory = get_memory()
+                memory = get_memory_v2()
+                if not memory:
+                    raise RuntimeError("Memory V2 unavailable")
                 user_memory = memory.get_memory_summary(req.user_id)
             except Exception:
                 memory = None
