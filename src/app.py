@@ -11795,7 +11795,7 @@ async def chat_stream(req: ChatReq):
                         await asyncio.sleep(0)
 
                 try:
-                    mem = get_memory()
+                    mem = get_memory_v2()
                     mem.add_message(req.user_id, "user", stream_question)
                     mem.add_message(req.user_id, "assistant", full_reply)
                 except Exception as mem_exc:
@@ -11865,7 +11865,7 @@ async def chat_stream(req: ChatReq):
                 yield f"data: {data}\\n\\n"
 
             try:
-                mem = get_memory()
+                mem = get_memory_v2()
                 mem.add_message(req.user_id, "user", stream_question)
                 mem.add_message(req.user_id, "assistant", full_reply)
             except Exception as mem_exc:
