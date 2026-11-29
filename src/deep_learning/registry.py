@@ -87,6 +87,7 @@ class DeepLearningRegistry:
     _REGISTRY_TABLES = {
         'dl_datasets', 'dl_training_jobs', 'dl_models',
         'dl_artifact_cleanup_claims', 'dl_model_lifecycle_events', 'dl_gpu_queue',
+        'agent_jobs',
     }
 
     def __init__(self, db_path: str | os.PathLike[str] | None = None):
@@ -311,6 +312,21 @@ class DeepLearningRegistry:
                 );
                 CREATE INDEX IF NOT EXISTS idx_dl_gpu_queue_order
                     ON dl_gpu_queue(priority, created_at, ticket_id);
+                CREATE TABLE IF NOT EXISTS agent_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    task TEXT NOT NULL,
+                    workspace TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    pending_json TEXT NOT NULL DEFAULT '[]',
+                    approved INTEGER,
+                    counts_json TEXT NOT NULL DEFAULT '{}',
+                    log_json TEXT NOT NULL DEFAULT '[]',
+                    error_code TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_jobs_status_updated
+                    ON agent_jobs(status, updated_at);
             """)
             # Additive, idempotent migration for databases created by older builds.
             existing_columns = {
@@ -346,6 +362,109 @@ class DeepLearningRegistry:
                 raise SecureFilesystemError(
                     "Could not persist the EVA registry SQLite application_id."
                 )
+
+    def create_agent_job(self, job_id: str, task: str, workspace: str) -> None:
+        """Persist private local-agent job input before its worker is started."""
+        if not isinstance(job_id, str) or not job_id or len(job_id) > 128:
+            raise ValueError("Invalid agent job ID.")
+        if not isinstance(task, str) or not task.strip() or len(task) > 20000:
+            raise ValueError("Invalid agent task.")
+        if not isinstance(workspace, str) or not workspace or len(workspace) > 4096:
+            raise ValueError("Invalid agent workspace.")
+        now = _now()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO agent_jobs "
+                "(job_id, task, workspace, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'running', ?, ?)",
+                (job_id, task, workspace, now, now),
+            )
+
+    def update_agent_job(
+        self, job_id: str, *, status: str,
+        pending: list[dict[str, Any]] | None = None,
+        approved: bool | None = None,
+        counts: dict[str, int] | None = None,
+        log: list[str] | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        """Atomically persist the latest agent job state and bounded diagnostics."""
+        if status not in {
+            "running", "waiting_approval", "approval_received",
+            "approval_timeout", "done", "interrupted", "error",
+        }:
+            raise ValueError("Invalid agent job status.")
+        if pending is not None and (
+            not isinstance(pending, list) or len(pending) > 100
+            or any(not isinstance(item, dict) for item in pending)
+        ):
+            raise ValueError("Invalid pending agent actions.")
+        if counts is not None and (
+            not isinstance(counts, dict) or len(counts) > 200
+            or any(not isinstance(k, str) or not isinstance(v, int) or v < 0
+                   for k, v in counts.items())
+        ):
+            raise ValueError("Invalid agent event counts.")
+        if log is not None and (
+            not isinstance(log, list) or len(log) > 50
+            or any(not isinstance(item, str) or len(item) > 500 for item in log)
+        ):
+            raise ValueError("Invalid agent event log.")
+        values: dict[str, Any] = {"status": status, "updated_at": _now()}
+        if pending is not None:
+            values["pending_json"] = json.dumps(pending, ensure_ascii=False)
+        if approved is not None:
+            if not isinstance(approved, bool):
+                raise ValueError("Approval decision must be boolean.")
+            values["approved"] = int(approved)
+        if counts is not None:
+            values["counts_json"] = json.dumps(counts, ensure_ascii=False)
+        if log is not None:
+            values["log_json"] = json.dumps(log[-50:], ensure_ascii=False)
+        if error_code is not None:
+            if not isinstance(error_code, str) or len(error_code) > 128:
+                raise ValueError("Invalid agent error code.")
+            values["error_code"] = error_code
+        assignments = ", ".join(f"{name} = ?" for name in values)
+        with self.connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE agent_jobs SET {assignments} WHERE job_id = ?",
+                (*values.values(), job_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError("Agent job not found.")
+
+    def get_agent_job(self, job_id: str) -> dict[str, Any] | None:
+        """Read one persisted agent job without exposing database internals."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        for field, default in (
+            ("pending_json", []), ("counts_json", {}), ("log_json", [])
+        ):
+            try:
+                result[field.removesuffix("_json")] = json.loads(result.pop(field))
+            except (TypeError, ValueError):
+                result[field.removesuffix("_json")] = default
+        if result.get("approved") is not None:
+            result["approved"] = bool(result["approved"])
+        return result
+
+    def recover_interrupted_agent_jobs(self) -> int:
+        """Fail closed after restart: pending approvals are never auto-resumed."""
+        now = _now()
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE agent_jobs SET status='interrupted', pending_json='[]', "
+                "approved=0, error_code='service_restart', updated_at=? "
+                "WHERE status IN ('running', 'waiting_approval', 'approval_received')",
+                (now,),
+            )
+            return int(cursor.rowcount)
 
     def create_dataset(self, *, data_id: str, owner_id: str, workspace_id: str,
                        file_name: str, file_path: str, file_type: str,
