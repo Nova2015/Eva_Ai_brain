@@ -138,8 +138,22 @@ def test_legacy_memory_migration_route_is_admin_only_and_hides_database_paths():
     )
     route_source = ast.get_source_segment(source, route)
     assert route_source is not None
-    assert '"/admin/memory-v2/migrate"' in route_source
-    assert "Depends(require_admin)" in route_source
+    decorator_sources = [
+        ast.get_source_segment(source, decorator)
+        for decorator in route.decorator_list
+    ]
+    assert any(
+        decorator and '"/admin/memory-v2/migrate"' in decorator
+        for decorator in decorator_sources
+    )
+    assert "require_admin" in route_source or any(
+        "require_admin" in (decorator or "")
+        for decorator in decorator_sources
+    )
+    assert "Depends(require_admin)" in source[
+        source.index("async def migrate_memory_v2_legacy_data") - 120:
+        source.index("async def migrate_memory_v2_legacy_data")
+    ]
     assert "manager.migrate_legacy_data(dry_run=req.dry_run)" in route_source
     assert '"source_db"' in route_source
     assert '"destination_db"' in route_source
