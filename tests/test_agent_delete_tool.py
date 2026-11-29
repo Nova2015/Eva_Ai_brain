@@ -195,3 +195,25 @@ def test_delete_tool_factory_binds_only_server_owned_audit_context(monkeypatch, 
     assert tools[0].executor.job_id == "job-1"
     assert tools[0].executor.actor_id == "alice"
 
+def test_delete_fails_closed_when_attempted_registry_audit_cannot_persist(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    backup = tmp_path / "private-backups"
+    workspace.mkdir()
+    backup.mkdir()
+
+    def unavailable_registry(**event):
+        raise RuntimeError("audit registry unavailable")
+
+    monkeypatch.setattr(agent_file_audit, "_append_registry_audit", unavailable_registry)
+    executor = delete_tool.EVADeleteFileExecutor(
+        str(workspace), str(backup), job_id="job-delete-audit-failure", actor_id="alice"
+    )
+
+    with pytest.raises(RuntimeError, match="audit registry unavailable"):
+        executor(delete_tool.EVADeleteFileAction(path="models/part.step"))
+
+    assert _FakeStorage.source_deleted is False
+    audit_events = [value for path, value in _FakeStorage.files.items() if path.startswith("audit/")]
+    assert len(audit_events) == 1
+    assert b'"outcome": "attempted"' in audit_events[0]
+
