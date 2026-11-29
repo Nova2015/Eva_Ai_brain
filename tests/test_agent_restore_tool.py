@@ -71,6 +71,7 @@ def test_restore_verifies_backup_and_atomically_creates_original_path(tmp_path):
     assert result.sha256 == digest
     assert _FakeStorage.files[(str(workspace), "cad/part.step")] == b"STEP model"
     assert _FakeStorage.files[(str(workspace), "DIR:cad")] == b""
+    assert sum(key[1].startswith("audit/") for key in _FakeStorage.files if key[0] == str(backup)) == 2
 
 
 def test_restore_never_overwrites_existing_destination(tmp_path):
