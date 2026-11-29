@@ -36,3 +36,60 @@ def test_app_uses_memory_v2_message_api():
     assert "add_message" in calls
     assert "get_history" in calls
     assert "get_memory_summary" in calls
+
+
+def test_all_user_memory_routes_enforce_authenticated_owner_scope():
+    tree = _app_tree()
+    memory_routes = []
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        route_paths = []
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call):
+                continue
+            if not isinstance(decorator.func, ast.Attribute):
+                continue
+            if not isinstance(decorator.func.value, ast.Name) or decorator.func.value.id != "app":
+                continue
+            if decorator.args and isinstance(decorator.args[0], ast.Constant):
+                route_paths.append(decorator.args[0].value)
+
+        protected_paths = [
+            path for path in route_paths
+            if isinstance(path, str)
+            and (path.startswith("/memory") or path.startswith("/memory-v2"))
+            and not path.startswith("/admin/")
+        ]
+        if not protected_paths:
+            continue
+
+        called = {
+            child.func.id
+            for child in ast.walk(node)
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+        }
+        memory_routes.append((node.name, protected_paths, called))
+
+    assert memory_routes
+    unprotected = [
+        (name, paths)
+        for name, paths, called in memory_routes
+        if "_require_memory_owner" not in called
+    ]
+    assert not unprotected, f"Memory routes missing ownership checks: {unprotected}"
+
+
+def test_memory_owner_guard_rejects_anonymous_and_mismatched_users():
+    tree = _app_tree()
+    guard = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_require_memory_owner"
+    )
+    source = ast.get_source_segment(APP_PATH.read_text(encoding="utf-8"), guard)
+    assert source is not None
+    assert '"anonymous"' in source
+    assert "status_code=401" in source
+    assert "status_code=403" in source
+    assert "requested_user_id != authenticated_user" in source
