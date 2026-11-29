@@ -473,6 +473,7 @@ class WindowsSecureDirectory:
         create: bool = False,
         directory_access: int = 0,
         file_access: int | None = None,
+        share_access: int | None = None,
     ):
         name_buffer = ctypes.create_unicode_buffer(name)
         encoded_length = len(name.encode("utf-16-le"))
@@ -532,7 +533,7 @@ class WindowsSecureDirectory:
             ctypes.byref(io_status),
             None,
             0x00000080 if create else 0,  # FILE_ATTRIBUTE_NORMAL
-            self._SHARE_ALL,
+            self._SHARE_ALL if share_access is None else share_access,
             2 if create else self._FILE_OPEN,  # FILE_CREATE / FILE_OPEN
             options,
             None,
@@ -1686,6 +1687,10 @@ class WindowsSecureDirectory:
                         | (self._FILE_READ_DATA if expected_sha256 is not None else 0)
                     )
                 ),
+                # When hashing the opened file, deny concurrent writers for the
+                # lifetime of this handle. FILE_SHARE_READ | FILE_SHARE_DELETE
+                # still permits readers and the eventual handle-based delete.
+                share_access=(0x1 | 0x4) if expected_sha256 is not None else None,
             )
 
             try:
