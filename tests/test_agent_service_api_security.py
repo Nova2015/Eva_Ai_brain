@@ -235,6 +235,40 @@ def test_diff_route_hides_foreign_actor_workspace(registry, monkeypatch):
 
 
 
+def test_agent_worker_stops_before_sdk_start_when_workspace_is_replaced(
+    tmp_path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    job = {
+        "workspace": str(workspace),
+        "workspace_identity": service._workspace_identity(str(workspace)),
+        "owner_actor_id": "alice",
+        "status": "running",
+        "pending": [],
+        "approved": False,
+        "counts": {},
+        "log": [],
+    }
+    workspace.rename(tmp_path / "original-workspace")
+    workspace.mkdir()
+
+    persisted = []
+    monkeypatch.setattr(service, "jobs", {"replaced-job": job})
+    monkeypatch.setattr(
+        service, "_persist_agent_job", lambda job_id: persisted.append(job_id)
+    )
+
+    def unexpected_llm_start(*args, **kwargs):
+        pytest.fail("OpenHands LLM must not start for a replaced workspace")
+
+    monkeypatch.setattr(service, "EVAGPUReservedLLM", unexpected_llm_start)
+    service.run_agent("replaced-job", "inspect project")
+
+    assert job["status"] == "error: RuntimeError"
+    assert persisted == ["replaced-job"]
+
+
 def test_agent_worker_rejects_workspace_directory_replacement(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
