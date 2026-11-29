@@ -103,8 +103,18 @@ if not isinstance(_AGENT_API_KEYS, dict) or any(
     for actor, secret in _AGENT_API_KEYS.items()
 ):
     raise RuntimeError("AGENT_API_KEYS_JSON must map actor IDs to non-empty API keys")
-if len(set(_AGENT_API_KEYS.values())) != len(_AGENT_API_KEYS):
-    raise RuntimeError("AGENT_API_KEYS_JSON must use a unique API key for each actor")
+def _validate_agent_api_key_uniqueness(
+    actor_keys: dict[str, str], legacy_key: str
+) -> None:
+    if len(set(actor_keys.values())) != len(actor_keys):
+        raise RuntimeError("AGENT_API_KEYS_JSON must use a unique API key for each actor")
+    if legacy_key and legacy_key in actor_keys.values():
+        raise RuntimeError(
+            "AGENT_API_KEY must differ from every actor-specific API key"
+        )
+
+
+_validate_agent_api_key_uniqueness(_AGENT_API_KEYS, AGENT_KEY)
 if not _AGENT_API_KEYS and not AGENT_KEY:
     raise RuntimeError("env var missing: AGENT_API_KEY or AGENT_API_KEYS_JSON")
 MAX_STEPS = 30
