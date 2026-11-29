@@ -477,27 +477,56 @@ class SecureDirectory:
         expected_identity: FileIdentity | None = None,
         expected_sha256: str | None = None,
     ) -> None:
-        """Delete one regular file only when its opened-handle digest matches."""
+        """Delete one verified file via a private quarantine rename.
+
+        Moving the entry first closes the stat-to-unlink replacement race:
+        the object moved is checked again at its quarantine name before it is
+        unlinked. If the rename detects a raced replacement or verification
+        fails, the quarantined object is restored without overwriting a new
+        entry at the original path.
+        """
         if expected_sha256 is not None and (
             not isinstance(expected_sha256, str)
             or len(expected_sha256) != 64
             or any(char not in "0123456789abcdef" for char in expected_sha256)
         ):
             raise SecureFilesystemError("Expected SHA-256 must be lowercase hex.")
-        with self._parent(relative_path) as (parent_fd, name):
-            fd = os.open(
-                name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                dir_fd=parent_fd,
+
+        quarantine = ".secure-delete-" + secrets.token_hex(16) + ".tmp"
+        try:
+            identity = self.rename(
+                relative_path,
+                quarantine,
+                expected_identity=expected_identity,
             )
+        except IdentityMismatchError:
+            # rename() may detect that the source was replaced after its
+            # pre-rename identity check. In that case it has already moved the
+            # replacement into quarantine; put it back if the original name
+            # is still free. Never delete an object after an identity race.
+            try:
+                quarantined_identity = self.get_identity(quarantine)
+                self.rename(
+                    quarantine,
+                    relative_path,
+                    expected_identity=quarantined_identity,
+                )
+            except (OSError, SecureFilesystemError):
+                # If another entry claimed the original name, leave the
+                # quarantined object intact for recovery rather than deleting it.
+                pass
+            raise
+
+        try:
+            fd = self.open_read(quarantine)
             try:
                 opened = os.fstat(fd)
-                identity = self._identity_from_stat(opened)
-                if identity.object_type != "file":
-                    raise SecureFilesystemError(
-                        "delete_file only accepts regular files."
+                actual_identity = self._identity_from_stat(opened)
+                if actual_identity != identity:
+                    raise IdentityMismatchError(
+                        "Quarantined file identity changed before deletion."
                     )
-                if expected_identity is not None and identity != expected_identity:
+                if expected_identity is not None and actual_identity != expected_identity:
                     raise IdentityMismatchError(
                         "File identity does not match the expected identity."
                     )
@@ -509,7 +538,7 @@ class SecureDirectory:
                             break
                         digest.update(chunk)
                     after = os.fstat(fd)
-                    if self._identity_from_stat(after) != identity:
+                    if self._identity_from_stat(after) != actual_identity:
                         raise IdentityMismatchError(
                             "File identity changed while verifying deletion digest."
                         )
@@ -517,13 +546,32 @@ class SecureDirectory:
                         raise IdentityMismatchError(
                             "File content changed after backup; deletion refused."
                         )
-                current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-                if self._identity_from_stat(current) != identity:
-                    raise IdentityMismatchError("File changed before deletion.")
-                os.unlink(name, dir_fd=parent_fd)
-                os.fsync(parent_fd)
             finally:
                 os.close(fd)
+
+            with self._parent(quarantine) as (parent_fd, name):
+                current = os.stat(
+                    name, dir_fd=parent_fd, follow_symlinks=False
+                )
+                if self._identity_from_stat(current) != identity:
+                    raise IdentityMismatchError(
+                        "Quarantined file changed before deletion."
+                    )
+                os.unlink(name, dir_fd=parent_fd)
+                os.fsync(parent_fd)
+        except Exception:
+            # A failed digest or identity check must preserve the file.
+            try:
+                self.rename(
+                    quarantine,
+                    relative_path,
+                    expected_identity=identity,
+                )
+            except (OSError, SecureFilesystemError):
+                # Do not overwrite a concurrently-created destination. The
+                # quarantine remains present and recoverable in that case.
+                pass
+            raise
 
     def delete_directory(
         self,
