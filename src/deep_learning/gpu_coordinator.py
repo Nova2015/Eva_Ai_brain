@@ -1,15 +1,19 @@
-"""Cross-process, crash-released reservation for the shared local GPU.
+"""Priority-aware, process-shared reservation for the local EVA GPU.
 
-The lock is advisory and coordinates EVA processes on one host only. It does
-not reserve VRAM against external applications or coordinate remote machines.
+The durable queue orders participating EVA workloads across processes. A
+separate OS lock protects the active GPU slot and is released after process
+crash. This coordinates one host and does not reserve VRAM against other apps.
 """
 from __future__ import annotations
 
 import math
 import os
+import socket
 import stat
 import time
+import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -17,6 +21,12 @@ from .config import get_registry_db_path
 from .storage import SecureStorageDirectory, SecureFilesystemError
 
 _LOCK_NAME = "eva_gpu_resource.lock"
+_WORKLOAD_PRIORITIES = {
+    "interactive_inference": 0,
+    "rag_inference": 1,
+    "background_training": 2,
+}
+_DEFAULT_AGING_SECONDS = 60.0
 
 
 class GPUReservationTimeout(TimeoutError):
@@ -31,19 +41,116 @@ def _timeout_seconds() -> float:
     return value if math.isfinite(value) and value > 0 else 300.0
 
 
+def _aging_seconds() -> float:
+    try:
+        value = float(os.getenv("EVA_GPU_QUEUE_AGING_SECONDS", str(_DEFAULT_AGING_SECONDS)))
+    except (TypeError, ValueError):
+        value = _DEFAULT_AGING_SECONDS
+    return value if math.isfinite(value) and value > 0 else _DEFAULT_AGING_SECONDS
+
+
+def _registry():
+    # Lazy import avoids coupling the registry module to this coordinator.
+    from .registry import registry
+    return registry
+
+
+def _process_identity() -> tuple[int, float]:
+    try:
+        import psutil
+        started = float(psutil.Process(os.getpid()).create_time())
+    except Exception as exc:
+        raise SecureFilesystemError(
+            "GPU queue requires verifiable local process identity (psutil)."
+        ) from exc
+    if not math.isfinite(started) or started <= 0:
+        raise SecureFilesystemError("Could not verify the GPU queue process identity.")
+    return os.getpid(), started
+
+
+def _create_ticket(workload: str) -> str:
+    if workload not in _WORKLOAD_PRIORITIES:
+        raise ValueError(f"Unsupported GPU workload class: {workload!r}")
+    pid, started = _process_identity()
+    ticket = uuid.uuid4().hex
+    with _registry().connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """INSERT INTO dl_gpu_queue
+               (ticket_id, workload, priority, created_at, hostname,
+                process_id, process_started_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                ticket, workload, _WORKLOAD_PRIORITIES[workload],
+                datetime.now(timezone.utc).isoformat(), socket.gethostname(),
+                pid, started,
+            ),
+        )
+    return ticket
+
+
+def _remove_dead_tickets(conn) -> None:
+    """Remove only tickets whose recorded local process death is verified."""
+    try:
+        import psutil
+    except ImportError as exc:
+        raise SecureFilesystemError(
+            "GPU queue cannot safely recover tickets without psutil."
+        ) from exc
+
+    hostname = socket.gethostname()
+    rows = conn.execute(
+        "SELECT ticket_id, hostname, process_id, process_started_at FROM dl_gpu_queue"
+    ).fetchall()
+    for row in rows:
+        if row["hostname"] != hostname:
+            # A shared registry on another host is unsupported; never guess.
+            continue
+        try:
+            process = psutil.Process(int(row["process_id"]))
+            alive = abs(float(process.create_time()) - float(row["process_started_at"])) <= 1.5
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            alive = False
+        except (psutil.AccessDenied, TypeError, ValueError, OverflowError):
+            alive = True  # Unknown is not proof of death.
+        if not alive:
+            conn.execute(
+                "DELETE FROM dl_gpu_queue WHERE ticket_id=?",
+                (row["ticket_id"],),
+            )
+
+
+def _is_queue_head(ticket: str) -> bool:
+    with _registry().connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _remove_dead_tickets(conn)
+        aging = _aging_seconds()
+        row = conn.execute(
+            """SELECT ticket_id
+               FROM dl_gpu_queue
+               ORDER BY
+                 MAX(0, priority - CAST(
+                   ((julianday('now') - julianday(created_at)) * 86400.0) / ?
+                   AS INTEGER
+                 )) ASC,
+                 created_at ASC,
+                 ticket_id ASC
+               LIMIT 1""",
+            (aging,),
+        ).fetchone()
+        return row is not None and row["ticket_id"] == ticket
+
+
+def _delete_ticket(ticket: str) -> None:
+    with _registry().connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM dl_gpu_queue WHERE ticket_id=?", (ticket,))
+
+
 @contextmanager
-def gpu_resource_reservation(*, timeout: float | None = None) -> Iterator[None]:
-    """Acquire the host-wide EVA GPU slot until the context exits.
-
-    POSIX uses flock; Windows uses a one-byte msvcrt range lock. Both are
-    released by the OS if the owning process exits unexpectedly.
-    """
-    wait_seconds = _timeout_seconds() if timeout is None else float(timeout)
-    if not math.isfinite(wait_seconds) or wait_seconds <= 0:
-        raise ValueError("GPU reservation timeout must be finite and positive")
-
+def _os_gpu_lock(timeout: float) -> Iterator[None]:
+    """Acquire the crash-released OS lock; caller controls the short wait."""
     lock_path = get_registry_db_path().expanduser().parent / _LOCK_NAME
-    # Reuse the same private-directory policy as the Deep Learning registry.
     with SecureStorageDirectory(lock_path.parent, create_missing=True) as secure:
         try:
             secure.create_file_exclusive(_LOCK_NAME)
@@ -61,13 +168,13 @@ def gpu_resource_reservation(*, timeout: float | None = None) -> Iterator[None]:
             raise SecureFilesystemError("GPU reservation target is not a regular file.")
         if os.name == "posix" and (info.st_mode & 0o077):
             raise SecureFilesystemError("GPU reservation file permissions are not private.")
-        # Detect replacement between secure validation and opening the path.
         with SecureStorageDirectory(lock_path.parent) as secure:
             if secure.file_identity(_LOCK_NAME) != identity:
                 raise SecureFilesystemError("GPU reservation file identity changed.")
         if info.st_size == 0:
             os.write(fd, b"0")
-        deadline = time.monotonic() + wait_seconds
+
+        deadline = time.monotonic() + timeout
         if os.name == "nt":
             import msvcrt
             while True:
@@ -100,3 +207,47 @@ def gpu_resource_reservation(*, timeout: float | None = None) -> Iterator[None]:
                 fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def gpu_resource_reservation(
+    *, timeout: float | None = None,
+    workload: str = "interactive_inference",
+) -> Iterator[None]:
+    """Reserve the GPU in priority order until the non-preemptive work exits.
+
+    Interactive inference outranks RAG-backed inference, which outranks
+    background training. Every waiting class ages one level per configured
+    interval, preventing indefinite training starvation. CPU-only work should
+    not call this function.
+    """
+    wait_seconds = _timeout_seconds() if timeout is None else float(timeout)
+    if not math.isfinite(wait_seconds) or wait_seconds <= 0:
+        raise ValueError("GPU reservation timeout must be finite and positive")
+    if workload not in _WORKLOAD_PRIORITIES:
+        raise ValueError(f"Unsupported GPU workload class: {workload!r}")
+
+    ticket = _create_ticket(workload)
+    deadline = time.monotonic() + wait_seconds
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GPUReservationTimeout(
+                    f"Timed out waiting for the shared EVA GPU queue ({workload})"
+                )
+            try:
+                with _os_gpu_lock(min(0.1, remaining)):
+                    if _is_queue_head(ticket):
+                        try:
+                            yield
+                        finally:
+                            # Remove our queue entry before releasing the GPU lock.
+                            _delete_ticket(ticket)
+                        return
+            except GPUReservationTimeout:
+                pass
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+    finally:
+        # Also clean up if queue inspection or acquisition failed.
+        _delete_ticket(ticket)
