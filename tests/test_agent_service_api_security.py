@@ -287,6 +287,10 @@ def test_actor_api_keys_must_be_unique_from_each_other_and_legacy_key():
         service._validate_agent_api_key_uniqueness(
             {"alice": "shared-secret"}, "shared-secret"
         )
+    with pytest.raises(RuntimeError, match="is reserved"):
+        service._validate_agent_api_key_uniqueness(
+            {"legacy_shared_agent_api_key": "actor-secret"}, "legacy-secret"
+        )
 
 
 def test_status_route_does_not_expose_raw_tool_action_arguments(registry):
