@@ -165,3 +165,68 @@ def test_http_approval_route_authenticates_and_records_owner_decision(registry):
     assert len(events) == 1
     assert events[0]["actor_id"] == "alice"
 
+def test_file_operation_audit_route_is_owner_scoped_and_metadata_only(registry):
+    _create_owned_job(registry)
+    registry.append_agent_file_operation_audit(
+        "owned-job", actor_id="alice", operation="delete",
+        backup_id="a" * 32, sha256="b" * 64, outcome="attempted",
+    )
+    client = TestClient(service.app)
+
+    assert client.get(
+        "/agent/file-operation-audit/owned-job",
+        headers={"X-Agent-Key": "bob-test-secret"},
+    ).status_code == 404
+    assert client.get(
+        "/agent/file-operation-audit/owned-job"
+    ).status_code == 401
+
+    owner = client.get(
+        "/agent/file-operation-audit/owned-job",
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+    assert owner.status_code == 200
+    events = owner.json()["events"]
+    assert len(events) == 1
+    assert events[0]["actor_id"] == "alice"
+    assert events[0]["operation"] == "delete"
+    assert events[0]["outcome"] == "attempted"
+    assert "path" not in events[0]
+    assert "content" not in events[0]
+
+
+def test_diff_route_hides_foreign_actor_workspace(registry, monkeypatch):
+    _create_owned_job(registry)
+    service.jobs["owned-job"] = {
+        "status": "done",
+        "owner_actor_id": "alice",
+        "workspace": str(Path(__file__).resolve().parents[1]),
+    }
+    client = TestClient(service.app)
+
+    foreign = client.get(
+        "/agent/diff/owned-job",
+        headers={"X-Agent-Key": "bob-test-secret"},
+    )
+    assert foreign.status_code == 404
+
+    class GitResult:
+        returncode = 0
+        stdout = " M src/example.py"
+
+    calls = []
+    monkeypatch.setattr(
+        service.subprocess, "run",
+        lambda args, **kwargs: calls.append(args) or GitResult(),
+    )
+    owner = client.get(
+        "/agent/diff/owned-job",
+        headers={"X-Agent-Key": "alice-test-secret"},
+    )
+    assert owner.status_code == 200
+    assert owner.json() == {
+        "status": " M src/example.py",
+        "diff": " M src/example.py",
+    }
+    assert len(calls) == 2
+
