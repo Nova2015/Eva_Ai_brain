@@ -578,42 +578,128 @@ class SecureDirectory:
         relative_path: str,
         expected_identity: FileIdentity | None = None,
     ) -> None:
-        """Delete one empty directory; recursive deletion is never performed."""
-        with self._parent(relative_path) as (parent_fd, name):
-            fd = os.open(
-                name,
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                dir_fd=parent_fd,
-            )
-            try:
-                opened = os.fstat(fd)
-                identity = self._identity_from_stat(opened)
+        """Delete one empty directory after moving it to a private quarantine.
 
-                if identity.object_type != "directory":
-                    raise SecureFilesystemError(
-                        "delete_directory requires a directory."
-                    )
+        The no-clobber rename ensures the entry removed is the one whose
+        identity is checked at the quarantine name. Non-empty directories are
+        never recursively removed.
+        """
+        quarantine = ".secure-delete-dir-" + secrets.token_hex(16) + ".tmp"
+        moved = False
 
-                if expected_identity is not None and identity != expected_identity:
-                    raise IdentityMismatchError(
-                        "Directory identity does not match the expected identity."
-                    )
+        with self._parent(relative_path) as (source_parent_fd, source_name):
+            with self._parent(quarantine) as (destination_parent_fd, destination_name):
+                _check_private_directory(source_parent_fd)
+                _check_private_directory(destination_parent_fd)
 
-                current = os.stat(
-                    name,
-                    dir_fd=parent_fd,
-                    follow_symlinks=False,
+                fd = os.open(
+                    source_name,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    dir_fd=source_parent_fd,
                 )
-                if self._identity_from_stat(current) != identity:
-                    raise IdentityMismatchError(
-                        "Directory changed before deletion."
-                    )
+                try:
+                    identity = self._identity_from_stat(os.fstat(fd))
+                    if expected_identity is not None and identity != expected_identity:
+                        raise IdentityMismatchError(
+                            "Directory identity does not match the expected identity."
+                        )
 
-                # rmdir is intentionally non-recursive and fails if not empty.
-                os.rmdir(name, dir_fd=parent_fd)
-                os.fsync(parent_fd)
-            finally:
-                os.close(fd)
+                    current = os.stat(
+                        source_name,
+                        dir_fd=source_parent_fd,
+                        follow_symlinks=False,
+                    )
+                    if self._identity_from_stat(current) != identity:
+                        raise IdentityMismatchError(
+                            "Directory changed during deletion validation."
+                        )
+
+                    libc = ctypes.CDLL(None, use_errno=True)
+                    renameat2 = getattr(libc, "renameat2", None)
+                    if renameat2 is None:
+                        raise SecureFilesystemUnavailable(
+                            "Atomic no-clobber directory quarantine is unavailable."
+                        )
+                    renameat2.argtypes = [
+                        ctypes.c_int, ctypes.c_char_p,
+                        ctypes.c_int, ctypes.c_char_p,
+                        ctypes.c_uint,
+                    ]
+                    renameat2.restype = ctypes.c_int
+
+                    def move_no_replace(src_fd: int, src: str, dst_fd: int, dst: str) -> None:
+                        result = renameat2(
+                            src_fd, os.fsencode(src),
+                            dst_fd, os.fsencode(dst),
+                            1,  # RENAME_NOREPLACE
+                        )
+                        if result != 0:
+                            error_number = ctypes.get_errno()
+                            if error_number in (errno.ENOSYS, errno.EINVAL):
+                                raise SecureFilesystemUnavailable(
+                                    "Filesystem does not support atomic no-clobber rename."
+                                )
+                            raise OSError(
+                                error_number, os.strerror(error_number), dst
+                            )
+
+                    move_no_replace(
+                        source_parent_fd, source_name,
+                        destination_parent_fd, destination_name,
+                    )
+                    moved = True
+
+                    quarantined = os.stat(
+                        destination_name,
+                        dir_fd=destination_parent_fd,
+                        follow_symlinks=False,
+                    )
+                    if self._identity_from_stat(quarantined) != identity:
+                        # A replacement won the race before the atomic move.
+                        # Restore it without overwriting a newly-created entry.
+                        move_no_replace(
+                            destination_parent_fd, destination_name,
+                            source_parent_fd, source_name,
+                        )
+                        moved = False
+                        raise IdentityMismatchError(
+                            "Directory was replaced during quarantine rename."
+                        )
+
+                    quarantined_fd = os.open(
+                        destination_name,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        dir_fd=destination_parent_fd,
+                    )
+                    try:
+                        if self._identity_from_stat(os.fstat(quarantined_fd)) != identity:
+                            raise IdentityMismatchError(
+                                "Quarantined directory identity changed before deletion."
+                            )
+                        # Non-recursive: this fails safely if entries remain.
+                        os.rmdir(destination_name, dir_fd=destination_parent_fd)
+                        moved = False
+                    finally:
+                        os.close(quarantined_fd)
+
+                    os.fsync(source_parent_fd)
+                    if destination_parent_fd != source_parent_fd:
+                        os.fsync(destination_parent_fd)
+                except Exception:
+                    if moved:
+                        try:
+                            move_no_replace(
+                                destination_parent_fd, destination_name,
+                                source_parent_fd, source_name,
+                            )
+                            moved = False
+                        except (OSError, SecureFilesystemError):
+                            # Preserve the quarantined directory for recovery;
+                            # never overwrite a new entry at the original path.
+                            pass
+                    raise
+                finally:
+                    os.close(fd)
 
 
     def rename(
