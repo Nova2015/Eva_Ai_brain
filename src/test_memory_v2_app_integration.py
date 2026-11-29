@@ -126,3 +126,40 @@ def test_memory_agent_imports_memory_v2_without_legacy_shim():
     assert "memory.memory_manager" in modules
     assert "MemoryV2Manager" in v2_imports
     assert "memory_manager" not in modules
+
+def test_legacy_memory_migration_route_is_admin_only_and_hides_database_paths():
+    """Migration must be an explicit admin operation with a safe response."""
+    source = APP_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    route = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "migrate_memory_v2_legacy_data"
+    )
+    route_source = ast.get_source_segment(source, route)
+    assert route_source is not None
+    assert '"/admin/memory-v2/migrate"' in route_source
+    assert "Depends(require_admin)" in route_source
+    assert "manager.migrate_legacy_data(dry_run=req.dry_run)" in route_source
+    assert '"source_db"' in route_source
+    assert '"destination_db"' in route_source
+    assert "if key not in" in route_source
+
+
+def test_memory_migration_request_defaults_to_read_only_preview():
+    """Omitting dry_run must never execute a data migration."""
+    tree = _app_tree()
+    request_model = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+        and node.name == "MemoryV2MigrationRequest"
+    )
+    dry_run = next(
+        node for node in request_model.body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "dry_run"
+    )
+    assert isinstance(dry_run.value, ast.Constant)
+    assert dry_run.value.value is True
+
