@@ -169,3 +169,55 @@ def test_memory_v2_history_reads_legacy_rows_without_migration(tmp_path, monkeyp
         "SELECT COUNT(*) FROM conversations WHERE user_id = ?", ("user-a",)
     ).fetchone()[0] == 2
     source_conn.close()
+
+
+def test_clear_user_memory_removes_legacy_rows_across_separate_database(tmp_path, monkeypatch):
+    import sqlite3
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    destination = tmp_path / "v2.db"
+    legacy = tmp_path / "legacy.db"
+    monkeypatch.setattr(store, "DB_PATH", destination)
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", legacy)
+
+    conn = sqlite3.connect(legacy)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE user_facts (user_id TEXT PRIMARY KEY, facts TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.executemany(
+        "INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+        [
+            ("user-a", "user", "legacy user-a chat", "2026-01-01"),
+            ("user-b", "user", "legacy user-b private chat", "2026-01-02"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO user_facts (user_id, facts, updated_at) VALUES (?, ?, ?)",
+        [
+            ("user-a", "{}", "2026-01-01"),
+            ("user-b", "{}", "2026-01-02"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    manager = MemoryV2Manager()
+    manager.add_message("user-a", "user", "new V2 chat")
+    manager.update_facts("user-a", {"profession": "engineer"})
+    result = manager.clear_user_memory("user-a")
+
+    assert result["history_deleted"] == 2
+    assert result["facts_deleted"] == 1
+    assert manager.get_history("user-a") == []
+    assert manager.get_facts("user-a") == {}
+
+    conn = sqlite3.connect(legacy)
+    assert conn.execute("SELECT COUNT(*) FROM conversations WHERE user_id='user-a'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM user_facts WHERE user_id='user-a'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM conversations WHERE user_id='user-b'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM user_facts WHERE user_id='user-b'").fetchone()[0] == 1
+    conn.close()
