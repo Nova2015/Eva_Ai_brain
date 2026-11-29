@@ -1661,6 +1661,7 @@ class WindowsSecureDirectory:
         *,
         directory: bool,
         expected_identity: FileIdentity | None = None,
+        expected_sha256: str | None = None,
     ) -> None:
         """Delete one file or empty directory through its native handle."""
         with self._parent_handle(relative_path) as (name, parent):
@@ -1672,7 +1673,10 @@ class WindowsSecureDirectory:
                     self._FILE_DELETE_ACCESS if directory else 0
                 ),
                 file_access=(
-                    None if directory else self._FILE_DELETE_ACCESS
+                    None if directory else (
+                        self._FILE_DELETE_ACCESS
+                        | (self._FILE_READ_DATA if expected_sha256 is not None else 0)
+                    )
                 ),
             )
 
@@ -1697,6 +1701,28 @@ class WindowsSecureDirectory:
                     raise IdentityMismatchError(
                         "Target identity does not match expected identity."
                     )
+
+                if expected_sha256 is not None:
+                    if directory or (
+                        not isinstance(expected_sha256, str)
+                        or len(expected_sha256) != 64
+                        or any(char not in "0123456789abcdef" for char in expected_sha256)
+                    ):
+                        raise SecureFilesystemError("Invalid expected SHA-256 for file deletion.")
+                    digest = hashlib.sha256()
+                    while True:
+                        chunk = self.read_file(target_handle, 1024 * 1024)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                    if self.get_file_identity(target_handle) != identity:
+                        raise IdentityMismatchError(
+                            "File identity changed while verifying deletion digest."
+                        )
+                    if digest.hexdigest() != expected_sha256:
+                        raise IdentityMismatchError(
+                            "File content changed after backup; deletion refused."
+                        )
 
                 disposition = _FILE_DISPOSITION_INFO(1)
                 ok = self._kernel32.SetFileInformationByHandle(
@@ -1723,12 +1749,14 @@ class WindowsSecureDirectory:
         relative_path,
         *,
         expected_identity: FileIdentity | None = None,
+        expected_sha256: str | None = None,
     ) -> None:
-        """Delete one regular file; never follows a reparse point."""
+        """Delete one regular file after optional same-handle digest verification."""
         self._delete_entry(
             relative_path,
             directory=False,
             expected_identity=expected_identity,
+            expected_sha256=expected_sha256,
         )
 
     def atomic_write(
