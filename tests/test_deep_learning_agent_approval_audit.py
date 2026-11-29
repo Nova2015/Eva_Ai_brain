@@ -57,3 +57,23 @@ def test_agent_approval_audit_rejects_missing_job_and_invalid_actor(tmp_path):
     job_id = _job(registry)
     with pytest.raises(ValueError, match="actor identity"):
         registry.append_agent_approval_event(job_id, decision=True, actor_id=" ")
+
+
+
+def test_job_retention_preserves_jobs_with_immutable_approval_history(tmp_path):
+    registry = DeepLearningRegistry(tmp_path / "agent-audit-retention.sqlite3")
+    for index in range(100):
+        job_id = f"job-{index:03d}"
+        registry.create_agent_job(job_id, "inspect project", "/workspace")
+        registry.update_agent_job(job_id, status="done")
+
+    retained_job_id = "job-000"
+    registry.append_agent_approval_event(
+        retained_job_id, decision=True, actor_id="authenticated_agent_api_key"
+    )
+
+    registry.create_agent_job("job-100", "inspect project", "/workspace")
+
+    assert registry.get_agent_job(retained_job_id) is not None
+    assert registry.list_agent_approval_events(retained_job_id)[0]["decision"] is True
+    assert registry.get_agent_job("job-100") is not None
