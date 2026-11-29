@@ -9,6 +9,11 @@ from pathlib import Path
 from typing import Sequence
 
 from pydantic import Field
+
+try:
+    from .agent_file_audit import record_file_operation_audit
+except ImportError:
+    from agent_file_audit import record_file_operation_audit
 from openhands.sdk import Action, Observation, TextContent, ToolDefinition
 from openhands.sdk.tool import ToolExecutor
 
@@ -83,6 +88,10 @@ class EVARestoreFileExecutor(ToolExecutor[EVARestoreFileAction, EVARestoreFileOb
             actual_digest = hashlib.sha256(payload).hexdigest()
             if len(payload) != size or actual_digest != digest:
                 raise RuntimeError("Backup integrity verification failed; restore aborted.")
+            record_file_operation_audit(
+                backup, operation="restore", backup_id=backup_id,
+                sha256=digest, outcome="attempted",
+            )
 
         # No-clobber atomic publication: an existing destination is never replaced.
         with SecureStorageDirectory(self.workspace_root) as destination:
@@ -90,6 +99,12 @@ class EVARestoreFileExecutor(ToolExecutor[EVARestoreFileAction, EVARestoreFileOb
             if parent:
                 destination.ensure_directory_tree(parent)
             destination.atomic_write(relative, payload, replace=False)
+
+        with SecureStorageDirectory(self.backup_root) as backup:
+            record_file_operation_audit(
+                backup, operation="restore", backup_id=backup_id,
+                sha256=digest, outcome="completed",
+            )
 
         return EVARestoreFileObservation(
             restored=True,
