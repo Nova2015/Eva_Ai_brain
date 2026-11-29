@@ -49,6 +49,8 @@ on:
       - "src/data_governance/**"
       - "src/memory/**"
       - "src/app.py"
+      - "src/memory_manager.py"
+      - "src/test_memory_v1_compatibility.py"
       - "src/test_memory_v2_history.py"
       - "src/test_memory_v2_agent.py"
       - "src/test_memory_v2_retrieval.py"
