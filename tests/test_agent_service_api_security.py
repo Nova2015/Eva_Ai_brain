@@ -300,7 +300,6 @@ def test_status_route_does_not_expose_raw_tool_action_arguments(registry):
         "owner_actor_id": "alice",
         "pending": [{
             "tool": "file_editor",
-            "summary": "Replace a value in a project file",
             "required_permissions": ["write"],
             "missing_permissions": [],
         }],
