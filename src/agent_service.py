@@ -169,8 +169,10 @@ def run_agent(job_id: str, task: str):
             conv.run()
 
         job["status"] = "done"
-    except Exception as e:
-        job["status"] = f"error: {e}"
+    except Exception as exc:
+        # Exception messages can contain prompts, paths, tokens, or provider data.
+        # Expose only the exception class through the status API.
+        job["status"] = f"error: {type(exc).__name__}"
 
 
 def validate_workspace(requested: str) -> str:
