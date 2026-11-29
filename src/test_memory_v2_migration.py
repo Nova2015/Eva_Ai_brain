@@ -6,7 +6,7 @@ def _create_legacy_database(path, rows=None, facts=None):
     conn = sqlite3.connect(path)
     conn.execute(
         """
-        CREATE TABLE conversations (
+        CREATE TABLE IF NOT EXISTS conversations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
             role TEXT NOT NULL,
@@ -17,7 +17,7 @@ def _create_legacy_database(path, rows=None, facts=None):
     )
     conn.execute(
         """
-        CREATE TABLE user_facts (
+        CREATE TABLE IF NOT EXISTS user_facts (
             user_id TEXT PRIMARY KEY,
             facts TEXT NOT NULL,
             updated_at TEXT NOT NULL
