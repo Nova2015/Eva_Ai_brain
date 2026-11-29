@@ -74,3 +74,10 @@ def test_registry_accepts_permission_denied_terminal_status():
 
     source = inspect.getsource(DeepLearningRegistry.update_agent_job)
     assert '"approval_timeout", "permission_denied", "done"' in source
+
+
+
+def test_dedicated_delete_tool_requires_delete_only():
+    assert required_permissions("eva_delete_file_tool", {"path": "models/part.step"}) == {
+        "delete"
+    }
