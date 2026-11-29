@@ -1,8 +1,11 @@
 from .memory_retriever import retrieve_memory, retrieve_memory_items
 from .memory_store import (
+    add_message,
+    clear_conversation_history,
     delete_memory,
     export_memories,
     forget_all_memories,
+    get_history,
     init_memory_db,
     list_memories,
     save_chat,
@@ -178,3 +181,11 @@ class MemoryV2Manager:
             email=email,
             role=role,
         )
+    def add_message(self, user_id, role, content):
+        return add_message(user_id, role, content)
+
+    def get_history(self, user_id, last_n=6):
+        return get_history(user_id, last_n=last_n)
+
+    def clear_conversation_history(self, user_id):
+        return clear_conversation_history(user_id)
