@@ -428,8 +428,9 @@ def start(request: AgentRunRequest, actor_id: str = Depends(require_key)):
                     # The original durable row remains non-runnable and startup
                     # recovery will fail it closed if this status write also fails.
                     pass
-                finally:
-                    jobs.pop(job_id, None)
+                # Retain the terminal in-memory record even if the durable
+                # status write failed. Same-process status reads must not fall
+                # back to a stale durable 'running' row.
         raise HTTPException(503, "Unable to start agent worker")
     return {"job_id": job_id}
 
