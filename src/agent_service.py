@@ -206,11 +206,18 @@ def run_agent(job_id: str, task: str):
             native_tool_calling=True,
             num_retries=2,
         )
-        agent = Agent(llm=llm, tools=[
+        configured_agent_tools = [
             Tool(name=TerminalTool.name),
             Tool(name=FileEditorTool.name),
-            Tool(name=EVADeleteFileTool.name),
-        ])
+        ]
+        # Do not register an unusable delete tool when protected roots are absent.
+        # The dedicated capability remains unavailable until explicitly configured.
+        if (
+            os.getenv("EVA_AGENT_DELETE_ROOT", "").strip()
+            and os.getenv("EVA_AGENT_DELETE_BACKUP_ROOT", "").strip()
+        ):
+            configured_agent_tools.append(Tool(name=EVADeleteFileTool.name))
+        agent = Agent(llm=llm, tools=configured_agent_tools)
 
         def on_event(event):
             job["counts"][type(event).__name__] += 1
