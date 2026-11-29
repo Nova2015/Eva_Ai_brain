@@ -104,3 +104,17 @@ def test_agent_status_does_not_expose_exception_messages():
     source = SOURCE.read_text(encoding="utf-8")
     assert 'job["status"] = f"error: {type(exc).__name__}"' in source
     assert 'job["status"] = f"error: {e}"' not in source
+
+
+
+def test_agent_git_diff_checks_failures_and_bounds_execution_time():
+    source = SOURCE.read_text(encoding="utf-8")
+    diff_start = source.index("def diff(")
+    diff_end = source.index("\napp = FastAPI()", diff_start)
+    diff_source = source[diff_start:diff_end]
+    assert "timeout=15" in diff_source
+    assert "check=False" in diff_source
+    assert "result.returncode != 0" in diff_source
+    assert "subprocess.TimeoutExpired" in diff_source
+    assert 'HTTPException(503, "Unable to read workspace Git state")' in diff_source
+    assert 'HTTPException(503, "Workspace Git operation is unavailable")' in diff_source
