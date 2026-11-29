@@ -12,6 +12,8 @@ on:
       - "src/providers.py"
       - "src/rag/model_router.py"
       - "src/agent_service.py"
+      - "start-eva-services.ps1"
+      - "tests/test_agent_service_startup_preflight.py"
       - "tests/test_agent_service_gpu_reservation.py"
       - "tests/test_rag_gpu_priority.py"
       - "src/test_providers.py"
@@ -44,7 +46,7 @@ jobs:
       - name: Install focused test dependencies
         run: python -m pip install --upgrade pip pytest numpy openpyxl fastapi python-multipart openai httpx xgboost scikit-learn psutil
       - name: Run Deep Learning tests
-        run: python -m pytest -q src/test_providers.py tests/test_rag_gpu_priority.py tests/test_agent_service_gpu_reservation.py tests/test_deep_learning_*.py
+        run: python -m pytest -q src/test_providers.py tests/test_rag_gpu_priority.py tests/test_agent_service_gpu_reservation.py tests/test_agent_service_startup_preflight.py tests/test_deep_learning_*.py
 
   windows-secure-filesystem-tests:
     runs-on: windows-latest
