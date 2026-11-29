@@ -925,17 +925,25 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
                 FROM conversations ORDER BY id
                 """
             ).fetchall()
-            existing_messages = {
-                tuple(row) for row in destination_conn.execute(
-                    """
-                    SELECT user_id, role, content, created_at
-                    FROM conversation_messages
-                    """
-                ).fetchall()
-            }
+            existing_messages = {}
+            for row in destination_conn.execute(
+                """
+                SELECT user_id, role, content, created_at
+                FROM conversation_messages
+                """
+            ).fetchall():
+                identity = tuple(row)
+                existing_messages[identity] = existing_messages.get(identity, 0) + 1
+
+            legacy_message_counts = {}
+            for row in legacy_messages:
+                identity = tuple(row)
+                legacy_message_counts[identity] = legacy_message_counts.get(identity, 0) + 1
+
             report["conversations_available"] = len(legacy_messages)
             report["conversations_to_copy"] = sum(
-                1 for row in legacy_messages if tuple(row) not in existing_messages
+                max(0, count - existing_messages.get(identity, 0))
+                for identity, count in legacy_message_counts.items()
             )
 
         legacy_facts = []
@@ -959,17 +967,20 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
 
         destination_conn.execute("BEGIN IMMEDIATE")
         if report["conversations_to_copy"]:
-            existing_messages = {
-                tuple(row) for row in destination_conn.execute(
-                    """
-                    SELECT user_id, role, content, created_at
-                    FROM conversation_messages
-                    """
-                ).fetchall()
-            }
+            existing_messages = {}
+            for row in destination_conn.execute(
+                """
+                SELECT user_id, role, content, created_at
+                FROM conversation_messages
+                """
+            ).fetchall():
+                identity = tuple(row)
+                existing_messages[identity] = existing_messages.get(identity, 0) + 1
+
             for row in legacy_messages:
                 identity = tuple(row)
-                if identity in existing_messages:
+                if existing_messages.get(identity, 0) > 0:
+                    existing_messages[identity] -= 1
                     continue
                 destination_conn.execute(
                     """
@@ -979,7 +990,6 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
                     """,
                     identity,
                 )
-                existing_messages.add(identity)
                 report["conversations_copied"] += 1
 
         if report["facts_to_copy"]:
