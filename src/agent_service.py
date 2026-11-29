@@ -342,6 +342,20 @@ def approve(job_id: str, ok: bool):
     return {"ok": True}
 
 
+@router.get("/agent/approval-audit/{job_id}", dependencies=[Depends(require_key)])
+def approval_audit(job_id: str):
+    """Return durable approval decisions without exposing job prompts or tool data."""
+    try:
+        registry = _get_agent_registry()
+        if registry.get_agent_job(job_id) is None:
+            raise HTTPException(404, "job not found")
+        return {"events": registry.list_agent_approval_events(job_id)}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Approval audit storage is unavailable")
+
+
 @router.get("/agent/diff/{job_id}", dependencies=[Depends(require_key)])
 def diff(job_id: str):
     job = jobs.get(job_id)
