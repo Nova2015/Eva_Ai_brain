@@ -496,21 +496,23 @@ def _call_gemini(messages: List[Dict[str, str]], model: str,
 
 
 def _call_local(messages: List[Dict[str, str]], model: str,
-                max_tokens: int, temperature: Optional[float]) -> str:
+                max_tokens: int, temperature: Optional[float], *,
+                workload: str = "interactive_inference") -> str:
     # Local Ollama inference shares the host GPU reservation with EVA training.
     import openai
     from src.deep_learning.gpu_coordinator import gpu_resource_reservation
     base = os.getenv("OLLAMA_URL", "").rstrip("/")
     client = openai.OpenAI(api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
                            base_url=f"{base}/v1")
-    with gpu_resource_reservation(workload="interactive_inference"):
+    with gpu_resource_reservation(workload=workload):
         resp = client.chat.completions.create(
             **_messages_with_optional_temperature(model, messages, max_tokens, temperature))
     return resp.choices[0].message.content or ""
 
 
 def _call_eva_local(messages: List[Dict[str, str]], model: str,
-                    max_tokens: int, temperature: Optional[float]) -> str:
+                    max_tokens: int, temperature: Optional[float], *,
+                    workload: str = "interactive_inference") -> str:
     # EVA Server Local via its OpenAI-compatible API. base_url and model are
     # resolved from config at CALL time (registry-first, then env); the config
     # model is authoritative. The base_url already includes any runtime path
@@ -530,7 +532,7 @@ def _call_eva_local(messages: List[Dict[str, str]], model: str,
             continue
         print(f"[EVA LOCAL DEBUG] trying machine={cfg.get('machine')} base_url={cfg.get('base_url')!r} model={cfg.get('model')!r}")
         try:
-            return _call_eva_local_machine(cfg, messages, max_tokens, temperature)
+            return _call_eva_local_machine(cfg, messages, max_tokens, temperature, workload=workload)
         except Exception as exc:
             print(f"[EVA LOCAL RAW ERROR - OUTER] {type(exc).__name__}: {exc}")
             errors.append(cfg["machine"] + ": " + classify_error(exc))
@@ -540,7 +542,8 @@ def _call_eva_local(messages: List[Dict[str, str]], model: str,
 
 
 def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
-                            max_tokens: int, temperature: Optional[float]) -> str:
+                            max_tokens: int, temperature: Optional[float], *,
+                            workload: str = "interactive_inference") -> str:
     """One machine, one attempt. Records the outcome twice: against the machine
     (routing state, drives its breaker) and against "eva_local" (the provider
     telemetry the shadow already understands)."""
@@ -556,7 +559,7 @@ def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
     from src.deep_learning.gpu_coordinator import gpu_resource_reservation
     t0 = time.time()
     try:
-        with gpu_resource_reservation(workload="interactive_inference"):
+        with gpu_resource_reservation(workload=workload):
             resp = client.chat.completions.create(
                 **_messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature))
     except Exception as exc:
@@ -584,7 +587,8 @@ def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
 
 
 def stream_eva_local(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
-                     temperature: Optional[float] = None):
+                     temperature: Optional[float] = None,
+                     workload: str = "interactive_inference"):
     """Phase 2 Step 9  stream from the configured EVA Server Local machine over
     the OpenAI-compatible SSE contract (stream=true). Yields assistant content
     deltas (strings); the caller frames them into the app's existing SSE events.
@@ -604,7 +608,7 @@ def stream_eva_local(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
     max_tokens = min(max_tokens, _eva_local_max_tokens())
     client = _eva_local_client(cfg["base_url"])
     from src.deep_learning.gpu_coordinator import gpu_resource_reservation
-    with gpu_resource_reservation(workload="interactive_inference"):
+    with gpu_resource_reservation(workload=workload):
         kwargs = _messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature)
         kwargs["stream"] = True
         # Step 12: one health record per stream  success when it completes having
@@ -659,13 +663,18 @@ _ADAPTERS: Dict[str, Callable[[List[Dict[str, str]], str, int, Optional[float]],
 #  Dispatch / failover / cascade 
 def dispatch(pid: str, messages: List[Dict[str, str]], *,
              model: Optional[str] = None, max_tokens: int = 1024,
-             temperature: Optional[float] = None) -> str:
+             temperature: Optional[float] = None,
+             gpu_workload: Optional[str] = None) -> str:
     """Call ONE provider. Pure like the ML service's _dispatch: it raises on a
     provider error and returns the text (possibly "") on success. It does not
     record health  the caller that owns the loop does that."""
     if pid not in _ADAPTERS:
         raise RuntimeError(f"unknown provider {pid}")
     model = model or PROVIDER_SPECS[pid]["model"]
+    if gpu_workload is not None and pid in {"local", "eva_local"}:
+        return _ADAPTERS[pid](
+            messages, model, max_tokens, temperature, workload=gpu_workload
+        )
     return _ADAPTERS[pid](messages, model, max_tokens, temperature)
 
 
@@ -817,7 +826,8 @@ def failover_chain(order: Optional[List[str]] = None) -> List[Tuple[str, str]]:
 
 def complete(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
              temperature: Optional[float] = None,
-             order: Optional[List[str]] = None) -> ProviderResult:
+             order: Optional[List[str]] = None,
+             gpu_workload: Optional[str] = None) -> ProviderResult:
     """Walk the failover chain and return the first non-empty answer.
 
     An empty response counts as a failure and moves to the next provider  the
@@ -831,7 +841,8 @@ def complete(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
         t0 = time.time()
         try:
             text = dispatch(pid, messages, model=model,
-                            max_tokens=max_tokens, temperature=temperature)
+                            max_tokens=max_tokens, temperature=temperature,
+                            gpu_workload=gpu_workload)
         except Exception as exc:
             code = classify_error(exc)
             record(pid, ok=False, code=code, latency_ms=int((time.time() - t0) * 1000))
