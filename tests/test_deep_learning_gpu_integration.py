@@ -132,9 +132,23 @@ def test_eva_local_stream_holds_gpu_slot_until_stream_is_closed(
     )
     try:
         assert next(stream) == "first-chunk"
-        with pytest.raises(TimeoutError, match="shared EVA GPU slot"):
-            with gpu_resource_reservation(timeout=0.1):
-                pytest.fail("Another EVA workload entered during active streaming")
+        child_code = """
+from src.deep_learning.gpu_coordinator import gpu_resource_reservation
+try:
+    with gpu_resource_reservation(timeout=0.1):
+        raise SystemExit(3)
+except TimeoutError:
+    raise SystemExit(0)
+"""
+        child = subprocess.run(
+            [sys.executable, "-c", child_code],
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        assert child.returncode == 0, child.stdout + child.stderr
     finally:
         stream.close()
 
