@@ -902,7 +902,7 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
             destination_conn = source_conn
         else:
             source_conn = sqlite3.connect(
-                f"file:{legacy_path.as_posix()}?mode=ro", uri=True
+                legacy_path.as_uri() + "?mode=ro", uri=True
             )
             destination_conn = sqlite3.connect(destination_path)
 
