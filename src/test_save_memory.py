@@ -97,9 +97,14 @@ class _FakeManager:
         self.saved = None
         self.importance = None
         self.lifecycle = {}
+        self.validation = {}
 
     def upsert_user(self, *a, **k):
         pass
+
+    def validate_memory(self, user_id, memory_id, **kwargs):
+        self.validation = {"user_id": user_id, "memory_id": memory_id, **kwargs}
+        return True
 
     def save_memory(
         self,
@@ -146,6 +151,16 @@ def test_a_rejected_save_is_reported(app_module, monkeypatch):
     assert "couldn't save" in ack.lower()
 
 
+def test_explicit_save_reports_validation_failure(app_module, monkeypatch):
+    class _RejectValidation(_FakeManager):
+        def validate_memory(self, *a, **k):
+            return False
+
+    monkeypatch.setattr(app_module, "get_memory_v2", lambda: _RejectValidation())
+    ack = app_module._save_memory_from_chat("u1", "my project is EVA", HISTORY)
+    assert "couldn't confirm" in ack.lower()
+
+
 def test_missing_manager_is_reported(app_module, monkeypatch):
     monkeypatch.setattr(app_module, "get_memory_v2", lambda: None)
     ack = app_module._save_memory_from_chat("u1", "", HISTORY)
@@ -171,9 +186,15 @@ def test_explicit_save_command_marks_memory_as_user_confirmed(app_module, monkey
     )
 
     assert mgr.lifecycle["memory_tier"] == "episodic"
-    assert mgr.lifecycle["validation_status"] == "user_confirmed"
+    assert mgr.lifecycle["validation_status"] == "unvalidated"
     assert mgr.lifecycle["provenance"] == "user_explicit"
     assert mgr.lifecycle["confidence"] == 1.0
+    assert mgr.validation == {
+        "user_id": "u1",
+        "memory_id": 101,
+        "validation_status": "user_confirmed",
+        "confidence": 1.0,
+    }
 
 
 def test_memory_lifecycle_schema_and_safe_promotion(tmp_path, monkeypatch):
