@@ -7,6 +7,9 @@ from .memory_store import (
     get_facts,
     update_facts,
     delete_memory,
+    archive_delete_memory,
+    archive_forget_all_memories,
+    restore_memory_archive,
     export_memories,
     forget_all_memories,
     get_history,
@@ -129,6 +132,15 @@ class MemoryV2Manager:
 
     def delete_memory(self, user_id, memory_id):
         return delete_memory(user_id, memory_id)
+
+    def archive_delete_memory(self, user_id, memory_id):
+        return archive_delete_memory(user_id, memory_id)
+
+    def archive_forget_all(self, user_id):
+        return archive_forget_all_memories(user_id)
+
+    def restore_archive(self, user_id, archive_id):
+        return restore_memory_archive(user_id, archive_id)
 
     def update_memory(
         self,
