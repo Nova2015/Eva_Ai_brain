@@ -1,6 +1,8 @@
 import json
 import sqlite3
 
+import pytest
+
 
 def _create_legacy_database(path, rows=None, facts=None):
     conn = sqlite3.connect(path)
