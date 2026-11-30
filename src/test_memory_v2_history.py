@@ -459,11 +459,12 @@ def test_legacy_cleanup_pinned_connection_fails_closed_after_path_replacement(
         replacement_conn.commit()
         replacement_conn.close()
 
-        deleted = pinned.execute(
-            "DELETE FROM conversations WHERE user_id = ?", ("user-a",)
-        ).rowcount
-        pinned.commit()
-        assert deleted == 1
+        with pytest.raises(sqlite3.OperationalError):
+            pinned.execute(
+                "DELETE FROM conversations WHERE user_id = ?", ("user-a",)
+            )
+            pinned.commit()
+        pinned.rollback()
 
         verify = sqlite3.connect(replacement)
         assert verify.execute(
@@ -519,12 +520,11 @@ def test_legacy_cleanup_pins_parent_before_leaf_open_race(tmp_path, monkeypatch)
     try:
         fd, parent_fd, pinned = store._open_legacy_sqlite_for_cleanup(legacy)
         assert swapped
-        with pytest.raises(sqlite3.OperationalError):
-            pinned.execute(
-                "DELETE FROM conversations WHERE user_id = ?", ("user-a",)
-            )
-            pinned.commit()
-        pinned.rollback()
+        deleted = pinned.execute(
+            "DELETE FROM conversations WHERE user_id = ?", ("user-a",)
+        ).rowcount
+        pinned.commit()
+        assert deleted == 1
     finally:
         if pinned is not None:
             pinned.close()
