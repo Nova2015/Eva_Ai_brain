@@ -6,12 +6,14 @@ def test_memory_agent_uses_memory_v2_manager_and_recent_chats(tmp_path, monkeypa
     from memory.memory_manager import MemoryV2Manager
 
     manager = MemoryV2Manager()
-    manager.save_memory(
+    memory_id = manager.save_memory(
         "user-a",
         "EVA CAD project",
         memory_type="project",
-        validation_status="user_confirmed",
     )
+    assert manager.validate_memory(
+        "user-a", memory_id, validation_status="user_confirmed"
+    ) is True
     manager.save_chat("user-a", "hello", "welcome")
 
     result = run_memory_task(user_id="user-a")
