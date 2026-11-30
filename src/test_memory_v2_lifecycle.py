@@ -361,3 +361,30 @@ def test_memory_v2_supersede_rechecks_replacement_at_update_time(
     assert memories[old_id]["superseded_by"] is None
     assert memories[replacement_id]["validation_status"] == "superseded"
     assert memories[replacement_id]["superseded_by"] == final_id
+
+
+
+def test_concurrent_duplicate_memory_saves_create_one_record(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    store.init_memory_db()
+
+    def save_duplicate(_):
+        return manager.save_memory(
+            "user-a",
+            "Single canonical concurrent EVA memory",
+            memory_type="project",
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        memory_ids = list(executor.map(save_duplicate, range(4)))
+
+    assert len(set(memory_ids)) == 1
+    memories = manager.list_memories("user-a")
+    assert len(memories) == 1
+    assert memories[0]["content"] == "Single canonical concurrent EVA memory"
