@@ -10,6 +10,8 @@ from .memory_store import (
     archive_delete_memory,
     archive_forget_all_memories,
     restore_memory_archive,
+    list_memory_archives,
+    permanently_purge_memory_archive,
     export_memories,
     forget_all_memories,
     get_history,
@@ -141,6 +143,14 @@ class MemoryV2Manager:
 
     def restore_archive(self, user_id, archive_id):
         return restore_memory_archive(user_id, archive_id)
+
+    def list_archives(self, user_id, limit=100):
+        return list_memory_archives(user_id, limit=limit)
+
+    def purge_archive(self, user_id, archive_id, *, confirm=False):
+        return permanently_purge_memory_archive(
+            user_id, archive_id, confirm=confirm
+        )
 
     def update_memory(
         self,
