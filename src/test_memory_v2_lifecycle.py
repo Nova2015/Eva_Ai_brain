@@ -234,3 +234,70 @@ def test_duplicate_memory_save_cannot_resurrect_superseded_memory(
     memories = {item["id"]: item for item in manager.list_memories("user-a")}
     assert memories[old_id]["validation_status"] == "superseded"
     assert memories[old_id]["superseded_by"] == replacement_id
+
+def test_memory_v2_update_cannot_resurrect_or_mutate_superseded_memory(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    old_id = manager.save_memory(
+        "user-a",
+        "Superseded engineering decision",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+    )
+    replacement_id = manager.save_memory(
+        "user-a",
+        "Current engineering decision",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+    )
+
+    assert manager.supersede_memory("user-a", old_id, replacement_id) is True
+    assert manager.update_memory(
+        "user-a", old_id,
+        content="Attempted resurrection",
+        validation_status="user_confirmed",
+    ) is False
+    assert manager.update_memory(
+        "user-a", old_id, validation_status="superseded",
+        superseded_by=replacement_id,
+    ) is False
+
+    memories = {item["id"]: item for item in manager.list_memories("user-a")}
+    assert memories[old_id]["content"] == "Superseded engineering decision"
+    assert memories[old_id]["validation_status"] == "superseded"
+    assert memories[old_id]["superseded_by"] == replacement_id
+
+
+def test_memory_v2_update_cannot_downgrade_validated_lifecycle_state(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a",
+        "Validated semantic engineering constraint",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+    )
+
+    assert manager.update_memory(
+        "user-a", memory_id, validation_status="unvalidated"
+    ) is False
+    assert manager.update_memory(
+        "user-a", memory_id, memory_tier="episodic"
+    ) is False
+
+    memory = manager.list_memories("user-a")[0]
+    assert memory["memory_tier"] == "semantic"
+    assert memory["validation_status"] == "user_confirmed"
