@@ -3749,6 +3749,10 @@ class MemoryV2UserRequest(BaseModel):
     user_id: str = "user_001"
 
 
+class MemoryV2RestoreRequest(BaseModel):
+    user_id: str = "user_001"
+
+
 class MemoryV2MigrationRequest(BaseModel):
     # Preview only unless an administrator explicitly sets dry_run=false.
     dry_run: bool = True
@@ -7467,16 +7471,16 @@ async def delete_memory_endpoint(memory_id: int, user_id: str = "user_001", curr
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
-    deleted = manager.delete_memory(user_id, memory_id)
-    if not deleted:
+    archived = manager.archive_delete_memory(user_id, memory_id)
+    if not archived["deleted"]:
         raise HTTPException(status_code=404, detail="Memory not found")
     _log_analytics(
         user_id=user_id,
         feature="memory",
         action="memory_deleted",
-        metadata={"memory_id": memory_id},
+        metadata={"memory_id": memory_id, "archive_id": archived["archive_id"]},
     )
-    return {"ok": True, "deleted": memory_id}
+    return {"ok": True, "deleted": memory_id, "archive_id": archived["archive_id"]}
 
 @app.post("/memory/search")
 async def search_memory(req: MemoryV2SearchRequest, current_user: str = Depends(get_optional_user)):
@@ -7626,16 +7630,46 @@ async def delete_memory_v2(memory_id: int, user_id: str = "user_001", current_us
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
 
-    deleted = manager.delete_memory(user_id, memory_id)
-    if not deleted:
+    archived = manager.archive_delete_memory(user_id, memory_id)
+    if not archived["deleted"]:
         raise HTTPException(status_code=404, detail="Memory not found")
     _log_analytics(
         user_id=user_id,
         feature="memory",
         action="memory_deleted",
-        metadata={"memory_id": memory_id},
+        metadata={"memory_id": memory_id, "archive_id": archived["archive_id"]},
     )
-    return {"ok": True, "deleted": memory_id}
+    return {"ok": True, "deleted": memory_id, "archive_id": archived["archive_id"]}
+
+
+
+@app.post("/memory-v2/archives/{archive_id}/restore")
+async def restore_memory_v2_archive(
+    archive_id: int,
+    req: MemoryV2RestoreRequest,
+    current_user: str = Depends(get_optional_user),
+):
+    _require_memory_owner(req.user_id, current_user)
+    manager = get_memory_v2()
+    if not manager:
+        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
+    try:
+        result = manager.restore_archive(req.user_id, archive_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=409, detail="Archive is invalid or conflicts with existing data")
+    if not result["restored"]:
+        raise HTTPException(status_code=404, detail="Archive not found, already restored, or not owned")
+    _log_analytics(
+        user_id=req.user_id,
+        feature="memory",
+        action="memory_archive_restored",
+        metadata={
+            "archive_id": archive_id,
+            "memories_restored": result["memories_restored"],
+            "chats_restored": result["chats_restored"],
+        },
+    )
+    return {"ok": True, "archive_id": archive_id, **result}
 
 @app.get("/memory-v2/export")
 async def export_memory_v2(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
