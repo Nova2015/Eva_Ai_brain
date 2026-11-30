@@ -3753,6 +3753,11 @@ class MemoryV2RestoreRequest(BaseModel):
     user_id: str = "user_001"
 
 
+class MemoryV2ForgetAllRequest(BaseModel):
+    user_id: str = "user_001"
+    confirm: bool
+
+
 class MemoryV2MigrationRequest(BaseModel):
     # Preview only unless an administrator explicitly sets dry_run=false.
     dry_run: bool = True
@@ -7496,8 +7501,10 @@ async def search_memory(req: MemoryV2SearchRequest, current_user: str = Depends(
     }
 
 @app.post("/memory/forget-all")
-async def forget_all_memory(req: MemoryV2UserRequest, current_user: str = Depends(get_optional_user)):
+async def forget_all_memory(req: MemoryV2ForgetAllRequest, current_user: str = Depends(get_optional_user)):
     _require_memory_owner(req.user_id, current_user)
+    if req.confirm is not True:
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required to forget all memories")
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
