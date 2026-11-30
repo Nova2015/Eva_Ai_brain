@@ -573,3 +573,75 @@ def test_memory_v2_save_cannot_self_assert_validation_or_supersession(
     validated = manager.list_memories("user-a")[0]
     assert validated["memory_tier"] == "semantic"
     assert validated["validation_status"] == "user_confirmed"
+
+
+
+def test_delete_memory_creates_owner_scoped_recoverable_archive(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory("user-a", "Recoverable engineering memory", memory_type="project")
+
+    archived = manager.archive_delete_memory("user-a", memory_id)
+    assert archived["deleted"] is True
+    assert isinstance(archived["archive_id"], int)
+    assert manager.list_memories("user-a") == []
+    assert manager.restore_archive("user-b", archived["archive_id"])["restored"] is False
+
+    restored = manager.restore_archive("user-a", archived["archive_id"])
+    assert restored == {"restored": True, "memories_restored": 1, "chats_restored": 0}
+    assert manager.list_memories("user-a")[0]["id"] == memory_id
+    assert manager.restore_archive("user-a", archived["archive_id"])["restored"] is False
+
+
+def test_forget_all_archives_memories_and_chats_atomically_and_restores(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory("user-a", "Restore after forget all", memory_type="project")
+    manager.save_chat("user-a", "Question", "Answer")
+    manager.save_memory("user-b", "Other user's retained memory", memory_type="project")
+
+    result = manager.forget_all("user-a")
+    assert result["memories_deleted"] == 1
+    assert result["chats_deleted"] == 1
+    assert isinstance(result["archive_id"], int)
+    assert manager.list_memories("user-a") == []
+    assert manager.recent_chats("user-a") == []
+    assert manager.list_memories("user-b")[0]["content"] == "Other user's retained memory"
+
+    restored = manager.restore_archive("user-a", result["archive_id"])
+    assert restored == {"restored": True, "memories_restored": 1, "chats_restored": 1}
+    assert manager.list_memories("user-a")[0]["id"] == memory_id
+    assert manager.recent_chats("user-a")[0]["message"] == "Question"
+
+
+def test_restore_archive_refuses_id_conflicts_without_partial_restore(tmp_path, monkeypatch):
+    import sqlite3
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    original_id = manager.save_memory("user-a", "Archived row", memory_type="project")
+    archive = manager.archive_delete_memory("user-a", original_id)
+    replacement_id = manager.save_memory("user-a", "New row", memory_type="project")
+    assert replacement_id != original_id
+
+    # Deliberately occupy the archived ID to exercise the no-overwrite guard.
+    conn = store._connect()
+    conn.execute("UPDATE memories SET id = ? WHERE id = ?", (original_id, replacement_id))
+    conn.commit()
+    conn.close()
+    try:
+        manager.restore_archive("user-a", archive["archive_id"])
+    except ValueError as exc:
+        assert "ID conflict" in str(exc)
+    else:
+        raise AssertionError("Restore must reject an occupied primary key")
+    assert manager.list_memories("user-a")[0]["content"] == "New row"
+
