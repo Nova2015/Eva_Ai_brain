@@ -258,6 +258,57 @@ def test_memory_v2_reads_legacy_facts_without_migration_and_v2_wins(tmp_path, mo
     assert manager.get_facts("user-b") == {}
 
 
+@pytest.mark.parametrize("reader", ["history", "facts"])
+def test_memory_read_through_refuses_symlinked_legacy_database(tmp_path, monkeypatch, reader):
+    import json
+    import sqlite3
+    from memory import memory_store as store
+
+    target = tmp_path / "actual-legacy.db"
+    conn = sqlite3.connect(target)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO conversations VALUES (1, 'user-a', 'user', 'private legacy message', '2026-01-01')"
+    )
+    conn.execute(
+        "CREATE TABLE user_facts (user_id TEXT PRIMARY KEY, facts TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO user_facts VALUES (?, ?, ?)",
+        ("user-a", json.dumps({"private_fact": "must not be read"}), "2026-01-01"),
+    )
+    conn.commit()
+    conn.close()
+
+    linked = tmp_path / "legacy.db"
+    try:
+        linked.symlink_to(target)
+    except (NotImplementedError, OSError):
+        pytest.skip("Symbolic links are unavailable in this environment")
+
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", linked)
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory-v2.db")
+
+    if reader == "history":
+        assert store.get_history("user-a") == []
+    else:
+        assert store.get_facts("user-a") == {}
+
+    # The symlink target remains untouched and available only through its real path.
+    verify = sqlite3.connect(target)
+    if reader == "history":
+        assert verify.execute(
+            "SELECT content FROM conversations WHERE user_id = 'user-a'"
+        ).fetchone()[0] == "private legacy message"
+    else:
+        assert json.loads(verify.execute(
+            "SELECT facts FROM user_facts WHERE user_id = 'user-a'"
+        ).fetchone()[0]) == {"private_fact": "must not be read"}
+    verify.close()
+
+
 def test_clear_legacy_user_data_refuses_symbolic_link_target(tmp_path, monkeypatch):
     import sqlite3
 
