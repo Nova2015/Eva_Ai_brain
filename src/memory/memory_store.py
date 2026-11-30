@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import re
@@ -228,6 +229,21 @@ def init_memory_db():
     """)
 
     _ensure_memory_lifecycle_columns(conn)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS memory_archives (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            operation TEXT NOT NULL CHECK(operation IN ('delete_memory', 'forget_all')),
+            payload TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            restored_at TEXT
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memory_archives_user_created "
+        "ON memory_archives(user_id, created_at)"
+    )
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS user_facts (
@@ -761,42 +777,179 @@ def recent_chats(user_id: str, limit: int = 10):
     return rows
 
 
-def delete_memory(user_id: str, memory_id: int) -> bool:
+def archive_delete_memory(user_id: str, memory_id: int) -> dict:
+    """Archive one owned memory and delete it atomically; fail without mutation."""
+    if not user_id:
+        return {"deleted": False, "archive_id": None}
     init_memory_db()
-
     conn = _connect()
-    cur = conn.execute(
-        "DELETE FROM memories WHERE id = ? AND user_id = ?",
-        (memory_id, user_id),
-    )
-    conn.commit()
-    deleted = cur.rowcount > 0
-    conn.close()
-    return deleted
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM memories WHERE id = ? AND user_id = ?",
+            (memory_id, user_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return {"deleted": False, "archive_id": None}
+        payload = json.dumps(
+            {"version": 1, "memories": [dict(row)], "chats": []},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        archive_cur = conn.execute(
+            """INSERT INTO memory_archives (user_id, operation, payload, created_at)
+               VALUES (?, 'delete_memory', ?, ?)""",
+            (user_id, payload, _utc_now()),
+        )
+        conn.execute(
+            "DELETE FROM memories WHERE id = ? AND user_id = ?",
+            (memory_id, user_id),
+        )
+        conn.commit()
+        return {"deleted": True, "archive_id": archive_cur.lastrowid}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def delete_memory(user_id: str, memory_id: int) -> bool:
+    """Backward-compatible delete wrapper; deletion is recoverably archived."""
+    return archive_delete_memory(user_id, memory_id)["deleted"]
+
+
+def archive_forget_all_memories(user_id: str) -> dict:
+    """Archive all owned memories and chats before deleting them in one transaction."""
+    if not user_id:
+        return {"archive_id": None, "memories_deleted": 0, "chats_deleted": 0}
+    init_memory_db()
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        memories = [dict(row) for row in conn.execute(
+            "SELECT * FROM memories WHERE user_id = ? ORDER BY id", (user_id,)
+        ).fetchall()]
+        chats = [dict(row) for row in conn.execute(
+            "SELECT * FROM chats WHERE user_id = ? ORDER BY id", (user_id,)
+        ).fetchall()]
+        archive_id = None
+        if memories or chats:
+            payload = json.dumps(
+                {"version": 1, "memories": memories, "chats": chats},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            archive_cur = conn.execute(
+                """INSERT INTO memory_archives (user_id, operation, payload, created_at)
+                   VALUES (?, 'forget_all', ?, ?)""",
+                (user_id, payload, _utc_now()),
+            )
+            archive_id = archive_cur.lastrowid
+        memory_cur = conn.execute(
+            "DELETE FROM memories WHERE user_id = ?", (user_id,)
+        )
+        chat_cur = conn.execute(
+            "DELETE FROM chats WHERE user_id = ?", (user_id,)
+        )
+        conn.commit()
+        return {
+            "archive_id": archive_id,
+            "memories_deleted": memory_cur.rowcount,
+            "chats_deleted": chat_cur.rowcount,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def forget_all_memories(user_id: str) -> dict:
+    """Backward-compatible forget-all wrapper with transactional recovery archive."""
+    return archive_forget_all_memories(user_id)
+
+
+def restore_memory_archive(user_id: str, archive_id: int) -> dict:
+    """Restore an owned, unused archive without overwriting any existing row."""
+    if not user_id:
+        return {"restored": False, "memories_restored": 0, "chats_restored": 0}
     init_memory_db()
-
     conn = _connect()
-    memory_cur = conn.execute(
-        "DELETE FROM memories WHERE user_id = ?",
-        (user_id,),
-    )
-    chat_cur = conn.execute(
-        "DELETE FROM chats WHERE user_id = ?",
-        (user_id,),
-    )
-
-    conn.commit()
-
-    result = {
-        "memories_deleted": memory_cur.rowcount,
-        "chats_deleted": chat_cur.rowcount,
-    }
-
-    conn.close()
-    return result
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        archive = conn.execute(
+            """SELECT operation, payload FROM memory_archives
+               WHERE id = ? AND user_id = ? AND restored_at IS NULL""",
+            (archive_id, user_id),
+        ).fetchone()
+        if archive is None:
+            conn.rollback()
+            return {"restored": False, "memories_restored": 0, "chats_restored": 0}
+        try:
+            payload = json.loads(archive["payload"])
+            if payload.get("version") != 1:
+                raise ValueError("Unsupported memory archive version")
+            memories = payload.get("memories", [])
+            chats = payload.get("chats", [])
+            if not isinstance(memories, list) or not isinstance(chats, list):
+                raise ValueError("Invalid memory archive payload")
+            if archive["operation"] == "delete_memory" and chats:
+                raise ValueError("Invalid single-memory archive")
+            if archive["operation"] == "forget_all" and not (memories or chats):
+                raise ValueError("Empty forget-all archive")
+            for row in memories:
+                if not isinstance(row, dict) or row.get("user_id") != user_id:
+                    raise ValueError("Archive ownership mismatch")
+                if conn.execute("SELECT 1 FROM memories WHERE id = ?", (row.get("id"),)).fetchone():
+                    raise ValueError("Memory ID conflict; refusing partial restore")
+            for row in chats:
+                if not isinstance(row, dict) or row.get("user_id") != user_id:
+                    raise ValueError("Archive ownership mismatch")
+                if conn.execute("SELECT 1 FROM chats WHERE id = ?", (row.get("id"),)).fetchone():
+                    raise ValueError("Chat ID conflict; refusing partial restore")
+            memory_columns = (
+                "id, user_id, memory_type, content, importance, created_at, "
+                "memory_tier, confidence, provenance, validation_status, superseded_by, updated_at"
+            )
+            memory_placeholders = ", ".join("?" for _ in memory_columns.split(", "))
+            for row in memories:
+                values = tuple(row.get(column.strip()) for column in memory_columns.split(", "))
+                conn.execute(
+                    f"INSERT INTO memories ({memory_columns}) VALUES ({memory_placeholders})",
+                    values,
+                )
+            chat_columns = "id, user_id, title, message, response, created_at"
+            chat_placeholders = ", ".join("?" for _ in chat_columns.split(", "))
+            for row in chats:
+                values = tuple(row.get(column.strip()) for column in chat_columns.split(", "))
+                conn.execute(
+                    f"INSERT INTO chats ({chat_columns}) VALUES ({chat_placeholders})",
+                    values,
+                )
+        except (TypeError, ValueError, KeyError, sqlite3.Error):
+            conn.rollback()
+            raise
+        cur = conn.execute(
+            "UPDATE memory_archives SET restored_at = ? "
+            "WHERE id = ? AND user_id = ? AND restored_at IS NULL",
+            (_utc_now(), archive_id, user_id),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            return {"restored": False, "memories_restored": 0, "chats_restored": 0}
+        conn.commit()
+        return {
+            "restored": True,
+            "memories_restored": len(memories),
+            "chats_restored": len(chats),
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def export_memories(user_id: str) -> dict:
