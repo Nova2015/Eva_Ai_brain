@@ -1,4 +1,4 @@
-﻿"""Backend LLM provider contract  JARVIS 1B.
+"""Backend LLM provider contract  JARVIS 1B.
 
 One door to the LLM providers, replacing the backend's hand-written
 provider cascade that lived in three copies (the inline chat
@@ -765,9 +765,14 @@ def _eva_local_client(base_url: str):
         # importing the separately installed "httpx" can create incompatible
         # Timeout classes even though both expose the same API.
         sdk_httpx = openai._base_client.httpx
-        kwargs["timeout"] = sdk_httpx.Timeout(
-            _eva_local_request_timeout_s(),
-            connect=_eva_local_connect_timeout_s(),
+        # Pass a preconfigured transport client. OpenAI SDK releases that
+        # normalize the public timeout argument may rebuild it with their own
+        # 5s connect default, silently discarding our connect cap.
+        kwargs["http_client"] = sdk_httpx.Client(
+            timeout=sdk_httpx.Timeout(
+                _eva_local_request_timeout_s(),
+                connect=_eva_local_connect_timeout_s(),
+            )
         )
     except (AttributeError, ImportError):
         # Preserve the SDK default only if its transport module is unavailable.
