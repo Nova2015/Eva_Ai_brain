@@ -3196,7 +3196,7 @@ def _start_deep_learning_queue_recovery() -> None:
         logger.exception("Deep Learning startup queue recovery could not start")
 
 
-app.add_event_handler("startup", _start_deep_learning_queue_recovery)
+app.router.on_startup.append(_start_deep_learning_queue_recovery)
 
 
 def get_optional_user(credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer(auto_error=False))) -> str:
