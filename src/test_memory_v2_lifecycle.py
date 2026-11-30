@@ -470,3 +470,33 @@ def test_memory_v2_confidence_rejects_non_finite_values(tmp_path, monkeypatch):
         assert memory["confidence"] == 0.5
         assert math.isfinite(memory["confidence"])
 
+def test_memory_v2_update_cannot_self_assert_validation_status(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Unreviewed engineering observation",
+        memory_type="project",
+    )
+
+    assert manager.update_memory(
+        "user-a", memory_id, validation_status="user_confirmed"
+    ) is False
+    assert manager.update_memory(
+        "user-a", memory_id, validation_status="system_verified"
+    ) is False
+
+    memory = manager.list_memories("user-a")[0]
+    assert memory["memory_tier"] == "episodic"
+    assert memory["validation_status"] == "unvalidated"
+
+    # The dedicated validation operation remains the supported promotion path.
+    assert manager.validate_memory(
+        "user-a", memory_id, validation_status="user_confirmed"
+    ) is True
+    validated = manager.list_memories("user-a")[0]
+    assert validated["memory_tier"] == "semantic"
+    assert validated["validation_status"] == "user_confirmed"
+
