@@ -205,3 +205,19 @@ def test_migration_preview_does_not_initialize_memory_manager():
     assert "preview_legacy_data" in preview_calls
     assert "get_memory_v2" not in preview_calls
     assert "get_memory_v2" in fallback_calls
+
+
+def test_memory_validation_endpoint_cannot_self_assert_system_verification():
+    """Authenticated users may confirm their own memory, not claim system verification."""
+    source = APP_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    route = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "validate_memory_endpoint"
+    )
+    route_source = ast.get_source_segment(source, route)
+    assert route_source is not None
+    assert 'req.validation_status != "user_confirmed"' in route_source
+    assert "status_code=403" in route_source
+    assert "System verification is not available through this endpoint" in route_source
