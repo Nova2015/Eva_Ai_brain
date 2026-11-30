@@ -3753,6 +3753,11 @@ class MemoryV2RestoreRequest(BaseModel):
     user_id: str = "user_001"
 
 
+class MemoryV2ArchivePurgeRequest(BaseModel):
+    user_id: str = "user_001"
+    confirm: bool
+
+
 class MemoryV2ForgetAllRequest(BaseModel):
     user_id: str = "user_001"
     confirm: bool
@@ -7677,6 +7682,50 @@ async def restore_memory_v2_archive(
         },
     )
     return {"ok": True, "archive_id": archive_id, **result}
+
+@app.get("/memory-v2/archives")
+async def list_memory_v2_archives(
+    user_id: str = "user_001",
+    limit: int = 100,
+    current_user: str = Depends(get_optional_user),
+):
+    _require_memory_owner(user_id, current_user)
+    manager = get_memory_v2()
+    if not manager:
+        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "archives": manager.list_archives(user_id, limit=max(1, min(limit, 500))),
+    }
+
+
+@app.delete("/memory-v2/archives/{archive_id}")
+async def permanently_purge_memory_v2_archive(
+    archive_id: int,
+    req: MemoryV2ArchivePurgeRequest,
+    current_user: str = Depends(get_optional_user),
+):
+    _require_memory_owner(req.user_id, current_user)
+    if req.confirm is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation is required to permanently purge an archive",
+        )
+    manager = get_memory_v2()
+    if not manager:
+        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
+    purged = manager.purge_archive(req.user_id, archive_id, confirm=True)
+    if not purged:
+        raise HTTPException(status_code=404, detail="Archive not found or not owned")
+    _log_analytics(
+        user_id=req.user_id,
+        feature="memory",
+        action="memory_archive_purged",
+        metadata={"archive_id": archive_id},
+    )
+    return {"ok": True, "archive_id": archive_id, "purged": True}
+
 
 @app.get("/memory-v2/export")
 async def export_memory_v2(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
