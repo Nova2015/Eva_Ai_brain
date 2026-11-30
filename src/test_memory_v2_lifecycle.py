@@ -446,3 +446,27 @@ def test_memory_v2_update_cannot_lower_confidence(tmp_path, monkeypatch):
     ) is True
     memory = manager.list_memories("user-a")[0]
     assert memory["confidence"] == 0.98
+
+def test_memory_v2_confidence_rejects_non_finite_values(tmp_path, monkeypatch):
+    import math
+
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+
+    for index, confidence in enumerate((math.nan, math.inf, -math.inf)):
+        memory_id = manager.save_memory(
+            "user-a",
+            f"Non-finite confidence case {index}",
+            memory_type="project",
+            confidence=confidence,
+        )
+        memory = next(
+            item for item in manager.list_memories("user-a")
+            if item["id"] == memory_id
+        )
+        assert memory["confidence"] == 0.5
+        assert math.isfinite(memory["confidence"])
+
