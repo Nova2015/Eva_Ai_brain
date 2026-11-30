@@ -480,6 +480,66 @@ def test_legacy_cleanup_pinned_connection_fails_closed_after_path_replacement(
         __import__("os").close(parent_fd)
 
 
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="Pinned SQLite FD support is Linux-only")
+def test_legacy_cleanup_pins_parent_before_leaf_open_race(tmp_path, monkeypatch):
+    import os
+    import sqlite3
+    from memory import memory_store as store
+
+    directory = tmp_path / "legacy-dir"
+    replacement_directory = tmp_path / "replacement-dir"
+    directory.mkdir()
+    replacement_directory.mkdir()
+
+    legacy = directory / "legacy.db"
+    for db_path, value in (
+        (legacy, "original"),
+        (replacement_directory / "legacy.db", "replacement"),
+    ):
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE conversations (user_id TEXT, content TEXT)")
+        conn.execute("INSERT INTO conversations VALUES ('user-a', ?)", (value,))
+        conn.commit()
+        conn.close()
+
+    real_open = os.open
+    swapped = False
+
+    def swap_parent_before_leaf_open(file, flags, *args, **kwargs):
+        nonlocal swapped
+        if file == "legacy.db" and kwargs.get("dir_fd") is not None and not swapped:
+            swapped = True
+            moved_directory = tmp_path / "moved-legacy-dir"
+            directory.rename(moved_directory)
+            replacement_directory.rename(directory)
+        return real_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr(store.os, "open", swap_parent_before_leaf_open)
+    fd = parent_fd = pinned = None
+    try:
+        fd, parent_fd, pinned = store._open_legacy_sqlite_for_cleanup(legacy)
+        assert swapped
+        with pytest.raises(sqlite3.OperationalError):
+            pinned.execute(
+                "DELETE FROM conversations WHERE user_id = ?", ("user-a",)
+            )
+            pinned.commit()
+        pinned.rollback()
+    finally:
+        if pinned is not None:
+            pinned.close()
+        if fd is not None:
+            os.close(fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
+
+    verify = sqlite3.connect(legacy)
+    assert verify.execute(
+        "SELECT content FROM conversations"
+    ).fetchone()[0] == "replacement"
+    verify.close()
+
 def test_legacy_cleanup_fails_closed_on_non_linux_platform(tmp_path, monkeypatch):
     import sqlite3
     import sys
