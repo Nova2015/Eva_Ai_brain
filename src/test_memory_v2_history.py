@@ -56,7 +56,7 @@ def test_clearing_conversation_history_preserves_long_term_memory(tmp_path, monk
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
     manager.add_message("user-a", "user", "temporary chat")
-    memory_id = _save_validated_memory(manager
+    memory_id = _save_validated_memory(manager,
         "user-a",
         "EVA project preference",
         memory_type="project",
@@ -116,7 +116,7 @@ def test_memory_v2_clear_legacy_memory_preserves_long_term_memories(tmp_path, mo
     manager = MemoryV2Manager()
     manager.add_message("user-a", "user", "temporary chat")
     manager.update_facts("user-a", {"profession": "engineer"})
-    memory_id = _save_validated_memory(manager
+    memory_id = _save_validated_memory(manager,
         "user-a",
         "EVA project preference",
         memory_type="project",
