@@ -471,6 +471,9 @@ def test_legacy_cleanup_pinned_connection_fails_closed_after_path_replacement(
             "SELECT content FROM conversations"
         ).fetchone()[0] == "replacement"
         verify.close()
+        assert not (replacement.parent / (replacement.name + "-journal")).exists()
+        assert not (replacement.parent / (replacement.name + "-wal")).exists()
+        assert not (replacement.parent / (replacement.name + "-shm")).exists()
     finally:
         pinned.close()
         __import__("os").close(fd)
