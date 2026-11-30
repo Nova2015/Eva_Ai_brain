@@ -768,12 +768,15 @@ def _eva_local_client(base_url: str):
         # Pass a preconfigured transport client. OpenAI SDK releases that
         # normalize the public timeout argument may rebuild it with their own
         # 5s connect default, silently discarding our connect cap.
-        kwargs["http_client"] = sdk_httpx.Client(
-            timeout=sdk_httpx.Timeout(
-                _eva_local_request_timeout_s(),
-                connect=_eva_local_connect_timeout_s(),
-            )
+        local_timeout = sdk_httpx.Timeout(
+            _eva_local_request_timeout_s(),
+            connect=_eva_local_connect_timeout_s(),
         )
+        # Set both SDK-level timeout (used to build each request) and the
+        # transport default. Supplying only http_client leaves BaseClient.timeout
+        # at the SDK default in some SDK versions.
+        kwargs["timeout"] = local_timeout
+        kwargs["http_client"] = sdk_httpx.Client(timeout=local_timeout)
     except (AttributeError, ImportError):
         # Preserve the SDK default only if its transport module is unavailable.
         pass
