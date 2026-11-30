@@ -702,3 +702,44 @@ def test_legacy_migration_refuses_symlinked_v2_destination_before_writes(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_messages'"
     ).fetchone() is None
     verify.close()
+
+
+@pytest.mark.parametrize("reader", ["init", "history", "facts"])
+def test_memory_v2_rejects_symlinked_destination_before_sqlite_access(
+    tmp_path, monkeypatch, reader
+):
+    import sqlite3
+    from memory import memory_store as store
+
+    protected = tmp_path / "protected.db"
+    conn = sqlite3.connect(protected)
+    conn.execute("CREATE TABLE protected_data (value TEXT NOT NULL)")
+    conn.execute("INSERT INTO protected_data VALUES ('must remain unchanged')")
+    conn.commit()
+    conn.close()
+
+    linked_destination = tmp_path / "memory-v2.db"
+    try:
+        linked_destination.symlink_to(protected)
+    except (NotImplementedError, OSError):
+        pytest.skip("Symbolic links are unavailable in this environment")
+
+    monkeypatch.setattr(store, "DB_PATH", linked_destination)
+
+    with pytest.raises(ValueError, match="memory destination through a symbolic link"):
+        if reader == "init":
+            store.init_memory_db()
+        elif reader == "history":
+            store.get_history("user-a")
+        else:
+            store.get_facts("user-a")
+
+    assert linked_destination.is_symlink()
+    verify = sqlite3.connect(protected)
+    assert verify.execute(
+        "SELECT value FROM protected_data"
+    ).fetchone()[0] == "must remain unchanged"
+    assert verify.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='memories'"
+    ).fetchone() is None
+    verify.close()
