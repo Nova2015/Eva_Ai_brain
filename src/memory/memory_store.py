@@ -312,11 +312,20 @@ def save_memory(
     if not text or SENSITIVE_MEMORY_PATTERN.search(text):
         return None
 
+    # Initial saves may only create unvalidated episodic records. Lifecycle
+    # promotion and supersession must use their dedicated atomic operations.
+    if (
+        _normalise_tier(memory_tier) != "episodic"
+        or _normalise_validation_status(validation_status) != "unvalidated"
+        or superseded_by is not None
+    ):
+        return None
+
     lifecycle = _lifecycle_values(
-        memory_tier,
+        "episodic",
         confidence,
         provenance,
-        validation_status,
+        "unvalidated",
     )
     if lifecycle is None:
         return None
