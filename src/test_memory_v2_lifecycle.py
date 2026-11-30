@@ -422,3 +422,27 @@ def test_memory_v2_update_rejects_duplicate_user_type_content_identity(
     assert memories[canonical_id]["memory_type"] == "project"
     assert memories[type_collision_id]["memory_type"] == "preference"
     assert memories[content_collision_id]["content"] == "Different engineering rule"
+
+
+def test_memory_v2_update_cannot_lower_confidence(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "High confidence engineering constraint",
+        memory_type="project", confidence=0.92,
+    )
+
+    assert manager.update_memory(
+        "user-a", memory_id, confidence=0.25
+    ) is True
+    memory = manager.list_memories("user-a")[0]
+    assert memory["confidence"] == 0.92
+
+    assert manager.update_memory(
+        "user-a", memory_id, confidence=0.98
+    ) is True
+    memory = manager.list_memories("user-a")[0]
+    assert memory["confidence"] == 0.98
