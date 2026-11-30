@@ -703,6 +703,7 @@ def test_archive_listing_is_owner_scoped_bounded_and_metadata_only(tmp_path, mon
         "restored_at": None,
         "memories_count": 1,
         "chats_count": 0,
+        "integrity_status": "valid",
     }
     assert archive_b not in {item["archive_id"] for item in listed}
     assert "payload" not in listed[0]
@@ -808,3 +809,31 @@ def test_memory_archive_schema_migration_adds_digest_for_existing_archives(
     assert row["payload_sha256"] == store._archive_payload_sha256(row["payload"])
     assert manager.restore_archive("user-a", archive_id)["restored"] is True
     assert manager.list_memories("user-a")[0]["id"] == memory_id
+
+def test_archive_listing_reports_tampered_payload_as_invalid(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Visible metadata only for integrity check", memory_type="project"
+    )
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+
+    conn = store._connect()
+    conn.execute(
+        "UPDATE memory_archives SET payload = replace(payload, 'Visible', 'Altered') "
+        "WHERE id = ?",
+        (archive_id,),
+    )
+    conn.commit()
+    conn.close()
+
+    listed = manager.list_archives("user-a")
+    assert len(listed) == 1
+    assert listed[0]["archive_id"] == archive_id
+    assert listed[0]["integrity_status"] == "invalid"
+    assert "payload" not in listed[0]
+    assert "Visible metadata only" not in repr(listed)
+
