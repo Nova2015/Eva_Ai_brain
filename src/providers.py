@@ -760,12 +760,17 @@ def _eva_local_client(base_url: str):
     kwargs: Dict[str, Any] = {"api_key": "eva-local", "base_url": base_url,
                               "max_retries": 0}
     try:
-        import httpx
-        kwargs["timeout"] = httpx.Timeout(_eva_local_request_timeout_s(),
-                                          connect=_eva_local_connect_timeout_s())
-    except Exception:
-        # httpx ships with the openai SDK; if it is somehow absent, keep the
-        # SDK's own timeout rather than clamping generation to the connect budget.
+        # Build Timeout from the exact transport module used by this OpenAI SDK.
+        # Newer SDK releases may use httpx2 while older releases use httpx;
+        # importing the separately installed "httpx" can create incompatible
+        # Timeout classes even though both expose the same API.
+        sdk_httpx = openai._base_client.httpx
+        kwargs["timeout"] = sdk_httpx.Timeout(
+            _eva_local_request_timeout_s(),
+            connect=_eva_local_connect_timeout_s(),
+        )
+    except (AttributeError, ImportError):
+        # Preserve the SDK default only if its transport module is unavailable.
         pass
     return openai.OpenAI(**kwargs)
 
