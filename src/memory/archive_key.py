@@ -1,4 +1,4 @@
-"""Local-only key storage for Memory V2 archive authentication.
+""""Local-only key storage for Memory V2 archive authentication.
 
 Windows keys are protected with the current user's DPAPI profile. POSIX keys
 are stored in an owner-only directory and an O_NOFOLLOW, mode-0600 file.
@@ -87,7 +87,12 @@ def _windows_protect(data: bytes, *, unprotect: bool = False) -> bytes:
             ctypes.byref(entropy), None, None, 0, ctypes.byref(output),
         )
     if not ok:
-        raise ArchiveKeyUnavailable("Windows DPAPI could not protect or unlock the archive key")
+        error_code = ctypes.get_last_error()
+        operation = "unlock" if unprotect else "protect"
+        raise ArchiveKeyUnavailable(
+            f"Windows DPAPI could not {operation} the archive key "
+            f"(WinError {error_code})"
+        )
     try:
         return ctypes.string_at(output.pbData, output.cbData)
     finally:
