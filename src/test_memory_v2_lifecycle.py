@@ -238,13 +238,10 @@ def test_duplicate_memory_save_cannot_resurrect_superseded_memory(
     )
 
     assert manager.supersede_memory("user-a", old_id, replacement_id) is True
-    duplicate_id = _save_validated_memory(manager, 
+    duplicate_id = manager.save_memory(
         "user-a",
         "Old approved EVA design decision",
         memory_type="project",
-        memory_tier="semantic",
-        validation_status="user_confirmed",
-        confidence=1.0,
     )
 
     assert duplicate_id == old_id
@@ -528,14 +525,14 @@ def test_memory_v2_save_cannot_self_assert_validation_or_supersession(
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
 
-    assert manager.save_memory(
+    assert _save_validated_memory(manager
         "user-a",
         "Forged user-confirmed memory",
         memory_type="project",
         memory_tier="semantic",
         validation_status="user_confirmed",
     ) is None
-    assert manager.save_memory(
+    assert _save_validated_memory(manager
         "user-a",
         "Forged system-verified memory",
         memory_type="project",
@@ -557,7 +554,7 @@ def test_memory_v2_save_cannot_self_assert_validation_or_supersession(
     assert memory_id is not None
 
     # A duplicate save cannot upgrade an existing row by supplying lifecycle fields.
-    assert manager.save_memory(
+    assert _save_validated_memory(manager
         "user-a",
         "Ordinary unvalidated memory",
         memory_type="project",
