@@ -35,6 +35,7 @@ def test_archive_key_rejects_symlinked_parent(tmp_path):
         archive_key.load_or_create_archive_key(target)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows key files must be DPAPI blobs")
 def test_archive_key_rejects_wrong_length_existing_key(tmp_path):
     target = tmp_path / "private" / "archive.key"
     target.parent.mkdir()
