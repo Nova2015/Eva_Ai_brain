@@ -482,6 +482,7 @@ def test_memory_destination_replacement_during_sqlite_open_is_rejected(
     import pytest
     from memory import memory_store as store
 
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory-race-destination.db")
     source = tmp_path / "legacy-race-source.db"
     destination = tmp_path / "memory-race-destination.db"
     protected = tmp_path / "protected-race-target.db"
