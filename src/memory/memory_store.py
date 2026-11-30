@@ -992,7 +992,7 @@ def list_memory_archives(user_id: str, limit: int = 100) -> list[dict]:
     conn = _connect()
     try:
         rows = conn.execute(
-            """SELECT id, operation, payload, created_at, restored_at
+            """SELECT id, operation, payload, payload_sha256, created_at, restored_at
                FROM memory_archives
                WHERE user_id = ?
                ORDER BY id DESC
@@ -1001,15 +1001,29 @@ def list_memory_archives(user_id: str, limit: int = 100) -> list[dict]:
         ).fetchall()
         result = []
         for row in rows:
+            memory_count = 0
+            chat_count = 0
+            integrity_status = "invalid"
             try:
-                payload = json.loads(row["payload"])
-                memories = payload.get("memories", [])
-                chats = payload.get("chats", [])
-                memory_count = len(memories) if isinstance(memories, list) else 0
-                chat_count = len(chats) if isinstance(chats, list) else 0
+                stored_digest = row["payload_sha256"]
+                actual_digest = _archive_payload_sha256(row["payload"])
+                if (
+                    isinstance(stored_digest, str)
+                    and __import__("hmac").compare_digest(stored_digest, actual_digest)
+                ):
+                    payload = json.loads(row["payload"])
+                    if (
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("memories", []), list)
+                        and isinstance(payload.get("chats", []), list)
+                    ):
+                        memories = payload.get("memories", [])
+                        chats = payload.get("chats", [])
+                        memory_count = len(memories)
+                        chat_count = len(chats)
+                        integrity_status = "valid"
             except (TypeError, ValueError):
-                memory_count = 0
-                chat_count = 0
+                pass
             result.append({
                 "archive_id": row["id"],
                 "operation": row["operation"],
@@ -1017,6 +1031,7 @@ def list_memory_archives(user_id: str, limit: int = 100) -> list[dict]:
                 "restored_at": row["restored_at"],
                 "memories_count": memory_count,
                 "chats_count": chat_count,
+                "integrity_status": integrity_status,
             })
         return result
     finally:
