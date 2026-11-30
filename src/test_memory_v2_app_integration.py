@@ -221,3 +221,39 @@ def test_memory_validation_endpoint_cannot_self_assert_system_verification():
     assert 'req.validation_status != "user_confirmed"' in route_source
     assert "status_code=403" in route_source
     assert "System verification is not available through this endpoint" in route_source
+
+
+
+def test_memory_delete_routes_archive_before_removing_records():
+    tree = _app_tree()
+    targets = {"delete_memory_endpoint", "delete_memory_v2"}
+    found = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name in targets:
+            called = {
+                child.func.attr
+                for child in ast.walk(node)
+                if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+            }
+            found[node.name] = called
+    assert set(found) == targets
+    assert all("archive_delete_memory" in calls for calls in found.values())
+
+
+def test_memory_archive_restore_route_requires_owner_and_is_single_endpoint():
+    tree = _app_tree()
+    route = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "restore_memory_v2_archive"
+    )
+    calls = {
+        child.func.id
+        for child in ast.walk(route)
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+    }
+    assert "_require_memory_owner" in calls
+    assert "get_memory_v2" in calls
+    assert "HTTPException" in calls
+    source = APP_PATH.read_text(encoding="utf-8")
+    assert '@app.post("/memory-v2/archives/{archive_id}/restore")' in source
