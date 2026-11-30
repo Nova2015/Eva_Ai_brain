@@ -777,7 +777,15 @@ def _eva_local_client(base_url: str):
     except (AttributeError, ImportError):
         # Preserve the SDK default only if its transport module is unavailable.
         pass
-    return openai.OpenAI(**kwargs)
+    client = openai.OpenAI(**kwargs)
+    # Keep the authoritative per-request timeout on the SDK client itself.
+    # OpenAI SDK 3.x normalizes the constructor timeout and may restore its
+    # default connect value (5s) while preserving read/write. Re-apply the
+    # SDK-native Timeout after construction so both old and new SDK versions
+    # expose and use the operator-configured connect cap.
+    if "timeout" in kwargs:
+        client.timeout = local_timeout
+    return client
 
 
 def _eva_local_cooldown_s() -> float:
