@@ -582,7 +582,9 @@ def update_memory(
         params.append(tier)
 
     if confidence is not None:
-        fields.append("confidence = ?")
+        # Confidence is monotonic across lifecycle operations: an ordinary
+        # update cannot erase a stronger prior validation signal.
+        fields.append("confidence = MAX(COALESCE(confidence, 0), ?)")
         params.append(_normalise_confidence(confidence))
 
     if provenance is not None:
