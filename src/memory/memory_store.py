@@ -600,14 +600,37 @@ def update_memory(
     conn = _connect()
 
     try:
+        # Serialize identity check + update so concurrent edits cannot
+        # create a second row with the same user/type/content identity.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("""
-            SELECT memory_tier, validation_status
+            SELECT memory_type, content, memory_tier, validation_status
             FROM memories
             WHERE id = ? AND user_id = ?
         """, (memory_id, user_id)).fetchone()
 
         if not row:
             return False
+
+        resulting_content = text if content is not None else row["content"]
+        resulting_memory_type = memory_type if memory_type else row["memory_type"]
+        if content is not None or memory_type:
+            duplicate = conn.execute("""
+                SELECT 1
+                FROM memories
+                WHERE user_id = ?
+                  AND memory_type = ?
+                  AND content = ?
+                  AND id != ?
+                LIMIT 1
+            """, (
+                user_id,
+                resulting_memory_type,
+                resulting_content,
+                memory_id,
+            )).fetchone()
+            if duplicate:
+                return False
 
         old_tier = row["memory_tier"] or "episodic"
         old_status = row["validation_status"] or "unvalidated"
