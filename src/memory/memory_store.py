@@ -328,30 +328,47 @@ def save_memory(
         new_tier, new_confidence, new_provenance, new_status = lifecycle
         old_status = existing_memory["validation_status"] or "unvalidated"
 
-        if (
-            _VALIDATION_RANK[new_status] > _VALIDATION_RANK.get(old_status, 0)
-            or new_confidence > float(existing_memory["confidence"] or 0.0)
-        ):
-            conn.execute("""
-                UPDATE memories
-                SET memory_tier = ?,
-                    confidence = ?,
-                    provenance = ?,
-                    validation_status = ?,
-                    superseded_by = ?,
-                    updated_at = ?
-                WHERE id = ? AND user_id = ?
-            """, (
-                new_tier,
-                new_confidence,
-                new_provenance,
-                new_status,
-                superseded_by,
-                _utc_now(),
-                existing_memory["id"],
-                user_id,
-            ))
-            conn.commit()
+        # A superseded record is historical evidence and must never be
+        # resurrected by a duplicate auto-save.
+        if old_status != "superseded":
+            old_rank = _VALIDATION_RANK.get(old_status, 0)
+            new_rank = _VALIDATION_RANK[new_status]
+            old_confidence = _normalise_confidence(existing_memory["confidence"])
+            resulting_status = (
+                new_status if new_rank > old_rank else old_status
+            )
+            resulting_tier = (
+                "semantic"
+                if existing_memory["memory_tier"] == "semantic"
+                or new_tier == "semantic"
+                else "episodic"
+            )
+            resulting_confidence = max(old_confidence, new_confidence)
+
+            if (
+                resulting_status != old_status
+                or resulting_tier != existing_memory["memory_tier"]
+                or resulting_confidence != old_confidence
+            ):
+                conn.execute("""
+                    UPDATE memories
+                    SET memory_tier = ?,
+                        confidence = ?,
+                        provenance = ?,
+                        validation_status = ?,
+                        updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                      AND validation_status != 'superseded'
+                """, (
+                    resulting_tier,
+                    resulting_confidence,
+                    new_provenance,
+                    resulting_status,
+                    _utc_now(),
+                    existing_memory["id"],
+                    user_id,
+                ))
+                conn.commit()
 
         conn.close()
         return existing_memory["id"]
