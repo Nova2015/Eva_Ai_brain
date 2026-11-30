@@ -39,6 +39,16 @@ def _connect():
     return conn
 
 
+def _path_has_symlink_or_junction(path: Path) -> bool:
+    """Return whether a path or any existing ancestor is a link/junction."""
+    absolute = Path(os.path.abspath(Path(path).expanduser()))
+    for component in (absolute, *absolute.parents):
+        is_junction = getattr(component, "is_junction", lambda: False)
+        if component.is_symlink() or is_junction():
+            return True
+    return False
+
+
 def _ensure_memory_lifecycle_columns(conn):
     columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(memories)").fetchall()
@@ -671,7 +681,12 @@ def get_history(user_id: str, last_n: int = 6) -> list[dict]:
         limit = 6
     init_memory_db()
     destination_path = Path(DB_PATH).expanduser().resolve()
-    legacy_path = Path(LEGACY_DB_PATH).expanduser().resolve()
+    configured_legacy_path = Path(os.path.abspath(Path(LEGACY_DB_PATH).expanduser()))
+    legacy_path = (
+        configured_legacy_path
+        if not _path_has_symlink_or_junction(configured_legacy_path)
+        else None
+    )
     conn = _connect()
     legacy_conn = None
     try:
@@ -687,7 +702,7 @@ def get_history(user_id: str, last_n: int = 6) -> list[dict]:
                 ).fetchall()
             )
 
-        if legacy_path.is_file():
+        if legacy_path is not None and legacy_path.is_file():
             if legacy_path == destination_path:
                 legacy_conn = conn
             else:
@@ -755,7 +770,12 @@ def get_facts(user_id: str) -> dict:
     import json
     init_memory_db()
     destination_path = Path(DB_PATH).expanduser().resolve()
-    legacy_path = Path(LEGACY_DB_PATH).expanduser().resolve()
+    configured_legacy_path = Path(os.path.abspath(Path(LEGACY_DB_PATH).expanduser()))
+    legacy_path = (
+        configured_legacy_path
+        if not _path_has_symlink_or_junction(configured_legacy_path)
+        else None
+    )
     conn = _connect()
     try:
         result = {}
@@ -763,7 +783,7 @@ def get_facts(user_id: str) -> dict:
             "SELECT facts FROM user_facts WHERE user_id = ?",
             (user_id,),
         ).fetchone()
-        if legacy_path != destination_path and legacy_path.is_file():
+        if legacy_path is not None and legacy_path != destination_path and legacy_path.is_file():
             legacy_conn = sqlite3.connect(legacy_path.as_uri() + "?mode=ro", uri=True)
             legacy_conn.row_factory = sqlite3.Row
             try:
