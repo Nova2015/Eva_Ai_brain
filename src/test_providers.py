@@ -1276,16 +1276,20 @@ def test_the_local_client_does_not_retry_internally():
 def test_connect_is_capped_but_generation_is_not():
     """Connect is the only phase that should be short: a local model can take
     minutes to generate, so clamping the whole request would abort real answers."""
-    t = providers._eva_local_client("http://127.0.0.1:11499/v1").timeout
-    assert t.connect == 2.0
-    assert t.read >= 600.0 and t.write >= 600.0
+    client = providers._eva_local_client("http://127.0.0.1:11499/v1")
+    # Check both the SDK request default and the actual transport client:
+    # inspecting only client.timeout can miss a transport still using 5s.
+    for t in (client.timeout, client._client.timeout):
+        assert t.connect == 2.0
+        assert t.read >= 600.0 and t.write >= 600.0
 
 
 def test_the_timeouts_are_operator_tunable(monkeypatch):
     monkeypatch.setenv("EVA_LOCAL_CONNECT_TIMEOUT_S", "0.5")
     monkeypatch.setenv("EVA_LOCAL_REQUEST_TIMEOUT_S", "120")
-    t = providers._eva_local_client("http://127.0.0.1:11499/v1").timeout
-    assert t.connect == 0.5 and t.read == 120.0
+    client = providers._eva_local_client("http://127.0.0.1:11499/v1")
+    for t in (client.timeout, client._client.timeout):
+        assert t.connect == 0.5 and t.read == 120.0
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "soon", "-1"])
