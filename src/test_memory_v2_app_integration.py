@@ -257,3 +257,18 @@ def test_memory_archive_restore_route_requires_owner_and_is_single_endpoint():
     assert "HTTPException" in calls
     source = APP_PATH.read_text(encoding="utf-8")
     assert '@app.post("/memory-v2/archives/{archive_id}/restore")' in source
+
+
+
+def test_forget_all_endpoint_requires_explicit_confirmation():
+    tree = _app_tree()
+    route = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "forget_all_memory"
+    )
+    source = APP_PATH.read_text(encoding="utf-8")
+    route_source = ast.get_source_segment(source, route)
+    assert route_source is not None
+    assert "MemoryV2ForgetAllRequest" in route_source
+    assert "req.confirm is not True" in route_source
+    assert "status_code=400" in route_source
