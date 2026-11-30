@@ -317,6 +317,9 @@ def save_memory(
         return None
 
     conn = _connect()
+    # Serialize duplicate lookup + insert so concurrent auto-saves cannot
+    # create multiple rows for the same user/type/content identity.
+    conn.execute("BEGIN IMMEDIATE")
 
     existing_memory = conn.execute("""
         SELECT id, validation_status, memory_tier, confidence
