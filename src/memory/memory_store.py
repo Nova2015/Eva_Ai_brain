@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -41,6 +42,16 @@ def _archive_payload_sha256(payload: str) -> str:
     if not isinstance(payload, str):
         raise TypeError("Archive payload must be text")
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _archive_payload_hmac(payload: str) -> str:
+    """Authenticate exact archive bytes with the local-only version-1 key."""
+    if not isinstance(payload, str):
+        raise TypeError("Archive payload must be text")
+    from .archive_key import load_or_create_archive_key
+
+    key = load_or_create_archive_key()
+    return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _connect():
@@ -245,6 +256,8 @@ def init_memory_db():
             operation TEXT NOT NULL CHECK(operation IN ('delete_memory', 'forget_all')),
             payload TEXT NOT NULL,
             payload_sha256 TEXT,
+            payload_hmac TEXT,
+            integrity_key_version INTEGER,
             created_at TEXT NOT NULL,
             restored_at TEXT
         )
@@ -254,6 +267,10 @@ def init_memory_db():
     }
     if "payload_sha256" not in archive_columns:
         conn.execute("ALTER TABLE memory_archives ADD COLUMN payload_sha256 TEXT")
+    if "payload_hmac" not in archive_columns:
+        conn.execute("ALTER TABLE memory_archives ADD COLUMN payload_hmac TEXT")
+    if "integrity_key_version" not in archive_columns:
+        conn.execute("ALTER TABLE memory_archives ADD COLUMN integrity_key_version INTEGER")
     # Existing archives receive a migration-time baseline digest. This preserves
     # restorability while making subsequent payload changes detectable.
     for archive_row in conn.execute(
@@ -822,9 +839,10 @@ def archive_delete_memory(user_id: str, memory_id: int) -> dict:
         )
         archive_cur = conn.execute(
             """INSERT INTO memory_archives
-               (user_id, operation, payload, payload_sha256, created_at)
-               VALUES (?, 'delete_memory', ?, ?, ?)""",
-            (user_id, payload, _archive_payload_sha256(payload), _utc_now()),
+               (user_id, operation, payload, payload_sha256, payload_hmac,
+                integrity_key_version, created_at)
+               VALUES (?, 'delete_memory', ?, ?, ?, 1, ?)""",
+            (user_id, payload, _archive_payload_sha256(payload), _archive_payload_hmac(payload), _utc_now()),
         )
         conn.execute(
             "DELETE FROM memories WHERE id = ? AND user_id = ?",
@@ -867,9 +885,10 @@ def archive_forget_all_memories(user_id: str) -> dict:
             )
             archive_cur = conn.execute(
                 """INSERT INTO memory_archives
-                   (user_id, operation, payload, payload_sha256, created_at)
-                   VALUES (?, 'forget_all', ?, ?, ?)""",
-                (user_id, payload, _archive_payload_sha256(payload), _utc_now()),
+                   (user_id, operation, payload, payload_sha256, payload_hmac,
+                    integrity_key_version, created_at)
+                   VALUES (?, 'forget_all', ?, ?, ?, 1, ?)""",
+                (user_id, payload, _archive_payload_sha256(payload), _archive_payload_hmac(payload), _utc_now()),
             )
             archive_id = archive_cur.lastrowid
         memory_cur = conn.execute(
@@ -905,8 +924,9 @@ def restore_memory_archive(user_id: str, archive_id: int) -> dict:
     try:
         conn.execute("BEGIN IMMEDIATE")
         archive = conn.execute(
-            """SELECT operation, payload, payload_sha256 FROM memory_archives
-               WHERE id = ? AND user_id = ? AND restored_at IS NULL""",
+            """SELECT operation, payload, payload_sha256, payload_hmac,
+                      integrity_key_version FROM memory_archives
+               WHERE id = ? AND user_id = ? AND restored_at IS NULL""", 
             (archive_id, user_id),
         ).fetchone()
         if archive is None:
@@ -915,10 +935,21 @@ def restore_memory_archive(user_id: str, archive_id: int) -> dict:
         try:
             stored_digest = archive["payload_sha256"]
             actual_digest = _archive_payload_sha256(archive["payload"])
-            if not isinstance(stored_digest, str) or not __import__("hmac").compare_digest(
+            if not isinstance(stored_digest, str) or not hmac.compare_digest(
                 stored_digest, actual_digest
             ):
                 raise ValueError("Memory archive integrity check failed")
+            stored_hmac = archive["payload_hmac"]
+            key_version = archive["integrity_key_version"]
+            if stored_hmac is not None:
+                if key_version != 1:
+                    raise ValueError("Unsupported memory archive integrity key version")
+                try:
+                    actual_hmac = _archive_payload_hmac(archive["payload"])
+                except Exception as exc:
+                    raise ValueError("Memory archive integrity key unavailable") from exc
+                if not hmac.compare_digest(stored_hmac, actual_hmac):
+                    raise ValueError("Memory archive integrity check failed")
             payload = json.loads(archive["payload"])
             if payload.get("version") != 1:
                 raise ValueError("Unsupported memory archive version")
@@ -992,7 +1023,8 @@ def list_memory_archives(user_id: str, limit: int = 100) -> list[dict]:
     conn = _connect()
     try:
         rows = conn.execute(
-            """SELECT id, operation, payload, payload_sha256, created_at, restored_at
+            """SELECT id, operation, payload, payload_sha256, payload_hmac,
+                      integrity_key_version, created_at, restored_at
                FROM memory_archives
                WHERE user_id = ?
                ORDER BY id DESC
@@ -1009,9 +1041,25 @@ def list_memory_archives(user_id: str, limit: int = 100) -> list[dict]:
                 actual_digest = _archive_payload_sha256(row["payload"])
                 if (
                     isinstance(stored_digest, str)
-                    and __import__("hmac").compare_digest(stored_digest, actual_digest)
+                    and hmac.compare_digest(stored_digest, actual_digest)
                 ):
-                    payload = json.loads(row["payload"])
+                    stored_hmac = row["payload_hmac"]
+                    key_version = row["integrity_key_version"]
+                    if stored_hmac is None:
+                        integrity_status = "legacy_unkeyed"
+                    elif key_version == 1:
+                        try:
+                            actual_hmac = _archive_payload_hmac(row["payload"])
+                        except Exception:
+                            integrity_status = "key_unavailable"
+                        else:
+                            integrity_status = (
+                                "valid" if hmac.compare_digest(stored_hmac, actual_hmac)
+                                else "invalid"
+                            )
+                    payload = None
+                    if integrity_status in {"valid", "legacy_unkeyed"}:
+                        payload = json.loads(row["payload"])
                     if (
                         isinstance(payload, dict)
                         and isinstance(payload.get("memories", []), list)
@@ -1021,7 +1069,8 @@ def list_memory_archives(user_id: str, limit: int = 100) -> list[dict]:
                         chats = payload.get("chats", [])
                         memory_count = len(memories)
                         chat_count = len(chats)
-                        integrity_status = "valid"
+                    elif integrity_status in {"valid", "legacy_unkeyed"}:
+                        integrity_status = "invalid"
             except (TypeError, ValueError):
                 pass
             result.append({
