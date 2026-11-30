@@ -21,6 +21,7 @@ on:
       - "src/test_memory_v2_app_integration.py"
       - "src/test_memory_v2_migration.py"
       - "src/test_save_memory.py"
+      - "tests/test_memory_archive_key.py"
       - "src/providers.py"
       - "src/rag/model_router.py"
       - "src/agent_service.py"
@@ -89,7 +90,7 @@ jobs:
       - name: Run Memory V2 history tests
         env:
           SECRET_KEY: eva-ci-only-test-signing-key-not-for-production
-        run: python -m pytest -q -rs src/test_memory_v1_compatibility.py src/test_memory_v2_history.py src/test_memory_v2_migration.py src/test_memory_v2_app_integration.py src/test_memory_v2_agent.py src/test_memory_v2_retrieval.py src/test_memory_v2_lifecycle.py src/test_save_memory.py
+        run: python -m pytest -q -rs src/test_memory_v1_compatibility.py src/test_memory_v2_history.py src/test_memory_v2_migration.py src/test_memory_v2_app_integration.py src/test_memory_v2_agent.py src/test_memory_v2_retrieval.py src/test_memory_v2_lifecycle.py src/test_save_memory.py tests/test_memory_archive_key.py
       - name: Compile FastAPI application module
         run: python -m py_compile src/app.py
       - name: Run Deep Learning tests
