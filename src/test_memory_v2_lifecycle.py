@@ -301,3 +301,63 @@ def test_memory_v2_update_cannot_downgrade_validated_lifecycle_state(
     memory = manager.list_memories("user-a")[0]
     assert memory["memory_tier"] == "semantic"
     assert memory["validation_status"] == "user_confirmed"
+
+def test_memory_v2_validate_never_downgrades_system_verified_or_confidence(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a",
+        "System verified engineering constraint",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="system_verified",
+        confidence=0.95,
+    )
+
+    assert manager.validate_memory(
+        "user-a", memory_id,
+        validation_status="user_confirmed",
+        confidence=0.4,
+    ) is True
+    memory = manager.list_memories("user-a")[0]
+    assert memory["validation_status"] == "system_verified"
+    assert memory["confidence"] == 0.95
+
+
+def test_memory_v2_supersede_rechecks_replacement_at_update_time(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    old_id = manager.save_memory(
+        "user-a", "Old validated design decision",
+        memory_type="project", memory_tier="semantic",
+        validation_status="user_confirmed",
+    )
+    replacement_id = manager.save_memory(
+        "user-a", "Intermediate validated design decision",
+        memory_type="project", memory_tier="semantic",
+        validation_status="user_confirmed",
+    )
+    final_id = manager.save_memory(
+        "user-a", "Final validated design decision",
+        memory_type="project", memory_tier="semantic",
+        validation_status="user_confirmed",
+    )
+
+    assert manager.supersede_memory("user-a", replacement_id, final_id) is True
+    assert manager.supersede_memory("user-a", old_id, replacement_id) is False
+
+    memories = {item["id"]: item for item in manager.list_memories("user-a")}
+    assert memories[old_id]["validation_status"] == "user_confirmed"
+    assert memories[old_id]["superseded_by"] is None
+    assert memories[replacement_id]["validation_status"] == "superseded"
+    assert memories[replacement_id]["superseded_by"] == final_id
