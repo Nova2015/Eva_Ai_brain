@@ -834,13 +834,10 @@ def clear_user_facts(user_id: str) -> int:
 
 
 def _open_legacy_sqlite_for_cleanup(path: Path):
-    """Open a legacy DB through a pinned Linux file descriptor.
+    """Open a legacy DB without following any directory or file symlink.
 
-    SQLite's stdlib VFS still uses pathname-based sidecars, so only an
-    existing rollback-journal database with no sidecars is eligible. Windows
-    and platforms without /proc/self/fd fail closed until a handle-relative
-    SQLite VFS is available. The descriptor remains open for the connection's
-    entire lifetime.
+    Parent components are opened relative to pinned directory descriptors.
+    Keep the final parent and file descriptors alive while SQLite is open.
     """
     import stat
     import sys
@@ -850,21 +847,42 @@ def _open_legacy_sqlite_for_cleanup(path: Path):
             "Refusing legacy memory cleanup without pinned-descriptor SQLite support"
         )
 
-    sidecars = ("-wal", "-shm", "-journal")
-    if any(os.path.lexists(str(path) + suffix) for suffix in sidecars):
-        raise ValueError(
-            "Refusing to clear legacy memory while SQLite sidecar files exist"
-        )
+    absolute = Path(os.path.abspath(path))
+    if not absolute.name or absolute.name in {".", ".."}:
+        raise ValueError("Invalid legacy SQLite database path")
 
-    flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ValueError("Unable to safely open legacy SQLite database") from exc
+    directory_flags = (
+        os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+    file_flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    parent_fd = os.open("/", directory_flags)
+    fd = None
+    conn = None
+
+    def has_sidecars():
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                os.stat(absolute.name + suffix, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            return True
+        return False
 
     try:
+        for component in absolute.parent.parts[1:]:
+            next_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+            os.close(parent_fd)
+            parent_fd = next_fd
+
+        if has_sidecars():
+            raise ValueError(
+                "Refusing to clear legacy memory while SQLite sidecar files exist"
+            )
+
+        fd = os.open(absolute.name, file_flags, dir_fd=parent_fd)
         opened = os.fstat(fd)
-        current = os.stat(path, follow_symlinks=False)
+        current = os.stat(absolute.name, dir_fd=parent_fd, follow_symlinks=False)
         if not stat.S_ISREG(opened.st_mode) or (
             opened.st_dev, opened.st_ino
         ) != (current.st_dev, current.st_ino):
@@ -879,30 +897,28 @@ def _open_legacy_sqlite_for_cleanup(path: Path):
             raise ValueError(
                 "Refusing to clear legacy memory unless SQLite uses rollback-journal mode"
             )
-
-        if any(os.path.lexists(str(path) + suffix) for suffix in sidecars):
+        if has_sidecars():
             raise ValueError(
                 "Refusing to clear legacy memory while SQLite sidecar files exist"
             )
 
-        uri = f"file:/proc/self/fd/{fd}?mode=rw"
-        conn = sqlite3.connect(uri, uri=True)
-        try:
-            journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
-            if journal_mode != "delete":
-                raise ValueError(
-                    "Refusing to clear legacy memory unless SQLite uses rollback-journal mode"
-                )
-            if any(os.path.lexists(str(path) + suffix) for suffix in sidecars):
-                raise ValueError(
-                    "Refusing to clear legacy memory while SQLite sidecar files exist"
-                )
-            return fd, conn
-        except Exception:
-            conn.close()
-            raise
+        conn = sqlite3.connect(f"file:/proc/self/fd/{fd}?mode=rw", uri=True)
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
+        if journal_mode != "delete":
+            raise ValueError(
+                "Refusing to clear legacy memory unless SQLite uses rollback-journal mode"
+            )
+        if has_sidecars():
+            raise ValueError(
+                "Refusing to clear legacy memory while SQLite sidecar files exist"
+            )
+        return fd, parent_fd, conn
     except Exception:
-        os.close(fd)
+        if conn is not None:
+            conn.close()
+        if fd is not None:
+            os.close(fd)
+        os.close(parent_fd)
         raise
 
 def clear_legacy_user_data(user_id: str) -> dict:
@@ -927,7 +943,7 @@ def clear_legacy_user_data(user_id: str) -> dict:
     destination_path = Path(DB_PATH).expanduser().resolve()
     if not legacy_path.is_file():
         return {"history_deleted": 0, "facts_deleted": 0}
-    fd, conn = _open_legacy_sqlite_for_cleanup(legacy_path)
+    fd, parent_fd, conn = _open_legacy_sqlite_for_cleanup(legacy_path)
     try:
         tables = {
             row[0] for row in conn.execute(
@@ -954,6 +970,7 @@ def clear_legacy_user_data(user_id: str) -> dict:
     finally:
         conn.close()
         os.close(fd)
+        os.close(parent_fd)
 
 
 
