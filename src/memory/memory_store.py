@@ -437,7 +437,7 @@ def validate_memory(
             UPDATE memories
             SET memory_tier = 'semantic',
                 validation_status = CASE
-                    WHEN {rank_case} < ? THEN validation_status
+                    WHEN {rank_case} > ? THEN validation_status
                     ELSE ?
                 END,
                 confidence = MAX(COALESCE(confidence, 0), ?),
