@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -33,6 +34,13 @@ SENSITIVE_MEMORY_PATTERN = re.compile(
 
 def _utc_now() -> str:
     return datetime.utcnow().isoformat()
+
+
+def _archive_payload_sha256(payload: str) -> str:
+    """Return the SHA-256 digest of the exact UTF-8 archive payload bytes."""
+    if not isinstance(payload, str):
+        raise TypeError("Archive payload must be text")
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _connect():
@@ -236,10 +244,25 @@ def init_memory_db():
             user_id TEXT NOT NULL,
             operation TEXT NOT NULL CHECK(operation IN ('delete_memory', 'forget_all')),
             payload TEXT NOT NULL,
+            payload_sha256 TEXT,
             created_at TEXT NOT NULL,
             restored_at TEXT
         )
     """)
+    archive_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(memory_archives)").fetchall()
+    }
+    if "payload_sha256" not in archive_columns:
+        conn.execute("ALTER TABLE memory_archives ADD COLUMN payload_sha256 TEXT")
+    # Existing archives receive a migration-time baseline digest. This preserves
+    # restorability while making subsequent payload changes detectable.
+    for archive_row in conn.execute(
+        "SELECT id, payload FROM memory_archives WHERE payload_sha256 IS NULL"
+    ).fetchall():
+        conn.execute(
+            "UPDATE memory_archives SET payload_sha256 = ? WHERE id = ?",
+            (_archive_payload_sha256(archive_row["payload"]), archive_row["id"]),
+        )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_memory_archives_user_created "
         "ON memory_archives(user_id, created_at)"
@@ -798,9 +821,10 @@ def archive_delete_memory(user_id: str, memory_id: int) -> dict:
             separators=(",", ":"),
         )
         archive_cur = conn.execute(
-            """INSERT INTO memory_archives (user_id, operation, payload, created_at)
-               VALUES (?, 'delete_memory', ?, ?)""",
-            (user_id, payload, _utc_now()),
+            """INSERT INTO memory_archives
+               (user_id, operation, payload, payload_sha256, created_at)
+               VALUES (?, 'delete_memory', ?, ?, ?)""",
+            (user_id, payload, _archive_payload_sha256(payload), _utc_now()),
         )
         conn.execute(
             "DELETE FROM memories WHERE id = ? AND user_id = ?",
@@ -842,9 +866,10 @@ def archive_forget_all_memories(user_id: str) -> dict:
                 separators=(",", ":"),
             )
             archive_cur = conn.execute(
-                """INSERT INTO memory_archives (user_id, operation, payload, created_at)
-                   VALUES (?, 'forget_all', ?, ?)""",
-                (user_id, payload, _utc_now()),
+                """INSERT INTO memory_archives
+                   (user_id, operation, payload, payload_sha256, created_at)
+                   VALUES (?, 'forget_all', ?, ?, ?)""",
+                (user_id, payload, _archive_payload_sha256(payload), _utc_now()),
             )
             archive_id = archive_cur.lastrowid
         memory_cur = conn.execute(
@@ -880,7 +905,7 @@ def restore_memory_archive(user_id: str, archive_id: int) -> dict:
     try:
         conn.execute("BEGIN IMMEDIATE")
         archive = conn.execute(
-            """SELECT operation, payload FROM memory_archives
+            """SELECT operation, payload, payload_sha256 FROM memory_archives
                WHERE id = ? AND user_id = ? AND restored_at IS NULL""",
             (archive_id, user_id),
         ).fetchone()
@@ -888,6 +913,12 @@ def restore_memory_archive(user_id: str, archive_id: int) -> dict:
             conn.rollback()
             return {"restored": False, "memories_restored": 0, "chats_restored": 0}
         try:
+            stored_digest = archive["payload_sha256"]
+            actual_digest = _archive_payload_sha256(archive["payload"])
+            if not isinstance(stored_digest, str) or not __import__("hmac").compare_digest(
+                stored_digest, actual_digest
+            ):
+                raise ValueError("Memory archive integrity check failed")
             payload = json.loads(archive["payload"])
             if payload.get("version") != 1:
                 raise ValueError("Unsupported memory archive version")
