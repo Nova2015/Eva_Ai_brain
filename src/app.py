@@ -7378,6 +7378,11 @@ async def validate_memory_endpoint(
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
     _require_memory_owner(req.user_id, current_user)
+    if req.validation_status != "user_confirmed":
+        raise HTTPException(
+            status_code=403,
+            detail="System verification is not available through this endpoint",
+        )
     validated = manager.validate_memory(
         req.user_id,
         memory_id,
