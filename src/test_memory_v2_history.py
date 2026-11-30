@@ -611,3 +611,45 @@ def test_legacy_cleanup_fails_closed_on_non_linux_platform(tmp_path, monkeypatch
     monkeypatch.setattr(sys, "platform", "win32")
     with pytest.raises(ValueError, match="pinned-descriptor SQLite support"):
         store._open_legacy_sqlite_for_cleanup(legacy)
+
+
+@pytest.mark.parametrize("operation", ["preview", "migrate"])
+def test_legacy_migration_refuses_symlinked_source_before_database_changes(
+    tmp_path, monkeypatch, operation
+):
+    import sqlite3
+    from memory import memory_store as store
+
+    target = tmp_path / "actual-legacy.db"
+    conn = sqlite3.connect(target)
+    conn.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO conversations VALUES (1, 'user-a', 'user', 'private source', '2026-01-01')"
+    )
+    conn.commit()
+    conn.close()
+
+    linked_source = tmp_path / "legacy-link.db"
+    try:
+        linked_source.symlink_to(target)
+    except (NotImplementedError, OSError):
+        pytest.skip("Symbolic links are unavailable in this environment")
+
+    destination = tmp_path / "memory-v2.db"
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", linked_source)
+    monkeypatch.setattr(store, "DB_PATH", destination)
+
+    with pytest.raises(ValueError, match="symbolic link or junction"):
+        if operation == "preview":
+            store.preview_legacy_data()
+        else:
+            store.migrate_legacy_data(dry_run=False)
+
+    assert not destination.exists()
+    verify = sqlite3.connect(target)
+    assert verify.execute(
+        "SELECT content FROM conversations WHERE user_id = 'user-a'"
+    ).fetchone()[0] == "private source"
+    verify.close()
