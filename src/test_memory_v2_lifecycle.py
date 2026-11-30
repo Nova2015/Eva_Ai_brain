@@ -676,3 +676,69 @@ def test_delete_archive_failure_keeps_memory_unchanged(tmp_path, monkeypatch):
 
     assert manager.list_memories("user-a")[0]["id"] == memory_id
 
+
+
+
+def test_archive_listing_is_owner_scoped_bounded_and_metadata_only(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Private archived payload must not be listed", memory_type="project"
+    )
+    archive_a = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+    other_id = manager.save_memory(
+        "user-b", "Other user's private archive", memory_type="project"
+    )
+    archive_b = manager.archive_delete_memory("user-b", other_id)["archive_id"]
+
+    listed = manager.list_archives("user-a", limit=0)
+    assert len(listed) == 1
+    assert listed[0] == {
+        "archive_id": archive_a,
+        "operation": "delete_memory",
+        "created_at": listed[0]["created_at"],
+        "restored_at": None,
+        "memories_count": 1,
+        "chats_count": 0,
+    }
+    assert archive_b not in {item["archive_id"] for item in listed}
+    assert "payload" not in listed[0]
+    assert "Private archived payload" not in repr(listed)
+
+
+def test_archive_purge_requires_confirmation_and_is_owner_scoped(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory("user-a", "Purge only selected archive", memory_type="project")
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+    other_id = manager.save_memory("user-b", "Keep other user's archive", memory_type="project")
+    other_archive_id = manager.archive_delete_memory("user-b", other_id)["archive_id"]
+
+    assert manager.purge_archive("user-a", archive_id, confirm=False) is False
+    assert manager.purge_archive("user-b", archive_id, confirm=True) is False
+    assert manager.purge_archive("user-a", archive_id, confirm=True) is True
+    assert manager.purge_archive("user-a", archive_id, confirm=True) is False
+    assert [item["archive_id"] for item in manager.list_archives("user-b")] == [other_archive_id]
+
+
+def test_restored_archive_can_be_explicitly_purged_without_deleting_restored_memory(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory("user-a", "Restored data survives archive purge", memory_type="project")
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+    assert manager.restore_archive("user-a", archive_id)["restored"] is True
+
+    assert manager.purge_archive("user-a", archive_id, confirm=True) is True
+    assert manager.list_archives("user-a") == []
+    assert manager.list_memories("user-a")[0]["id"] == memory_id
