@@ -18,7 +18,7 @@ def test_memory_v2_retrieval_includes_relevant_memory_and_recent_chat(tmp_path, 
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    memory_id = _save_validated_memory(manager
+    memory_id = _save_validated_memory(manager,
         "user-a",
         "EVA CAD manufacturing workflow",
         memory_type="project",
@@ -43,7 +43,7 @@ def test_memory_v2_retrieval_never_returns_another_users_data(tmp_path, monkeypa
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    _save_validated_memory(manager
+    _save_validated_memory(manager,
         "user-b",
         "Private secret project phrase",
         memory_type="project",
