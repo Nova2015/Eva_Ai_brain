@@ -516,6 +516,15 @@ def update_memory(
     validation_status: str = None,
     superseded_by: int = None,
 ) -> bool:
+    # Superseding is a dedicated operation: callers cannot forge the link or
+    # mark a record superseded without validating its replacement.
+    if superseded_by is not None:
+        return False
+    if validation_status is not None:
+        requested_status = _normalise_validation_status(validation_status)
+        if requested_status is None or requested_status == "superseded":
+            return False
+
     init_memory_db()
 
     fields = []
@@ -553,15 +562,8 @@ def update_memory(
         params.append(value or "chat_auto")
 
     if validation_status is not None:
-        status = _normalise_validation_status(validation_status)
-        if status is None:
-            return False
         fields.append("validation_status = ?")
-        params.append(status)
-
-    if superseded_by is not None:
-        fields.append("superseded_by = ?")
-        params.append(superseded_by)
+        params.append(requested_status)
 
     if not fields:
         return False
@@ -578,21 +580,31 @@ def update_memory(
         if not row:
             return False
 
+        old_tier = row["memory_tier"] or "episodic"
+        old_status = row["validation_status"] or "unvalidated"
+
+        # Superseded records are immutable. Lifecycle state is monotonic:
+        # updates may promote validation, but cannot demote it or semantic tier.
+        if old_status == "superseded":
+            return False
+
         resulting_tier = (
             _normalise_tier(memory_tier)
             if memory_tier is not None
-            else (row["memory_tier"] or "episodic")
+            else old_tier
         )
-
         resulting_status = (
-            _normalise_validation_status(validation_status)
+            requested_status
             if validation_status is not None
-            else (row["validation_status"] or "unvalidated")
+            else old_status
         )
 
         if resulting_tier is None or resulting_status is None:
             return False
-
+        if _VALIDATION_RANK[resulting_status] < _VALIDATION_RANK.get(old_status, 0):
+            return False
+        if old_tier == "semantic" and resulting_tier != "semantic":
+            return False
         if resulting_tier == "semantic" and resulting_status not in {
             "user_confirmed",
             "system_verified",
@@ -601,11 +613,13 @@ def update_memory(
 
         fields.append("updated_at = ?")
         params.append(_utc_now())
-        params.extend([memory_id, user_id])
+        params.extend([memory_id, user_id, old_status, old_tier])
 
         cur = conn.execute(
             f"UPDATE memories SET {', '.join(fields)} "
-            "WHERE id = ? AND user_id = ?",
+            "WHERE id = ? AND user_id = ? "
+            "AND validation_status = ? AND memory_tier = ? "
+            "AND validation_status != 'superseded'",
             params,
         )
 
@@ -614,7 +628,6 @@ def update_memory(
 
     finally:
         conn.close()
-
 
 def list_memories(
     user_id: str,
