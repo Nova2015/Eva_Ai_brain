@@ -272,3 +272,40 @@ def test_forget_all_endpoint_requires_explicit_confirmation():
     assert "MemoryV2ForgetAllRequest" in route_source
     assert "req.confirm is not True" in route_source
     assert "status_code=400" in route_source
+
+
+
+def test_memory_archive_listing_and_purge_routes_require_owner_and_confirmation():
+    tree = _app_tree()
+    routes = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name in {
+            "list_memory_v2_archives",
+            "permanently_purge_memory_v2_archive",
+        }
+    }
+    assert set(routes) == {
+        "list_memory_v2_archives",
+        "permanently_purge_memory_v2_archive",
+    }
+    for route in routes.values():
+        calls = {
+            child.func.id
+            for child in ast.walk(route)
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+        }
+        assert "_require_memory_owner" in calls
+        assert "get_memory_v2" in calls
+
+    source = APP_PATH.read_text(encoding="utf-8")
+    purge_source = ast.get_source_segment(
+        source, routes["permanently_purge_memory_v2_archive"]
+    )
+    assert purge_source is not None
+    assert "req.confirm is not True" in purge_source
+    assert "status_code=400" in purge_source
+    assert "manager.purge_archive" in purge_source
+    assert '@app.get("/memory-v2/archives")' in source
+    assert '@app.delete("/memory-v2/archives/{archive_id}")' in source
