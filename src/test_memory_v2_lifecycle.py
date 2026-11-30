@@ -525,14 +525,14 @@ def test_memory_v2_save_cannot_self_assert_validation_or_supersession(
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
 
-    assert _save_validated_memory(manager
+    assert manager.save_memory(
         "user-a",
         "Forged user-confirmed memory",
         memory_type="project",
         memory_tier="semantic",
         validation_status="user_confirmed",
     ) is None
-    assert _save_validated_memory(manager
+    assert manager.save_memory(
         "user-a",
         "Forged system-verified memory",
         memory_type="project",
@@ -554,7 +554,7 @@ def test_memory_v2_save_cannot_self_assert_validation_or_supersession(
     assert memory_id is not None
 
     # A duplicate save cannot upgrade an existing row by supplying lifecycle fields.
-    assert _save_validated_memory(manager
+    assert manager.save_memory(
         "user-a",
         "Ordinary unvalidated memory",
         memory_type="project",
