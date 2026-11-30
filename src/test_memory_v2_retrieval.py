@@ -1,10 +1,24 @@
+def _save_validated_memory(manager, *args, **kwargs):
+    """Create an unvalidated memory, then explicitly promote it."""
+    validation_status = kwargs.pop("validation_status", "unvalidated")
+    kwargs.pop("memory_tier", None)
+    confidence = kwargs.get("confidence", 0.5)
+    memory_id = manager.save_memory(*args, **kwargs)
+    assert manager.validate_memory(
+        args[0], memory_id,
+        validation_status=validation_status,
+        confidence=confidence,
+    ) is True
+    return memory_id
+
+
 def test_memory_v2_retrieval_includes_relevant_memory_and_recent_chat(tmp_path, monkeypatch):
     from memory import memory_store as store
     from memory.memory_manager import MemoryV2Manager
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    memory_id = manager.save_memory(
+    memory_id = _save_validated_memory(manager
         "user-a",
         "EVA CAD manufacturing workflow",
         memory_type="project",
@@ -29,7 +43,7 @@ def test_memory_v2_retrieval_never_returns_another_users_data(tmp_path, monkeypa
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    manager.save_memory(
+    _save_validated_memory(manager
         "user-b",
         "Private secret project phrase",
         memory_type="project",
