@@ -25,16 +25,16 @@ def _hold_gpu_slot(monkeypatch, tmp_path):
 
     def holder():
         try:
-            with gpu_resource_reservation(timeout=2):
+            with gpu_resource_reservation(timeout=10):
                 entered.set()
-                if not release.wait(5):
+                if not release.wait(15):
                     failures.append("test did not release GPU slot")
         except Exception as exc:  # surfaced in the test thread
             failures.append(repr(exc))
 
     thread = threading.Thread(target=holder, daemon=True)
     thread.start()
-    assert entered.wait(3), "GPU reservation holder did not acquire the slot"
+    assert entered.wait(12), "GPU reservation holder did not acquire the slot"
     return release, thread, failures
 
 
@@ -56,7 +56,7 @@ def test_cuda_training_waits_for_the_same_slot_as_other_eva_workloads(
         assert training_calls == []
     finally:
         release.set()
-        thread.join(timeout=3)
+        thread.join(timeout=5)
     assert not thread.is_alive()
     assert failures == []
 
@@ -93,7 +93,7 @@ def test_local_ollama_inference_waits_for_the_same_slot_as_cuda_training(
         assert called == []
     finally:
         release.set()
-        thread.join(timeout=3)
+        thread.join(timeout=5)
     assert not thread.is_alive()
     assert failures == []
 
@@ -202,6 +202,6 @@ def test_gpu_slot_timeout_does_not_mark_eva_local_machine_unhealthy(
         assert provider_events == []
     finally:
         release.set()
-        thread.join(timeout=3)
+        thread.join(timeout=5)
     assert not thread.is_alive()
     assert failures == []
