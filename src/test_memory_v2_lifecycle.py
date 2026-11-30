@@ -156,3 +156,81 @@ def test_clear_user_memory_clears_v1_v2_history_and_facts_but_preserves_memories
     assert legacy.execute("SELECT COUNT(*) FROM user_facts WHERE user_id = 'user-a'").fetchone()[0] == 0
     assert legacy.execute("SELECT COUNT(*) FROM user_facts WHERE user_id = 'user-b'").fetchone()[0] == 1
     legacy.close()
+
+
+
+def test_duplicate_memory_save_cannot_downgrade_validated_semantic_memory(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a",
+        "Approved EVA engineering constraint",
+        memory_type="project",
+        memory_tier="semantic",
+        confidence=0.8,
+        provenance="user_explicit",
+        validation_status="user_confirmed",
+    )
+
+    duplicate_id = manager.save_memory(
+        "user-a",
+        "Approved EVA engineering constraint",
+        memory_type="project",
+        memory_tier="episodic",
+        confidence=1.0,
+        provenance="chat_auto",
+        validation_status="unvalidated",
+    )
+
+    assert duplicate_id == memory_id
+    memory = manager.list_memories("user-a")[0]
+    assert memory["memory_tier"] == "semantic"
+    assert memory["validation_status"] == "user_confirmed"
+    assert memory["confidence"] == 1.0
+    assert memory["provenance"] == "chat_auto"
+
+
+def test_duplicate_memory_save_cannot_resurrect_superseded_memory(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    old_id = manager.save_memory(
+        "user-a",
+        "Old approved EVA design decision",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+        confidence=1.0,
+    )
+    replacement_id = manager.save_memory(
+        "user-a",
+        "Replacement approved EVA design decision",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+        confidence=1.0,
+    )
+
+    assert manager.supersede_memory("user-a", old_id, replacement_id) is True
+    duplicate_id = manager.save_memory(
+        "user-a",
+        "Old approved EVA design decision",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+        confidence=1.0,
+    )
+
+    assert duplicate_id == old_id
+    memories = {item["id"]: item for item in manager.list_memories("user-a")}
+    assert memories[old_id]["validation_status"] == "superseded"
+    assert memories[old_id]["superseded_by"] == replacement_id
