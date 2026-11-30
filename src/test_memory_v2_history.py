@@ -653,3 +653,52 @@ def test_legacy_migration_refuses_symlinked_source_before_database_changes(
         "SELECT content FROM conversations WHERE user_id = 'user-a'"
     ).fetchone()[0] == "private source"
     verify.close()
+
+
+@pytest.mark.parametrize("operation", ["preview", "migrate"])
+def test_legacy_migration_refuses_symlinked_v2_destination_before_writes(
+    tmp_path, monkeypatch, operation
+):
+    import sqlite3
+    from memory import memory_store as store
+
+    legacy = tmp_path / "legacy.db"
+    source = sqlite3.connect(legacy)
+    source.execute(
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+    )
+    source.execute(
+        "INSERT INTO conversations VALUES (1, 'user-a', 'user', 'source row', '2026-01-01')"
+    )
+    source.commit()
+    source.close()
+
+    target = tmp_path / "protected-target.db"
+    protected = sqlite3.connect(target)
+    protected.execute("CREATE TABLE protected_data (value TEXT)")
+    protected.execute("INSERT INTO protected_data VALUES ('must remain')")
+    protected.commit()
+    protected.close()
+
+    destination_link = tmp_path / "memory-v2-link.db"
+    try:
+        destination_link.symlink_to(target)
+    except (NotImplementedError, OSError):
+        pytest.skip("Symbolic links are unavailable in this environment")
+
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", legacy)
+    monkeypatch.setattr(store, "DB_PATH", destination_link)
+
+    with pytest.raises(ValueError, match="memory destination through a symbolic link"):
+        if operation == "preview":
+            store.preview_legacy_data()
+        else:
+            store.migrate_legacy_data(dry_run=False)
+
+    assert destination_link.is_symlink()
+    verify = sqlite3.connect(target)
+    assert verify.execute("SELECT value FROM protected_data").fetchone()[0] == "must remain"
+    assert verify.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_messages'"
+    ).fetchone() is None
+    verify.close()
