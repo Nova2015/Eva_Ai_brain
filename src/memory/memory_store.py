@@ -49,6 +49,21 @@ def _path_has_symlink_or_junction(path: Path) -> bool:
     return False
 
 
+def _validated_legacy_source_path(source_db_path=None) -> Path:
+    """Return an absolute legacy source path without traversing links."""
+    configured = (
+        Path(source_db_path).expanduser()
+        if source_db_path is not None
+        else Path(LEGACY_DB_PATH).expanduser()
+    )
+    absolute = Path(os.path.abspath(configured))
+    if _path_has_symlink_or_junction(absolute):
+        raise ValueError(
+            "Refusing legacy migration through a symbolic link or junction"
+        )
+    return absolute
+
+
 def _ensure_memory_lifecycle_columns(conn):
     columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(memories)").fetchall()
@@ -1001,11 +1016,7 @@ def preview_legacy_data(source_db_path=None):
     This function never initializes, creates, or writes the destination database.
     """
     destination_path = Path(DB_PATH).expanduser().resolve()
-    legacy_path = (
-        Path(source_db_path).expanduser().resolve()
-        if source_db_path is not None
-        else LEGACY_DB_PATH.expanduser().resolve()
-    )
+    legacy_path = _validated_legacy_source_path(source_db_path)
     same_database = legacy_path == destination_path
     report = {
         "source_db": str(legacy_path),
@@ -1101,11 +1112,7 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
     never modified. Existing V2 facts win on user_id conflicts.
     """
     destination_path = Path(DB_PATH).expanduser().resolve()
-    legacy_path = (
-        Path(source_db_path).expanduser().resolve()
-        if source_db_path is not None
-        else LEGACY_DB_PATH.expanduser().resolve()
-    )
+    legacy_path = _validated_legacy_source_path(source_db_path)
     same_database = legacy_path == destination_path
     if dry_run:
         return preview_legacy_data(source_db_path)
