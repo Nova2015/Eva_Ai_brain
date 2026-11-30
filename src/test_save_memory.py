@@ -218,7 +218,7 @@ def test_memory_lifecycle_schema_and_safe_promotion(tmp_path, monkeypatch):
         memory_tier="episodic",
         confidence=0.7,
         provenance="user_explicit",
-        validation_status="user_confirmed",
+        validation_status="unvalidated",
     )
     assert memory_id
 
@@ -228,7 +228,7 @@ def test_memory_lifecycle_schema_and_safe_promotion(tmp_path, monkeypatch):
     )[0]
 
     assert row["memory_tier"] == "episodic"
-    assert row["validation_status"] == "user_confirmed"
+    assert row["validation_status"] == "unvalidated"
     assert row["provenance"] == "user_explicit"
 
     assert store.validate_memory(
@@ -259,21 +259,19 @@ def test_superseded_memory_is_not_retrieved(tmp_path, monkeypatch):
         "u1",
         "old EVA project direction",
         memory_type="project",
-        memory_tier="semantic",
         confidence=1.0,
         provenance="user_explicit",
-        validation_status="user_confirmed",
     )
+    assert store.validate_memory("u1", old_id, "user_confirmed", 1.0)
 
     new_id = store.save_memory(
         "u1",
         "new EVA project direction",
         memory_type="project",
-        memory_tier="semantic",
         confidence=1.0,
         provenance="user_explicit",
-        validation_status="user_confirmed",
     )
+    assert store.validate_memory("u1", new_id, "user_confirmed", 1.0)
 
     assert old_id and new_id
     assert store.supersede_memory(
