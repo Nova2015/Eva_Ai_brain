@@ -952,6 +952,69 @@ def restore_memory_archive(user_id: str, archive_id: int) -> dict:
         conn.close()
 
 
+def list_memory_archives(user_id: str, limit: int = 100) -> list[dict]:
+    """List archive metadata only; never return archived memory/chat payloads."""
+    if not user_id:
+        return []
+    init_memory_db()
+    bounded_limit = max(1, min(int(limit or 100), 500))
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """SELECT id, operation, payload, created_at, restored_at
+               FROM memory_archives
+               WHERE user_id = ?
+               ORDER BY id DESC
+               LIMIT ?""",
+            (user_id, bounded_limit),
+        ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"])
+                memories = payload.get("memories", [])
+                chats = payload.get("chats", [])
+                memory_count = len(memories) if isinstance(memories, list) else 0
+                chat_count = len(chats) if isinstance(chats, list) else 0
+            except (TypeError, ValueError):
+                memory_count = 0
+                chat_count = 0
+            result.append({
+                "archive_id": row["id"],
+                "operation": row["operation"],
+                "created_at": row["created_at"],
+                "restored_at": row["restored_at"],
+                "memories_count": memory_count,
+                "chats_count": chat_count,
+            })
+        return result
+    finally:
+        conn.close()
+
+
+def permanently_purge_memory_archive(
+    user_id: str, archive_id: int, *, confirm: bool = False
+) -> bool:
+    """Permanently remove one owned archive only after explicit confirmation."""
+    if not user_id or confirm is not True:
+        return False
+    init_memory_db()
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "DELETE FROM memory_archives WHERE id = ? AND user_id = ?",
+            (archive_id, user_id),
+        )
+        conn.commit()
+        return cur.rowcount == 1
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def export_memories(user_id: str) -> dict:
     return {
         "user_id": user_id,
