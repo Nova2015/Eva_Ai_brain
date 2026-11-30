@@ -554,10 +554,11 @@ def update_memory(
     # mark a record superseded without validating its replacement.
     if superseded_by is not None:
         return False
+    # Validation is a privileged lifecycle transition and must go through
+    # validate_memory(), which is the single explicit validation operation.
+    # Ordinary content/metadata updates cannot self-assert user/system review.
     if validation_status is not None:
-        requested_status = _normalise_validation_status(validation_status)
-        if requested_status is None or requested_status == "superseded":
-            return False
+        return False
 
     init_memory_db()
 
@@ -596,10 +597,6 @@ def update_memory(
         value = str(provenance).strip()[:120]
         fields.append("provenance = ?")
         params.append(value or "chat_auto")
-
-    if validation_status is not None:
-        fields.append("validation_status = ?")
-        params.append(requested_status)
 
     if not fields:
         return False
@@ -652,11 +649,7 @@ def update_memory(
             if memory_tier is not None
             else old_tier
         )
-        resulting_status = (
-            requested_status
-            if validation_status is not None
-            else old_status
-        )
+        resulting_status = old_status
 
         if resulting_tier is None or resulting_status is None:
             return False
