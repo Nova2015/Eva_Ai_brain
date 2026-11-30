@@ -77,6 +77,46 @@ def _validated_memory_destination_path() -> Path:
     return absolute
 
 
+def _memory_destination_identity(path: Path):
+    """Return the identity of a regular, non-linked destination database."""
+    import stat
+
+    if _path_has_symlink_or_junction(path):
+        raise ValueError(
+            "Refusing memory destination through a symbolic link or junction"
+        )
+    info = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Refusing non-regular memory destination database")
+    return info.st_dev, info.st_ino
+
+
+def _connect_memory_destination(path: Path, *, readonly=False):
+    """Open the validated destination and detect path replacement during open.
+
+    This is a cross-platform replacement check, not an OS-level pinned-handle
+    guarantee against an attacker who can swap the path back before recheck.
+    """
+    validated = _validated_memory_destination_path()
+    if validated != Path(path):
+        raise ValueError("Memory destination changed before SQLite connection")
+    before = _memory_destination_identity(validated)
+    if readonly:
+        conn = sqlite3.connect(validated.as_uri() + "?mode=ro", uri=True)
+    else:
+        conn = sqlite3.connect(validated)
+    try:
+        after_path = _validated_memory_destination_path()
+        after = _memory_destination_identity(after_path)
+        if after_path != validated or before != after:
+            raise ValueError("Memory destination changed while opening SQLite")
+    except Exception:
+        conn.close()
+        raise
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def _ensure_memory_lifecycle_columns(conn):
     columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(memories)").fetchall()
@@ -1054,10 +1094,9 @@ def preview_legacy_data(source_db_path=None):
         if same_database:
             destination_conn = source_conn
         elif destination_path.is_file():
-            destination_conn = sqlite3.connect(
-                destination_path.as_uri() + "?mode=ro", uri=True
+            destination_conn = _connect_memory_destination(
+                destination_path, readonly=True
             )
-            destination_conn.row_factory = sqlite3.Row
 
         source_tables = {
             row[0] for row in source_conn.execute(
@@ -1150,13 +1189,13 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
     destination_conn = None
     try:
         if same_database:
-            source_conn = sqlite3.connect(destination_path)
-            destination_conn = source_conn
+            destination_conn = _connect_memory_destination(destination_path)
+            source_conn = destination_conn
         else:
             source_conn = sqlite3.connect(
                 legacy_path.as_uri() + "?mode=ro", uri=True
             )
-            destination_conn = sqlite3.connect(destination_path)
+            destination_conn = _connect_memory_destination(destination_path)
 
         source_tables = {
             row[0] for row in source_conn.execute(
