@@ -34,7 +34,10 @@ def _utc_now() -> str:
 
 
 def _connect():
-    conn = sqlite3.connect(DB_PATH)
+    # Validate before SQLite can create, read, or modify the configured database.
+    # This blocks symlink/junction destinations for every standard V2 access path.
+    destination_path = _validated_memory_destination_path()
+    conn = sqlite3.connect(destination_path)
     conn.row_factory = sqlite3.Row
     return conn
 
