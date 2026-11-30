@@ -760,16 +760,13 @@ def _eva_local_client(base_url: str):
     kwargs: Dict[str, Any] = {"api_key": "eva-local", "base_url": base_url,
                               "max_retries": 0}
     try:
-        # Build Timeout from the exact transport module used by this OpenAI SDK.
-        # Newer SDK releases may use httpx2 while older releases use httpx;
-        # importing the separately installed "httpx" can create incompatible
-        # Timeout classes even though both expose the same API.
-        sdk_httpx = openai._base_client.httpx
-        # OpenAI 3.x deliberately resets BaseClient.timeout to its default
-        # when a custom http_client has a non-default timeout. Pass the
-        # SDK-native Timeout only through the public timeout argument; this
-        # keeps the SDK request timeout and its transport in sync.
-        local_timeout = sdk_httpx.Timeout(
+        # OpenAI SDK 3.x imports its transport as httpx2; older SDKs
+        # expose httpx. Use the module actually imported by the SDK so the
+        # Timeout instance matches the transport's expected class.
+        sdk_transport = getattr(openai._base_client, "httpx2", None)
+        if sdk_transport is None:
+            sdk_transport = openai._base_client.httpx
+        local_timeout = sdk_transport.Timeout(
             _eva_local_request_timeout_s(),
             connect=_eva_local_connect_timeout_s(),
         )
@@ -778,13 +775,7 @@ def _eva_local_client(base_url: str):
         # Preserve the SDK default only if its transport module is unavailable.
         pass
     client = openai.OpenAI(**kwargs)
-    # Keep the authoritative per-request timeout on the SDK client itself.
-    # OpenAI SDK 3.x normalizes the constructor timeout and may restore its
-    # default connect value (5s) while preserving read/write. Re-apply the
-    # SDK-native Timeout after construction so both old and new SDK versions
-    # expose and use the operator-configured connect cap.
-    if "timeout" in kwargs:
-        client.timeout = local_timeout
+    return client
     return client
 
 
