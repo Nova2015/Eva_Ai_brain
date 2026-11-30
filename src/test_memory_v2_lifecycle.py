@@ -1,3 +1,20 @@
+def _save_validated_memory(manager, *args, **kwargs):
+    """Create a normal memory, then use the explicit validation transition."""
+    memory_tier = kwargs.pop("memory_tier", "episodic")
+    validation_status = kwargs.pop("validation_status", "unvalidated")
+    confidence = kwargs.get("confidence", 0.5)
+    memory_id = manager.save_memory(*args, **kwargs)
+    if memory_tier == "semantic":
+        assert validation_status in {"user_confirmed", "system_verified"}
+        assert manager.validate_memory(
+            args[0],
+            memory_id,
+            validation_status=validation_status,
+            confidence=confidence,
+        ) is True
+    return memory_id
+
+
 def test_memory_v2_validate_and_update_are_scoped_to_owner(tmp_path, monkeypatch):
     from memory import memory_store as store
     from memory.memory_manager import MemoryV2Manager
@@ -26,7 +43,7 @@ def test_memory_v2_supersede_requires_owned_validated_semantic_replacement(tmp_p
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    old_id = manager.save_memory(
+    old_id = _save_validated_memory(manager, 
         "user-a",
         "Old EVA design decision",
         memory_type="project",
@@ -39,7 +56,7 @@ def test_memory_v2_supersede_requires_owned_validated_semantic_replacement(tmp_p
         "Unreviewed EVA design decision",
         memory_type="project",
     )
-    replacement_id = manager.save_memory(
+    replacement_id = _save_validated_memory(manager, 
         "user-a",
         "Approved EVA design decision",
         memory_type="project",
@@ -167,7 +184,7 @@ def test_duplicate_memory_save_cannot_downgrade_validated_semantic_memory(
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    memory_id = manager.save_memory(
+    memory_id = _save_validated_memory(manager, 
         "user-a",
         "Approved EVA engineering constraint",
         memory_type="project",
@@ -203,7 +220,7 @@ def test_duplicate_memory_save_cannot_resurrect_superseded_memory(
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    old_id = manager.save_memory(
+    old_id = _save_validated_memory(manager, 
         "user-a",
         "Old approved EVA design decision",
         memory_type="project",
@@ -211,7 +228,7 @@ def test_duplicate_memory_save_cannot_resurrect_superseded_memory(
         validation_status="user_confirmed",
         confidence=1.0,
     )
-    replacement_id = manager.save_memory(
+    replacement_id = _save_validated_memory(manager, 
         "user-a",
         "Replacement approved EVA design decision",
         memory_type="project",
@@ -221,7 +238,7 @@ def test_duplicate_memory_save_cannot_resurrect_superseded_memory(
     )
 
     assert manager.supersede_memory("user-a", old_id, replacement_id) is True
-    duplicate_id = manager.save_memory(
+    duplicate_id = _save_validated_memory(manager, 
         "user-a",
         "Old approved EVA design decision",
         memory_type="project",
@@ -243,14 +260,14 @@ def test_memory_v2_update_cannot_resurrect_or_mutate_superseded_memory(
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    old_id = manager.save_memory(
+    old_id = _save_validated_memory(manager, 
         "user-a",
         "Superseded engineering decision",
         memory_type="project",
         memory_tier="semantic",
         validation_status="user_confirmed",
     )
-    replacement_id = manager.save_memory(
+    replacement_id = _save_validated_memory(manager, 
         "user-a",
         "Current engineering decision",
         memory_type="project",
@@ -283,7 +300,7 @@ def test_memory_v2_update_cannot_downgrade_validated_lifecycle_state(
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    memory_id = manager.save_memory(
+    memory_id = _save_validated_memory(manager, 
         "user-a",
         "Validated semantic engineering constraint",
         memory_type="project",
@@ -310,7 +327,7 @@ def test_memory_v2_validate_never_downgrades_system_verified_or_confidence(
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    memory_id = manager.save_memory(
+    memory_id = _save_validated_memory(manager, 
         "user-a",
         "System verified engineering constraint",
         memory_type="project",
@@ -337,17 +354,17 @@ def test_memory_v2_supersede_rechecks_replacement_at_update_time(
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    old_id = manager.save_memory(
+    old_id = _save_validated_memory(manager, 
         "user-a", "Old validated design decision",
         memory_type="project", memory_tier="semantic",
         validation_status="user_confirmed",
     )
-    replacement_id = manager.save_memory(
+    replacement_id = _save_validated_memory(manager, 
         "user-a", "Intermediate validated design decision",
         memory_type="project", memory_tier="semantic",
         validation_status="user_confirmed",
     )
-    final_id = manager.save_memory(
+    final_id = _save_validated_memory(manager, 
         "user-a", "Final validated design decision",
         memory_type="project", memory_tier="semantic",
         validation_status="user_confirmed",
@@ -500,3 +517,62 @@ def test_memory_v2_update_cannot_self_assert_validation_status(tmp_path, monkeyp
     assert validated["memory_tier"] == "semantic"
     assert validated["validation_status"] == "user_confirmed"
 
+
+
+def test_memory_v2_save_cannot_self_assert_validation_or_supersession(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+
+    assert manager.save_memory(
+        "user-a",
+        "Forged user-confirmed memory",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+    ) is None
+    assert manager.save_memory(
+        "user-a",
+        "Forged system-verified memory",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="system_verified",
+    ) is None
+    assert manager.save_memory(
+        "user-a",
+        "Forged supersession link",
+        memory_type="project",
+        superseded_by=999,
+    ) is None
+
+    memory_id = manager.save_memory(
+        "user-a",
+        "Ordinary unvalidated memory",
+        memory_type="project",
+    )
+    assert memory_id is not None
+
+    # A duplicate save cannot upgrade an existing row by supplying lifecycle fields.
+    assert manager.save_memory(
+        "user-a",
+        "Ordinary unvalidated memory",
+        memory_type="project",
+        memory_tier="semantic",
+        validation_status="user_confirmed",
+    ) is None
+
+    memory = manager.list_memories("user-a")[0]
+    assert memory["memory_tier"] == "episodic"
+    assert memory["validation_status"] == "unvalidated"
+    assert memory["superseded_by"] is None
+
+    assert manager.validate_memory(
+        "user-a", memory_id, validation_status="user_confirmed"
+    ) is True
+    validated = manager.list_memories("user-a")[0]
+    assert validated["memory_tier"] == "semantic"
+    assert validated["validation_status"] == "user_confirmed"
