@@ -1,3 +1,16 @@
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_memory_archive_hmac_key(tmp_path, monkeypatch):
+    from memory import archive_key
+
+    monkeypatch.setattr(
+        archive_key, "_default_key_path",
+        lambda: tmp_path / "eva-test-key" / "archive_hmac.key",
+    )
+
+
 def _save_validated_memory(manager, *args, **kwargs):
     """Create a normal memory, then use the explicit validation transition."""
     memory_tier = kwargs.pop("memory_tier", "episodic")
@@ -836,4 +849,136 @@ def test_archive_listing_reports_tampered_payload_as_invalid(tmp_path, monkeypat
     assert listed[0]["integrity_status"] == "invalid"
     assert "payload" not in listed[0]
     assert "Visible metadata only" not in repr(listed)
+
+def test_new_memory_archives_store_and_verify_local_hmac(tmp_path, monkeypatch):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "HMAC authenticated archive content", memory_type="project"
+    )
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+
+    conn = store._connect()
+    row = conn.execute(
+        "SELECT payload, payload_sha256, payload_hmac, integrity_key_version "
+        "FROM memory_archives WHERE id = ?", (archive_id,)
+    ).fetchone()
+    conn.close()
+    assert row["payload_sha256"] == store._archive_payload_sha256(row["payload"])
+    assert isinstance(row["payload_hmac"], str) and len(row["payload_hmac"]) == 64
+    assert row["integrity_key_version"] == 1
+    assert manager.list_archives("user-a")[0]["integrity_status"] == "valid"
+    assert manager.restore_archive("user-a", archive_id)["restored"] is True
+
+
+def test_memory_archive_hmac_tampering_is_detected_on_list_and_restore(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "HMAC field tamper test", memory_type="project"
+    )
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+
+    conn = store._connect()
+    conn.execute(
+        "UPDATE memory_archives SET payload_hmac = ? WHERE id = ?",
+        ("0" * 64, archive_id),
+    )
+    conn.commit()
+    conn.close()
+
+    assert manager.list_archives("user-a")[0]["integrity_status"] == "invalid"
+    try:
+        manager.restore_archive("user-a", archive_id)
+    except ValueError as exc:
+        assert "integrity" in str(exc).lower()
+    else:
+        raise AssertionError("Archive with a modified HMAC must not restore")
+    assert manager.list_memories("user-a") == []
+
+
+def test_memory_archive_wrong_local_key_fails_closed(tmp_path, monkeypatch):
+    from memory import archive_key, memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Wrong archive key test", memory_type="project"
+    )
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+
+    monkeypatch.setattr(
+        archive_key, "_default_key_path",
+        lambda: tmp_path / "different-user" / "archive_hmac.key",
+    )
+    assert manager.list_archives("user-a")[0]["integrity_status"] == "invalid"
+    try:
+        manager.restore_archive("user-a", archive_id)
+    except ValueError as exc:
+        assert "integrity" in str(exc).lower()
+    else:
+        raise AssertionError("Archive must not restore with a different local key")
+    assert manager.list_memories("user-a") == []
+
+
+def test_memory_archive_key_unavailable_blocks_restore_and_hides_counts(
+    tmp_path, monkeypatch
+):
+    from memory import archive_key, memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Unavailable archive key test", memory_type="project"
+    )
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+
+    def unavailable():
+        raise archive_key.ArchiveKeyUnavailable("test key unavailable")
+
+    monkeypatch.setattr(archive_key, "load_or_create_archive_key", unavailable)
+    listed = manager.list_archives("user-a")
+    assert listed[0]["integrity_status"] == "key_unavailable"
+    assert listed[0]["memories_count"] == 0
+    assert listed[0]["chats_count"] == 0
+    try:
+        manager.restore_archive("user-a", archive_id)
+    except ValueError as exc:
+        assert "key unavailable" in str(exc).lower()
+    else:
+        raise AssertionError("Restore must fail when the local HMAC key is unavailable")
+    assert manager.list_memories("user-a") == []
+
+
+def test_archive_key_failure_keeps_memory_unchanged(tmp_path, monkeypatch):
+    from memory import archive_key, memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Memory survives missing HMAC key", memory_type="project"
+    )
+
+    def unavailable():
+        raise archive_key.ArchiveKeyUnavailable("test key unavailable")
+
+    monkeypatch.setattr(archive_key, "load_or_create_archive_key", unavailable)
+    try:
+        manager.archive_delete_memory("user-a", memory_id)
+    except archive_key.ArchiveKeyUnavailable:
+        pass
+    else:
+        raise AssertionError("Archive creation must fail if its authentication key is unavailable")
+    assert manager.list_memories("user-a")[0]["id"] == memory_id
 
