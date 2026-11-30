@@ -939,7 +939,7 @@ def clear_legacy_user_data(user_id: str) -> dict:
             raise ValueError(
                 "Refusing to clear legacy memory through a symbolic link or junction"
             )
-    legacy_path = absolute_legacy_path.resolve()
+    legacy_path = absolute_legacy_path
     destination_path = Path(DB_PATH).expanduser().resolve()
     if not legacy_path.is_file():
         return {"history_deleted": 0, "facts_deleted": 0}
