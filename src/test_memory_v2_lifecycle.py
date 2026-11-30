@@ -742,3 +742,69 @@ def test_restored_archive_can_be_explicitly_purged_without_deleting_restored_mem
     assert manager.purge_archive("user-a", archive_id, confirm=True) is True
     assert manager.list_archives("user-a") == []
     assert manager.list_memories("user-a")[0]["id"] == memory_id
+
+
+def test_memory_archive_restore_rejects_payload_tampering_without_partial_restore(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Original protected archive content", memory_type="project"
+    )
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+
+    conn = store._connect()
+    conn.execute(
+        "UPDATE memory_archives SET payload = replace(payload, 'Original', 'Tampered') "
+        "WHERE id = ?",
+        (archive_id,),
+    )
+    conn.commit()
+    conn.close()
+
+    try:
+        manager.restore_archive("user-a", archive_id)
+    except ValueError as exc:
+        assert "integrity" in str(exc).lower()
+    else:
+        raise AssertionError("Tampered archive payload must not be restored")
+    assert manager.list_memories("user-a") == []
+
+
+def test_memory_archive_schema_migration_adds_digest_for_existing_archives(
+    tmp_path, monkeypatch
+):
+    import json
+    import sqlite3
+
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    db_path = tmp_path / "memory.db"
+    monkeypatch.setattr(store, "DB_PATH", db_path)
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory(
+        "user-a", "Legacy archive remains recoverable", memory_type="project"
+    )
+    archive_id = manager.archive_delete_memory("user-a", memory_id)["archive_id"]
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("ALTER TABLE memory_archives DROP COLUMN payload_sha256")
+    conn.commit()
+    conn.close()
+
+    # Reinitialization upgrades the old schema and pins a migration-time digest.
+    store.init_memory_db()
+    conn = store._connect()
+    row = conn.execute(
+        "SELECT payload, payload_sha256 FROM memory_archives WHERE id = ?",
+        (archive_id,),
+    ).fetchone()
+    conn.close()
+    assert row["payload_sha256"] == store._archive_payload_sha256(row["payload"])
+    assert manager.restore_archive("user-a", archive_id)["restored"] is True
+    assert manager.list_memories("user-a")[0]["id"] == memory_id
