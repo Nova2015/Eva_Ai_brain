@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import sqlite3
@@ -149,7 +150,11 @@ def _normalise_validation_status(status: str) -> str | None:
 def _normalise_confidence(confidence) -> float:
     try:
         value = float(confidence)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        value = 0.5
+    # NaN is unordered and can bypass ordinary min/max clamping; keep
+    # persisted confidence finite so SQLite comparisons remain predictable.
+    if not math.isfinite(value):
         value = 0.5
     return max(0.0, min(value, 1.0))
 
