@@ -64,6 +64,16 @@ def _validated_legacy_source_path(source_db_path=None) -> Path:
     return absolute
 
 
+def _validated_memory_destination_path() -> Path:
+    """Return the V2 database path only when no component is a link."""
+    absolute = Path(os.path.abspath(Path(DB_PATH).expanduser()))
+    if _path_has_symlink_or_junction(absolute):
+        raise ValueError(
+            "Refusing memory destination through a symbolic link or junction"
+        )
+    return absolute
+
+
 def _ensure_memory_lifecycle_columns(conn):
     columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(memories)").fetchall()
@@ -695,7 +705,7 @@ def get_history(user_id: str, last_n: int = 6) -> list[dict]:
     except (TypeError, ValueError):
         limit = 6
     init_memory_db()
-    destination_path = Path(DB_PATH).expanduser().resolve()
+    destination_path = _validated_memory_destination_path()
     configured_legacy_path = Path(os.path.abspath(Path(LEGACY_DB_PATH).expanduser()))
     legacy_path = (
         configured_legacy_path
@@ -784,7 +794,7 @@ def get_facts(user_id: str) -> dict:
         return {}
     import json
     init_memory_db()
-    destination_path = Path(DB_PATH).expanduser().resolve()
+    destination_path = _validated_memory_destination_path()
     configured_legacy_path = Path(os.path.abspath(Path(LEGACY_DB_PATH).expanduser()))
     legacy_path = (
         configured_legacy_path
@@ -975,7 +985,7 @@ def clear_legacy_user_data(user_id: str) -> dict:
                 "Refusing to clear legacy memory through a symbolic link or junction"
             )
     legacy_path = absolute_legacy_path
-    destination_path = Path(DB_PATH).expanduser().resolve()
+    destination_path = _validated_memory_destination_path()
     if not legacy_path.is_file():
         return {"history_deleted": 0, "facts_deleted": 0}
     fd, parent_fd, conn = _open_legacy_sqlite_for_cleanup(legacy_path)
@@ -1015,7 +1025,7 @@ def preview_legacy_data(source_db_path=None):
 
     This function never initializes, creates, or writes the destination database.
     """
-    destination_path = Path(DB_PATH).expanduser().resolve()
+    destination_path = _validated_memory_destination_path()
     legacy_path = _validated_legacy_source_path(source_db_path)
     same_database = legacy_path == destination_path
     report = {
@@ -1111,7 +1121,7 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
     Dry-run is the default. The source database and its legacy tables are
     never modified. Existing V2 facts win on user_id conflicts.
     """
-    destination_path = Path(DB_PATH).expanduser().resolve()
+    destination_path = _validated_memory_destination_path()
     legacy_path = _validated_legacy_source_path(source_db_path)
     same_database = legacy_path == destination_path
     if dry_run:
