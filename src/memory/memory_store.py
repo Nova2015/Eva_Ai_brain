@@ -422,27 +422,41 @@ def validate_memory(
     init_memory_db()
 
     conn = _connect()
-    cur = conn.execute("""
-        UPDATE memories
-        SET memory_tier = 'semantic',
-            validation_status = ?,
-            confidence = ?,
-            updated_at = ?
-        WHERE id = ?
-          AND user_id = ?
-          AND validation_status != 'superseded'
-    """, (
-        status,
-        _normalise_confidence(confidence),
-        _utc_now(),
-        memory_id,
-        user_id,
-    ))
-
-    conn.commit()
-    updated = cur.rowcount > 0
-    conn.close()
-    return updated
+    try:
+        # Keep validation monotonic even when a stale/lower-ranked validation
+        # request races with a stronger verification.
+        incoming_rank = _VALIDATION_RANK[status]
+        rank_case = (
+            "CASE validation_status "
+            "WHEN 'unvalidated' THEN 0 "
+            "WHEN 'user_confirmed' THEN 1 "
+            "WHEN 'system_verified' THEN 2 "
+            "ELSE -1 END"
+        )
+        cur = conn.execute(f"""
+            UPDATE memories
+            SET memory_tier = 'semantic',
+                validation_status = CASE
+                    WHEN {rank_case} < ? THEN validation_status
+                    ELSE ?
+                END,
+                confidence = MAX(COALESCE(confidence, 0), ?),
+                updated_at = ?
+            WHERE id = ?
+              AND user_id = ?
+              AND validation_status != 'superseded'
+        """, (
+            incoming_rank,
+            status,
+            _normalise_confidence(confidence),
+            _utc_now(),
+            memory_id,
+            user_id,
+        ))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
 
 
 def supersede_memory(
@@ -491,10 +505,22 @@ def supersede_memory(
             WHERE id = ?
               AND user_id = ?
               AND validation_status != 'superseded'
+              AND EXISTS (
+                  SELECT 1
+                  FROM memories AS replacement
+                  WHERE replacement.id = ?
+                    AND replacement.user_id = ?
+                    AND replacement.memory_tier = 'semantic'
+                    AND replacement.validation_status IN (
+                        'user_confirmed', 'system_verified'
+                    )
+              )
         """, (
             replacement_memory_id,
             _utc_now(),
             memory_id,
+            user_id,
+            replacement_memory_id,
             user_id,
         ))
 
