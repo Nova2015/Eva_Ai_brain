@@ -43,11 +43,10 @@ def test_memory_v2_retrieval_never_returns_another_users_data(tmp_path, monkeypa
 
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
-    _save_validated_memory(manager,
+    manager.save_memory(
         "user-b",
         "Private secret project phrase",
         memory_type="project",
-        validation_status="user_confirmed",
     )
     manager.save_chat("user-b", "Private question", "Private answer")
 
