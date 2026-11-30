@@ -645,3 +645,34 @@ def test_restore_archive_refuses_id_conflicts_without_partial_restore(tmp_path, 
         raise AssertionError("Restore must reject an occupied primary key")
     assert manager.list_memories("user-a")[0]["content"] == "New row"
 
+
+
+
+def test_delete_archive_failure_keeps_memory_unchanged(tmp_path, monkeypatch):
+    import sqlite3
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    memory_id = manager.save_memory("user-a", "Must survive archive failure", memory_type="project")
+    conn = store._connect()
+    conn.execute("""
+        CREATE TRIGGER reject_memory_archive
+        BEFORE INSERT ON memory_archives
+        BEGIN
+            SELECT RAISE(ABORT, 'archive unavailable');
+        END;
+    """)
+    conn.commit()
+    conn.close()
+
+    try:
+        manager.archive_delete_memory("user-a", memory_id)
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("Archive failure must abort deletion")
+
+    assert manager.list_memories("user-a")[0]["id"] == memory_id
+
