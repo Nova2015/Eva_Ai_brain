@@ -437,7 +437,7 @@ def test_legacy_cleanup_pinned_connection_fails_closed_after_path_replacement(
     conn.commit()
     conn.close()
 
-    fd, pinned = store._open_legacy_sqlite_for_cleanup(legacy)
+    fd, parent_fd, pinned = store._open_legacy_sqlite_for_cleanup(legacy)
     try:
         if replace_parent:
             moved_directory = tmp_path / "moved-legacy-dir"
@@ -477,6 +477,7 @@ def test_legacy_cleanup_pinned_connection_fails_closed_after_path_replacement(
     finally:
         pinned.close()
         __import__("os").close(fd)
+        __import__("os").close(parent_fd)
 
 
 def test_legacy_cleanup_fails_closed_on_non_linux_platform(tmp_path, monkeypatch):
