@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import secrets
 import stat
-import sys
 from pathlib import Path
 
 
@@ -64,6 +63,19 @@ def _windows_protect(data: bytes, *, unprotect: bool = False) -> bytes:
     output = DATA_BLOB()
     crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    blob_pointer = ctypes.POINTER(DATA_BLOB)
+    crypt32.CryptProtectData.argtypes = [
+        blob_pointer, wintypes.LPCWSTR, blob_pointer, wintypes.LPVOID,
+        wintypes.LPVOID, wintypes.DWORD, blob_pointer,
+    ]
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+    crypt32.CryptUnprotectData.argtypes = [
+        blob_pointer, ctypes.POINTER(wintypes.LPWSTR), blob_pointer,
+        wintypes.LPVOID, wintypes.LPVOID, wintypes.DWORD, blob_pointer,
+    ]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel32.LocalFree.restype = wintypes.HLOCAL
     if unprotect:
         ok = crypt32.CryptUnprotectData(
             ctypes.byref(source), None, ctypes.byref(entropy), None, None, 0,
