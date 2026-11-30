@@ -1,3 +1,17 @@
+def _save_validated_memory(manager, *args, **kwargs):
+    """Create an unvalidated memory, then explicitly promote it."""
+    validation_status = kwargs.pop("validation_status", "unvalidated")
+    kwargs.pop("memory_tier", None)
+    confidence = kwargs.get("confidence", 0.5)
+    memory_id = manager.save_memory(*args, **kwargs)
+    assert manager.validate_memory(
+        args[0], memory_id,
+        validation_status=validation_status,
+        confidence=confidence,
+    ) is True
+    return memory_id
+
+
 import pytest
 
 
@@ -42,7 +56,7 @@ def test_clearing_conversation_history_preserves_long_term_memory(tmp_path, monk
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
     manager = MemoryV2Manager()
     manager.add_message("user-a", "user", "temporary chat")
-    memory_id = manager.save_memory(
+    memory_id = _save_validated_memory(manager
         "user-a",
         "EVA project preference",
         memory_type="project",
@@ -102,7 +116,7 @@ def test_memory_v2_clear_legacy_memory_preserves_long_term_memories(tmp_path, mo
     manager = MemoryV2Manager()
     manager.add_message("user-a", "user", "temporary chat")
     manager.update_facts("user-a", {"profession": "engineer"})
-    memory_id = manager.save_memory(
+    memory_id = _save_validated_memory(manager
         "user-a",
         "EVA project preference",
         memory_type="project",
