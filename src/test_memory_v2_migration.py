@@ -471,3 +471,85 @@ def test_read_only_preview_does_not_modify_existing_destination(
     # creates it, so the preview must still count this missing fact.
     assert report["facts_to_copy"] == 1
     assert hashlib.sha256(destination.read_bytes()).hexdigest() == before
+
+
+@pytest.mark.parametrize("operation", ["preview", "migrate"])
+def test_memory_destination_replacement_during_sqlite_open_is_rejected(
+    tmp_path, monkeypatch, operation
+):
+    import pytest
+    from memory import memory_store as store
+
+    source = tmp_path / "legacy-race-source.db"
+    destination = tmp_path / "memory-race-destination.db"
+    protected = tmp_path / "protected-race-target.db"
+    displaced = tmp_path / "original-destination.db"
+    _create_legacy_database(
+        source,
+        rows=[("user-a", "user", "must not reach protected DB", "2026-09-01T10:00:00")],
+    )
+
+    protected_conn = sqlite3.connect(protected)
+    protected_conn.execute(
+        "CREATE TABLE protected_data (value TEXT NOT NULL)"
+    )
+    protected_conn.execute(
+        "INSERT INTO protected_data VALUES ('must remain unchanged')"
+    )
+    protected_conn.commit()
+    protected_conn.close()
+
+    if operation == "preview":
+        existing = sqlite3.connect(destination)
+        existing.execute(
+            "CREATE TABLE conversation_messages ("
+            "id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, "
+            "content TEXT, created_at TEXT)"
+        )
+        existing.commit()
+        existing.close()
+
+    original_connect = store.sqlite3.connect
+    destination_open_count = 0
+    swapped = False
+
+    def replace_destination_during_open(database, *args, **kwargs):
+        nonlocal destination_open_count, swapped
+        if str(destination) in str(database) and not swapped:
+            destination_open_count += 1
+            # Migration initializes the V2 database first; replace it only
+            # for the subsequent migration connection.
+            target_open = 2 if operation == "migrate" else 1
+            if destination_open_count == target_open:
+                destination.rename(displaced)
+                try:
+                    destination.symlink_to(protected)
+                except (NotImplementedError, OSError):
+                    displaced.rename(destination)
+                    pytest.skip("Symbolic links are unavailable in this environment")
+                swapped = True
+        return original_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(store.sqlite3, "connect", replace_destination_during_open)
+
+    with pytest.raises(
+        ValueError,
+        match="symbolic link or junction|changed while opening SQLite",
+    ):
+        if operation == "preview":
+            store.preview_legacy_data(source_db_path=source)
+        else:
+            store.migrate_legacy_data(source_db_path=source, dry_run=False)
+
+    assert swapped is True
+    assert destination.is_symlink()
+
+    verify = original_connect(protected)
+    assert verify.execute(
+        "SELECT value FROM protected_data"
+    ).fetchone()[0] == "must remain unchanged"
+    assert verify.execute(
+        "SELECT name FROM sqlite_master "
+        "WHERE type='table' AND name='conversation_messages'"
+    ).fetchone() is None
+    verify.close()
