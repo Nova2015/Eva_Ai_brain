@@ -388,3 +388,37 @@ def test_concurrent_duplicate_memory_saves_create_one_record(tmp_path, monkeypat
     memories = manager.list_memories("user-a")
     assert len(memories) == 1
     assert memories[0]["content"] == "Single canonical concurrent EVA memory"
+
+
+def test_memory_v2_update_rejects_duplicate_user_type_content_identity(
+    tmp_path, monkeypatch
+):
+    from memory import memory_store as store
+    from memory.memory_manager import MemoryV2Manager
+
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "memory.db")
+    manager = MemoryV2Manager()
+    canonical_id = manager.save_memory(
+        "user-a", "Shared engineering rule",
+        memory_type="project",
+    )
+    type_collision_id = manager.save_memory(
+        "user-a", "Shared engineering rule",
+        memory_type="preference",
+    )
+    content_collision_id = manager.save_memory(
+        "user-a", "Different engineering rule",
+        memory_type="project",
+    )
+
+    assert manager.update_memory(
+        "user-a", type_collision_id, memory_type="project"
+    ) is False
+    assert manager.update_memory(
+        "user-a", content_collision_id, content="Shared engineering rule"
+    ) is False
+
+    memories = {item["id"]: item for item in manager.list_memories("user-a")}
+    assert memories[canonical_id]["memory_type"] == "project"
+    assert memories[type_collision_id]["memory_type"] == "preference"
+    assert memories[content_collision_id]["content"] == "Different engineering rule"
