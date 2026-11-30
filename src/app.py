@@ -2639,8 +2639,15 @@ def _save_memory_from_chat(user_id: str, inline_content: str, history) -> str:
             memory_tier="episodic",
             confidence=1.0,
             provenance="user_explicit",
-            validation_status="user_confirmed",
+            validation_status="unvalidated",
         )
+        if mem_id and not manager.validate_memory(
+            user_id,
+            mem_id,
+            validation_status="user_confirmed",
+            confidence=1.0,
+        ):
+            return "I couldn't confirm that memory, so it wasn't saved as approved."
     except Exception as exc:
         logger.warning("save-this-memory failed: %s", type(exc).__name__)
         return "I hit an error saving that to memory. Please try again."
