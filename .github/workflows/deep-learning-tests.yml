@@ -85,7 +85,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - name: Install focused test dependencies
-        run: python -m pip install --upgrade pip pytest numpy openpyxl fastapi python-multipart openai httpx xgboost scikit-learn psutil
+        run: python -m pip install --upgrade pip pytest numpy openpyxl fastapi python-multipart openai httpx xgboost scikit-learn psutil python-dotenv python-jose passlib slowapi google-auth
       - name: Run Memory V2 history tests
         run: python -m pytest -q -rs src/test_memory_v1_compatibility.py src/test_memory_v2_history.py src/test_memory_v2_migration.py src/test_memory_v2_app_integration.py src/test_memory_v2_agent.py src/test_memory_v2_retrieval.py src/test_memory_v2_lifecycle.py src/test_save_memory.py
       - name: Compile FastAPI application module
