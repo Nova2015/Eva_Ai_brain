@@ -78,6 +78,7 @@ on:
       - "src/test_providers.py"
       - "tests/test_deep_learning_*.py"
       - ".github/workflows/deep-learning-tests.yml"
+      - ".github/workflows/sync-to-huggingface.yml"
 
 jobs:
   deep-learning-unit-tests:
