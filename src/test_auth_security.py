@@ -129,3 +129,54 @@ def test_memory_owner_guard_rejects_anonymous_and_cross_user_access(
         app_module._require_memory_owner(requested_user, authenticated_user)
 
     assert exc.value.status_code == expected_status
+
+@pytest.mark.parametrize(
+    ("requested_user", "authenticated_user", "expected_status"),
+    [
+        ("user-a", "anonymous", 401),
+        ("user-a", "user-b", 403),
+        ("", "user-a", 403),
+    ],
+)
+def test_user_owner_guard_rejects_anonymous_and_cross_user_access(
+    app_module, requested_user, authenticated_user, expected_status
+):
+    with pytest.raises(app_module.HTTPException) as exc:
+        app_module._require_user_owner(requested_user, authenticated_user)
+
+    assert exc.value.status_code == expected_status
+
+
+def test_user_scoped_agent_os_routes_enforce_owner_scope():
+    with open(APP_SOURCE, encoding="utf-8-sig") as f:
+        tree = ast.parse(f.read())
+
+    protected_routes = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        paths = [
+            decorator.args[0].value
+            for decorator in node.decorator_list
+            if isinstance(decorator, ast.Call)
+            and isinstance(decorator.func, ast.Attribute)
+            and isinstance(decorator.func.value, ast.Name)
+            and decorator.func.value.id == "app"
+            and decorator.args
+            and isinstance(decorator.args[0], ast.Constant)
+            and isinstance(decorator.args[0].value, str)
+            and decorator.args[0].value.startswith("/agent-os/")
+            and decorator.args[0].value != "/agent-os/marketplace"
+        ]
+        if not paths:
+            continue
+        calls = {
+            child.func.id
+            for child in ast.walk(node)
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+        }
+        protected_routes.append((node.name, paths, "_require_user_owner" in calls))
+
+    assert protected_routes
+    missing = [(name, paths) for name, paths, guarded in protected_routes if not guarded]
+    assert not missing, f"Agent OS user routes missing owner checks: {missing}"
