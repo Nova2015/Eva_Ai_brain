@@ -309,3 +309,32 @@ def test_memory_archive_listing_and_purge_routes_require_owner_and_confirmation(
     assert "manager.purge_archive" in purge_source
     assert '@app.get("/memory-v2/archives")' in source
     assert '@app.delete("/memory-v2/archives/{archive_id}")' in source
+
+def test_memory_routes_authorize_before_initializing_memory_storage():
+    """Rejected callers must not trigger Memory V2 storage initialization."""
+    tree = _app_tree()
+    route_names = {
+        "validate_memory_endpoint",
+        "supersede_memory_endpoint",
+        "list_memory_v2",
+    }
+    functions = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name in route_names
+    }
+    assert set(functions) == route_names
+
+    for name, function in functions.items():
+        calls = [
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in {"_require_memory_owner", "get_memory_v2"}
+        ]
+        owner_checks = [node.lineno for node in calls if node.func.id == "_require_memory_owner"]
+        manager_calls = [node.lineno for node in calls if node.func.id == "get_memory_v2"]
+        assert owner_checks and manager_calls, name
+        assert min(owner_checks) < min(manager_calls), (
+            f"{name} initializes memory storage before checking ownership"
+        )
