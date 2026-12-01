@@ -1,9 +1,19 @@
+import os
+
 from jose import jwt, JWTError
 from datetime import datetime, timedelta
 from passlib.context import CryptContext
 
 # SECRET KEY
-SECRET_KEY = "SUPER_SECRET_AI_KEY"
+def _require_secret() -> str:
+    """Return the deployment-provided JWT secret; never use a source default."""
+    value = (os.getenv("SECRET_KEY") or "").strip()
+    if not value:
+        raise RuntimeError(
+            "SECRET_KEY is not set. Configure it in the environment; "
+            "EVA will not sign tokens with a built-in secret."
+        )
+    return value
 
 # JWT Algorithm
 ALGORITHM = "HS256"
@@ -76,7 +86,7 @@ def create_access_token(
 
         to_encode,
 
-        SECRET_KEY,
+        _require_secret(),
 
         algorithm=ALGORITHM
     )
@@ -96,7 +106,7 @@ def verify_token(token):
 
             token,
 
-            SECRET_KEY,
+            _require_secret(),
 
             algorithms=[ALGORITHM]
         )

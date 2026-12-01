@@ -1,8 +1,18 @@
+import os
 from datetime import datetime
 from jose import jwt
 
 
-SECRET_KEY = "SUPER_AI_SECURITY_KEY"
+def _require_secret() -> str:
+    """Return the deployment-provided JWT secret; never use a source default."""
+    value = (os.getenv("SECRET_KEY") or "").strip()
+    if not value:
+        raise RuntimeError(
+            "SECRET_KEY is not set. Configure it in the environment; "
+            "EVA will not sign tokens with a built-in secret."
+        )
+    return value
+
 
 ALGORITHM = "HS256"
 
@@ -30,7 +40,7 @@ class JWTGuard:
 
             payload,
 
-            SECRET_KEY,
+            _require_secret(),
 
             algorithm=ALGORITHM
         )
@@ -50,7 +60,7 @@ class JWTGuard:
 
                 token,
 
-                SECRET_KEY,
+                _require_secret(),
 
                 algorithms=[ALGORITHM]
             )
