@@ -61,6 +61,8 @@ on:
       - "src/test_memory_v2_retrieval.py"
       - "src/test_memory_v2_lifecycle.py"
       - "src/test_memory_v2_app_integration.py"
+      - "src/test_auth_security.py"
+      - "src/security/**"
       - "src/test_memory_v2_migration.py"
       - "tests/test_memory_archive_key.py"
       - "src/providers.py"
