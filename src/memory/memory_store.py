@@ -109,6 +109,39 @@ def _memory_destination_identity(path: Path):
     return info.st_dev, info.st_ino
 
 
+def _legacy_source_identity(path: Path):
+    """Return the identity of a regular, non-linked legacy source database."""
+    import stat
+
+    if _path_has_symlink_or_junction(path):
+        raise ValueError(
+            "Refusing legacy migration through a symbolic link or junction"
+        )
+    info = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Refusing non-regular legacy source database")
+    return info.st_dev, info.st_ino
+
+
+def _connect_legacy_source(path: Path):
+    """Open a read-only legacy DB and reject detectable path replacement."""
+    validated = _validated_legacy_source_path(path)
+    if validated != Path(path):
+        raise ValueError("Legacy source path changed before SQLite connection")
+    before = _legacy_source_identity(validated)
+    conn = sqlite3.connect(validated.as_uri() + "?mode=ro", uri=True)
+    try:
+        after_path = _validated_legacy_source_path(path)
+        after = _legacy_source_identity(after_path)
+        if after_path != validated or before != after:
+            raise ValueError("Legacy source changed while opening SQLite")
+    except Exception:
+        conn.close()
+        raise
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def _connect_memory_destination(path: Path, *, readonly=False):
     """Open the validated destination and detect path replacement during open.
 
@@ -1179,8 +1212,7 @@ def get_history(user_id: str, last_n: int = 6) -> list[dict]:
             if legacy_path == destination_path:
                 legacy_conn = conn
             else:
-                legacy_conn = sqlite3.connect(legacy_path.as_uri() + "?mode=ro", uri=True)
-                legacy_conn.row_factory = sqlite3.Row
+                legacy_conn = _connect_legacy_source(legacy_path)
             legacy_table = legacy_conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations'"
             ).fetchone()
@@ -1257,8 +1289,7 @@ def get_facts(user_id: str) -> dict:
             (user_id,),
         ).fetchone()
         if legacy_path is not None and legacy_path != destination_path and legacy_path.is_file():
-            legacy_conn = sqlite3.connect(legacy_path.as_uri() + "?mode=ro", uri=True)
-            legacy_conn.row_factory = sqlite3.Row
+            legacy_conn = _connect_legacy_source(legacy_path)
             try:
                 table = legacy_conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_facts'"
@@ -1494,8 +1525,7 @@ def preview_legacy_data(source_db_path=None):
     source_conn = None
     destination_conn = None
     try:
-        source_conn = sqlite3.connect(legacy_path.as_uri() + "?mode=ro", uri=True)
-        source_conn.row_factory = sqlite3.Row
+        source_conn = _connect_legacy_source(legacy_path)
         if same_database:
             destination_conn = source_conn
         elif destination_path.is_file():
@@ -1597,9 +1627,7 @@ def migrate_legacy_data(source_db_path=None, dry_run=True):
             destination_conn = _connect_memory_destination(destination_path)
             source_conn = destination_conn
         else:
-            source_conn = sqlite3.connect(
-                legacy_path.as_uri() + "?mode=ro", uri=True
-            )
+            source_conn = _connect_legacy_source(legacy_path)
             destination_conn = _connect_memory_destination(destination_path)
 
         source_tables = {
