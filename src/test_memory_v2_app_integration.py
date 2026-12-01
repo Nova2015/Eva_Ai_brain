@@ -99,10 +99,25 @@ def test_memory_owner_guard_rejects_anonymous_and_mismatched_users():
     )
     source = ast.get_source_segment(APP_PATH.read_text(encoding="utf-8"), guard)
     assert source is not None
-    assert '"anonymous"' in source
-    assert "status_code=401" in source
-    assert "status_code=403" in source
-    assert "requested_user_id != authenticated_user" in source
+    assert any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_require_user_owner"
+        for node in ast.walk(guard)
+    )
+
+    owner_guard = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_require_user_owner"
+    )
+    owner_source = ast.get_source_segment(
+        APP_PATH.read_text(encoding="utf-8"), owner_guard
+    )
+    assert owner_source is not None
+    assert '"anonymous"' in owner_source
+    assert "status_code=401" in owner_source
+    assert "status_code=403" in owner_source
+    assert "requested_user_id != authenticated_user" in owner_source
 
 
 def test_memory_agent_imports_memory_v2_without_legacy_shim():
