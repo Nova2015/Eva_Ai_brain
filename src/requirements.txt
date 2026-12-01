@@ -8,7 +8,7 @@ python-dotenv
 httpx
 pandas
 numpy
-xgboost
+xgboost>=2.0
 Pillow
 gtts
 faiss-cpu
@@ -38,3 +38,6 @@ python-pptx
 bcrypt==4.0.1
 chromadb
 sentence-transformers
+PyMuPDF
+pytesseract
+scikit-learn

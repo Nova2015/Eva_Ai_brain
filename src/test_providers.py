@@ -12,6 +12,7 @@ No network and no provider SDKs: adapters are faked in-process.
 
 import sys
 import types
+from contextlib import contextmanager
 
 import pytest
 
@@ -19,6 +20,22 @@ try:
     import providers
 except ImportError:  # running from the repo root
     from src import providers  # type: ignore
+
+
+
+
+def _track_gpu_reservation(monkeypatch, events):
+    from src.deep_learning import gpu_coordinator
+
+    @contextmanager
+    def reservation(**kwargs):
+        events.append("acquired")
+        try:
+            yield
+        finally:
+            events.append("released")
+
+    monkeypatch.setattr(gpu_coordinator, "gpu_resource_reservation", reservation)
 
 
 # ── fakes ─────────────────────────────────────────────────────────────────────
@@ -298,6 +315,8 @@ def test_local_joins_the_chain_last_when_ollama_url_is_set(monkeypatch):
 
 def test_local_adapter_targets_the_ollama_openai_endpoint(monkeypatch):
     seen = {}
+    reservation_events = []
+    _track_gpu_reservation(monkeypatch, reservation_events)
 
     class _Completions:
         def create(self, **kwargs):
@@ -324,6 +343,7 @@ def test_local_adapter_targets_the_ollama_openai_endpoint(monkeypatch):
     assert seen["api_key"]                                     # non-empty (Ollama ignores it)
     assert seen["create_kwargs"]["model"] == "llama3.1"
     assert "temperature" not in seen["create_kwargs"]          # None omitted, as elsewhere
+    assert reservation_events == ["acquired", "released"]
 
 
 def test_local_is_a_valid_dispatch_target():
@@ -421,6 +441,8 @@ def test_eva_local_ssrf_rejects_unsafe_base_urls(monkeypatch):
 
 
 def test_eva_local_dispatch_is_config_driven_and_needs_no_cloud_key(monkeypatch):
+    reservation_events = []
+    _track_gpu_reservation(monkeypatch, reservation_events)
     _clear_eva_env(monkeypatch)
     for k in ("GROQ_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(k, raising=False)                    # NO cloud keys
@@ -434,6 +456,7 @@ def test_eva_local_dispatch_is_config_driven_and_needs_no_cloud_key(monkeypatch)
     assert captured["_base_url"] == "http://127.0.0.1:11434/v1"
     assert captured["model"] == "cfg-model-1"                   # config model, not the import-time spec
     assert captured["_api_key"] == "eva-local"                 # static non-secret; no cloud key
+    assert reservation_events == ["acquired", "released"]
 
     # change ONLY config → outgoing request changes, no source edit
     captured.clear()
@@ -497,6 +520,8 @@ def _fake_openai_streaming_module(captured, chunks):
 
 
 def test_eva_local_stream_uses_stream_true_config_and_no_cloud_key(monkeypatch):
+    reservation_events = []
+    _track_gpu_reservation(monkeypatch, reservation_events)
     _clear_eva_env(monkeypatch)
     for k in ("GROQ_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(k, raising=False)                    # NO cloud keys
@@ -513,6 +538,7 @@ def test_eva_local_stream_uses_stream_true_config_and_no_cloud_key(monkeypatch):
     assert captured["model"] == "cfg-model-1"                  # configured model
     assert captured["_base_url"] == "http://127.0.0.1:11434/v1"  # configured base_url
     assert captured["_api_key"] == "eva-local"                 # static non-secret; no cloud key
+    assert reservation_events == ["acquired", "released"]
 
 
 def test_eva_local_stream_config_substitution(monkeypatch):
@@ -1156,6 +1182,22 @@ def test_a_failing_machine_hands_the_same_request_to_the_next(monkeypatch):
     assert seen == ["A", "B"]                                # A tried first, then B
 
 
+def test_gpu_admission_timeout_does_not_retry_second_eva_machine(monkeypatch):
+    from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+
+    _eva_env_ab(monkeypatch)
+    seen = []
+
+    def fake_machine(cfg, messages, max_tokens, temperature):
+        seen.append(cfg["machine"])
+        raise GPUReservationTimeout("GPU queue busy")
+
+    monkeypatch.setattr(providers, "_call_eva_local_machine", fake_machine)
+    with pytest.raises(GPUReservationTimeout, match="GPU queue busy"):
+        providers.dispatch("eva_local", MSG)
+    assert seen == ["A"]
+
+
 def test_every_machine_failing_raises_so_cloud_can_take_over(monkeypatch):
     _eva_env_ab(monkeypatch)
     monkeypatch.setattr(providers, "_call_eva_local_machine",
@@ -1234,16 +1276,20 @@ def test_the_local_client_does_not_retry_internally():
 def test_connect_is_capped_but_generation_is_not():
     """Connect is the only phase that should be short: a local model can take
     minutes to generate, so clamping the whole request would abort real answers."""
-    t = providers._eva_local_client("http://127.0.0.1:11499/v1").timeout
-    assert t.connect == 2.0
-    assert t.read >= 600.0 and t.write >= 600.0
+    client = providers._eva_local_client("http://127.0.0.1:11499/v1")
+    # Check both the SDK request default and the actual transport client:
+    # inspecting only client.timeout can miss a transport still using 5s.
+    for t in (client.timeout, client._client.timeout):
+        assert t.connect == 2.0
+        assert t.read >= 600.0 and t.write >= 600.0
 
 
 def test_the_timeouts_are_operator_tunable(monkeypatch):
     monkeypatch.setenv("EVA_LOCAL_CONNECT_TIMEOUT_S", "0.5")
     monkeypatch.setenv("EVA_LOCAL_REQUEST_TIMEOUT_S", "120")
-    t = providers._eva_local_client("http://127.0.0.1:11499/v1").timeout
-    assert t.connect == 0.5 and t.read == 120.0
+    client = providers._eva_local_client("http://127.0.0.1:11499/v1")
+    for t in (client.timeout, client._client.timeout):
+        assert t.connect == 0.5 and t.read == 120.0
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "soon", "-1"])
@@ -1279,3 +1325,59 @@ def test_the_cloud_clients_keep_their_own_retry_policy(monkeypatch):
     providers._call_openai(MSG, "gpt-4o-mini", 16, None)
     assert "max_retries" not in Client.last_kwargs
     assert "timeout" not in Client.last_kwargs
+
+
+
+def test_local_dispatch_can_select_rag_gpu_priority(monkeypatch):
+    from contextlib import contextmanager
+    from src.deep_learning import gpu_coordinator
+
+    reservations = []
+
+    @contextmanager
+    def reservation(**kwargs):
+        reservations.append(kwargs)
+        yield
+
+    monkeypatch.setattr(gpu_coordinator, "gpu_resource_reservation", reservation)
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+
+    class Completions:
+        def create(self, **kwargs):
+            return _FakeCompletion("RAG-ANSWER")
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.chat = types.SimpleNamespace(completions=Completions())
+
+    fake = types.ModuleType("openai")
+    fake.OpenAI = Client
+    monkeypatch.setitem(sys.modules, "openai", fake)
+
+    result = providers.dispatch(
+        "local", MSG, model="local-model", gpu_workload="rag_inference"
+    )
+    assert result == "RAG-ANSWER"
+    assert reservations == [{"workload": "rag_inference"}]
+
+
+
+def test_gpu_queue_timeout_does_not_mark_local_provider_unhealthy(monkeypatch):
+    from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+
+    monkeypatch.setattr(
+        providers, "failover_chain", lambda order=None: [("eva_local", "local-model")]
+    )
+
+    def timed_out(messages, model, max_tokens, temperature):
+        raise GPUReservationTimeout("GPU queue is busy")
+
+    monkeypatch.setitem(providers._ADAPTERS, "eva_local", timed_out)
+    with pytest.raises(GPUReservationTimeout, match="GPU queue is busy"):
+        providers.complete(MSG)
+
+    assert all(
+        item["requests"] == 0 and item["failures"] == 0
+        for item in providers.status()
+    )
+    assert providers.eva_local_health()["requests"] == 0

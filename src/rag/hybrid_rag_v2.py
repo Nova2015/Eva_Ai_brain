@@ -257,17 +257,17 @@ def rag_runtime_status() -> Dict[str, Any]:
 
 
 def _chunk_user_matches(chunk: Dict[str, Any], user_id: str, workspace_id: Optional[str] = None) -> bool:
-    if user_id in {"default", "anonymous"}:
-        user_matches = True
-    else:
-        metadata = chunk.get("metadata") or {}
-        user_matches = chunk.get("user_id") == user_id or metadata.get("user_id") == user_id
-    if not user_matches:
+    """Require an exact owner match; anonymous/default are not wildcard identities."""
+    if not isinstance(user_id, str) or not user_id.strip():
         return False
-    if not workspace_id:
-        return True
     metadata = chunk.get("metadata") or {}
-    return metadata.get("workspace_id") == workspace_id or chunk.get("workspace_id") == workspace_id
+    chunk_owner = chunk.get("user_id") or metadata.get("user_id")
+    if chunk_owner != user_id:
+        return False
+    if workspace_id is None:
+        return True
+    chunk_workspace = chunk.get("workspace_id") or metadata.get("workspace_id")
+    return chunk_workspace == workspace_id
 
 
 def _index_vectorless_chunks(chunks: List[str], source: str, user_id: str, metadata: Optional[Dict]) -> int:
@@ -275,12 +275,20 @@ def _index_vectorless_chunks(chunks: List[str], source: str, user_id: str, metad
     global _vectorless_chunks
     base_meta = metadata or {}
     created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    incoming_data_id = base_meta.get("data_id")
     _vectorless_chunks = [
         chunk for chunk in _vectorless_chunks
         if not (
             chunk.get("user_id") == user_id
-            and chunk.get("source") == source
             and (chunk.get("metadata") or {}).get("workspace_id") == base_meta.get("workspace_id")
+            and (
+                (incoming_data_id and (chunk.get("metadata") or {}).get("data_id") == incoming_data_id)
+                or (
+                    not incoming_data_id
+                    and not (chunk.get("metadata") or {}).get("data_id")
+                    and chunk.get("source") == source
+                )
+            )
         )
     ]
     for i, chunk in enumerate(chunks):
@@ -314,14 +322,17 @@ def _chroma_chunks_for_user(user_id: str, limit: int = 2000, workspace_id: Optio
     _, collection = _get_chroma()
     if collection is None or collection.count() == 0:
         return []
-    where = {"user_id": user_id} if user_id not in {"default", "anonymous"} else None
-    data = collection.get(where=where, limit=limit, include=["documents", "metadatas"])
+    # Never use an unfiltered collection read for default/anonymous callers.
+    data = collection.get(where={"user_id": user_id}, limit=limit, include=["documents", "metadatas"])
     texts = data.get("documents") or []
     metas = data.get("metadatas") or []
     ids = data.get("ids") or []
     chunks = []
     for i, text in enumerate(texts):
         meta = metas[i] if i < len(metas) and metas[i] else {}
+        # Defense in depth: do not rely only on the vector database's where filter.
+        if meta.get("user_id") != user_id:
+            continue
         if workspace_id and meta.get("workspace_id") != workspace_id:
             continue
         chunks.append({
@@ -363,24 +374,142 @@ def list_indexed_documents(user_id: str = "default", workspace_id: Optional[str]
     for chunk in chunks:
         meta = chunk.get("metadata") or {}
         source = chunk.get("source") or meta.get("source") or meta.get("filename") or "unknown"
-        if source not in by_source:
-            by_source[source] = {
-                "id": source,
+        # New governed uploads group by immutable Data ID; legacy documents
+        # continue grouping by their historical source string.
+        data_id = meta.get("data_id")
+        document_key = data_id or source
+        if document_key not in by_source:
+            by_source[document_key] = {
+                "id": data_id or source,
+                "data_id": data_id,
                 "name": meta.get("filename") or Path(source).name or source,
                 "source": source,
                 "type": _source_type(source, meta),
                 "chunks": 0,
                 "category": str(meta.get("ext") or _source_type(source, meta)).lstrip("."),
                 "workspace_id": meta.get("workspace_id"),
+                "classification": meta.get("classification"),
                 "channels": set(),
             }
-        by_source[source]["chunks"] += 1
-        by_source[source]["channels"].update(chunk.get("retrieval_channels") or [])
+        by_source[document_key]["chunks"] += 1
+        by_source[document_key]["channels"].update(chunk.get("retrieval_channels") or [])
     docs = []
     for doc in by_source.values():
         doc["channels"] = sorted(doc["channels"])
         docs.append(doc)
     return {"documents": docs, "total": len(docs), "workspace_id": workspace_id}
+
+
+def reconcile_data_sources(user_id: str, workspace_id: Optional[str] = None) -> Dict[str, Any]:
+    """Read-only comparison of Governance records, local files and RAG chunks.
+
+    This diagnostic never deletes or modifies source files, governance records,
+    or index entries. File paths are deliberately omitted from its output.
+    """
+    if not user_id or user_id == "anonymous":
+        raise ValueError("An authenticated user_id is required")
+    try:
+        from ..data_governance import list_records, sha256_file
+    except ImportError:
+        from data_governance import list_records, sha256_file
+
+    records = list_records(owner_id=user_id, workspace_id=workspace_id)
+    # Enumerate Chroma metadata in pages so large collections do not
+    # silently omit Data IDs beyond the normal document-list page size.
+    indexed_ids = set()
+    _, collection = _get_chroma()
+    if collection is not None and collection.count() > 0:
+        where = {"user_id": user_id} if user_id not in {"default", "anonymous"} else None
+        page_size = 2000
+        offset = 0
+        while True:
+            page = collection.get(
+                where=where,
+                limit=page_size,
+                offset=offset,
+                include=["metadatas"],
+            )
+            ids = page.get("ids") or []
+            metadatas = page.get("metadatas") or []
+            for index, metadata in enumerate(metadatas):
+                meta = metadata or {}
+                if workspace_id and meta.get("workspace_id") != workspace_id:
+                    continue
+                data_id = meta.get("data_id")
+                if data_id:
+                    indexed_ids.add(str(data_id))
+            if len(ids) < page_size:
+                break
+            offset += len(ids)
+
+    for chunk in _vectorless_chunks_for_user(user_id, workspace_id=workspace_id):
+        meta = chunk.get("metadata") or {}
+        data_id = meta.get("data_id")
+        if data_id:
+            indexed_ids.add(str(data_id))
+
+    governance_by_id = {str(record["data_id"]): record for record in records}
+    governance_ids = set(governance_by_id)
+    missing_from_index = []
+    missing_files = []
+    hash_mismatches = []
+
+    for data_id, record in governance_by_id.items():
+        path = Path(record["file_path"])
+        if not path.is_file():
+            missing_files.append({
+                "data_id": data_id,
+                "file_name": record["file_name"],
+                "status": "missing_file",
+            })
+        else:
+            try:
+                actual_hash = sha256_file(path)
+            except OSError:
+                missing_files.append({
+                    "data_id": data_id,
+                    "file_name": record["file_name"],
+                    "status": "unreadable_file",
+                })
+            else:
+                if actual_hash != record["sha256"]:
+                    hash_mismatches.append({
+                        "data_id": data_id,
+                        "file_name": record["file_name"],
+                        "expected_sha256": record["sha256"],
+                        "actual_sha256": actual_hash,
+                        "status": "content_changed_since_governance_revision",
+                    })
+        if data_id not in indexed_ids:
+            missing_from_index.append({
+                "data_id": data_id,
+                "file_name": record["file_name"],
+                "status": "not_found_in_rag_index",
+            })
+
+    index_without_governance = [
+        {"data_id": data_id, "status": "governance_record_not_found"}
+        for data_id in sorted(indexed_ids - governance_ids)
+    ]
+    return {
+        "ok": True,
+        "read_only": True,
+        "owner_id": user_id,
+        "workspace_id": workspace_id,
+        "summary": {
+            "governance_records": len(records),
+            "indexed_data_ids": len(indexed_ids),
+            "missing_from_index": len(missing_from_index),
+            "index_without_governance": len(index_without_governance),
+            "missing_files": len(missing_files),
+            "hash_mismatches": len(hash_mismatches),
+        },
+        "missing_from_index": missing_from_index,
+        "index_without_governance": index_without_governance,
+        "missing_files": missing_files,
+        "hash_mismatches": hash_mismatches,
+        "actions_taken": [],
+    }
 
 
 def rag_stats_snapshot(user_id: str = "default", workspace_id: Optional[str] = None) -> Dict[str, Any]:
@@ -419,23 +548,105 @@ def delete_indexed_document(doc_id: str, user_id: str = "default", workspace_id:
     try:
         _, collection = _get_chroma()
         if collection is not None and collection.count() > 0:
-            where = {"user_id": user_id} if user_id not in {"default", "anonymous"} else None
-            data = collection.get(where=where, limit=2000, include=["metadatas"])
-            ids = data.get("ids") or []
-            metas = data.get("metadatas") or []
             delete_ids = []
-            for i, item_id in enumerate(ids):
-                meta = metas[i] if i < len(metas) and metas[i] else {}
-                if workspace_id and meta.get("workspace_id") != workspace_id:
-                    continue
-                if item_id == doc_id or meta.get("source") == doc_id or meta.get("filename") == doc_id:
-                    delete_ids.append(item_id)
+            page_size = 2000
+            offset = 0
+            while True:
+                data = collection.get(
+                    where={"user_id": user_id},
+                    limit=page_size,
+                    offset=offset,
+                    include=["metadatas"],
+                )
+                ids = data.get("ids") or []
+                metas = data.get("metadatas") or []
+                for i, item_id in enumerate(ids):
+                    meta = metas[i] if i < len(metas) and metas[i] else {}
+                    if meta.get("user_id") != user_id:
+                        continue
+                    if workspace_id and meta.get("workspace_id") != workspace_id:
+                        continue
+                    if item_id == doc_id or meta.get("source") == doc_id or meta.get("filename") == doc_id:
+                        delete_ids.append(item_id)
+                if len(ids) < page_size:
+                    break
+                offset += len(ids)
             if delete_ids:
                 collection.delete(ids=delete_ids)
                 deleted_vector = len(delete_ids)
     except Exception as e:
         logger.warning(f"Vector document delete skipped: {e}")
     return {"ok": True, "deleted": doc_id, "deleted_chunks": deleted_vectorless + deleted_vector}
+
+
+def delete_orphaned_data_id(
+    data_id: str,
+    *,
+    user_id: str,
+    workspace_id: str,
+) -> Dict[str, Any]:
+    """Delete only chunks for one exact orphan Data ID in one owner/workspace scope."""
+    global _vectorless_chunks
+    if not all(isinstance(value, str) and value.strip() for value in
+               (data_id, user_id, workspace_id)):
+        raise ValueError("data_id, user_id and workspace_id are required")
+    if user_id == "anonymous":
+        raise PermissionError("Authenticated owner is required")
+
+    _, collection = _get_chroma()
+    vector_ids = []
+    if collection is not None and collection.count() > 0:
+        page_size = 2000
+        offset = 0
+        where = {"user_id": user_id}
+        while True:
+            page = collection.get(
+                where=where,
+                limit=page_size,
+                offset=offset,
+                include=["metadatas"],
+            )
+            ids = page.get("ids") or []
+            metadatas = page.get("metadatas") or []
+            for index, item_id in enumerate(ids):
+                meta = metadatas[index] if index < len(metadatas) and metadatas[index] else {}
+                if (meta.get("user_id") == user_id
+                        and meta.get("workspace_id") == workspace_id
+                        and str(meta.get("data_id") or "") == data_id):
+                    vector_ids.append(item_id)
+            if len(ids) < page_size:
+                break
+            offset += len(ids)
+
+    vectorless_matches = [
+        chunk for chunk in _vectorless_chunks
+        if (
+            _chunk_user_matches(chunk, user_id, workspace_id)
+            and (chunk.get("metadata") or {}).get("user_id") == user_id
+            and (chunk.get("metadata") or {}).get("workspace_id") == workspace_id
+            and str((chunk.get("metadata") or {}).get("data_id") or "") == data_id
+        )
+    ]
+
+    # Delete persistent vectors first. If Chroma raises, keep vectorless memory
+    # intact so the operation cannot silently report a partial success.
+    if vector_ids:
+        if collection is None:
+            raise RuntimeError("Vector collection is unavailable; cleanup was not completed")
+        collection.delete(ids=vector_ids)
+
+    before = len(_vectorless_chunks)
+    _vectorless_chunks = [
+        chunk for chunk in _vectorless_chunks
+        if chunk not in vectorless_matches
+    ]
+    return {
+        "ok": True,
+        "data_id": data_id,
+        "deleted_vector_chunks": len(vector_ids),
+        "deleted_vectorless_chunks": before - len(_vectorless_chunks),
+        "deleted_chunks": len(vector_ids) + before - len(_vectorless_chunks),
+    }
 
 
 def _keyword_search_chunks(query: str, chunks: List[Dict[str, Any]], top_k: int = 8) -> List[Dict[str, Any]]:
@@ -502,7 +713,14 @@ def index_document(
 
     try:
         embeddings = embed.encode(chunks, batch_size=8, show_progress_bar=False).tolist()
-        ids = [f"{user_id}::{source}::{i}::{uuid.uuid4().hex[:8]}" for i in range(len(chunks))]
+        data_id = metadata.get("data_id")
+        if data_id:
+            # A retry/re-index replaces prior vector chunks for this immutable
+            # Data ID, including chunks left by an interrupted earlier attempt.
+            collection.delete(where={"data_id": data_id})
+            ids = [f"{user_id}::{data_id}::{i}" for i in range(len(chunks))]
+        else:
+            ids = [f"{user_id}::{source}::{i}::{uuid.uuid4().hex[:8]}" for i in range(len(chunks))]
         metas = [
             {
                 "source": source,
@@ -512,7 +730,10 @@ def index_document(
             }
             for i in range(len(chunks))
         ]
-        collection.add(documents=chunks, embeddings=embeddings, ids=ids, metadatas=metas)
+        if data_id:
+            collection.upsert(documents=chunks, embeddings=embeddings, ids=ids, metadatas=metas)
+        else:
+            collection.add(documents=chunks, embeddings=embeddings, ids=ids, metadatas=metas)
         logger.info(f"âœ… Indexed {len(chunks)} chunks from '{source}' for user '{user_id}'")
         return {
             "ok": True,
@@ -552,7 +773,7 @@ def _vector_search(query: str, user_id: str, top_k: int = 8, workspace_id: Optio
         results = collection.query(
             query_embeddings=q_embed,
             n_results=requested_results,
-            where={"user_id": user_id} if user_id != "default" else None,
+            where={"user_id": user_id},
             include=["documents", "metadatas", "distances"],
         )
         hits = []
@@ -561,6 +782,8 @@ def _vector_search(query: str, user_id: str, top_k: int = 8, workspace_id: Optio
             # Cosine distance â†’ similarity score
             score = max(0.0, 1.0 - distance)
             meta = results["metadatas"][0][i] if results["metadatas"] else {}
+            if meta.get("user_id") != user_id:
+                continue
             if workspace_id and meta.get("workspace_id") != workspace_id:
                 continue
             hits.append({

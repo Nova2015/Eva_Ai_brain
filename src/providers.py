@@ -1,4 +1,4 @@
-﻿"""Backend LLM provider contract  JARVIS 1B.
+"""Backend LLM provider contract  JARVIS 1B.
 
 One door to the LLM providers, replacing the backend's hand-written
 provider cascade that lived in three copies (the inline chat
@@ -496,21 +496,23 @@ def _call_gemini(messages: List[Dict[str, str]], model: str,
 
 
 def _call_local(messages: List[Dict[str, str]], model: str,
-                max_tokens: int, temperature: Optional[float]) -> str:
-    # Local Ollama via its OpenAI-compatible API at {OLLAMA_URL}/v1. The openai
-    # SDK speaks that contract with a base_url override; Ollama ignores the key,
-    # so any non-empty value satisfies the header.
+                max_tokens: int, temperature: Optional[float], *,
+                workload: str = "interactive_inference") -> str:
+    # Local Ollama inference shares the host GPU reservation with EVA training.
     import openai
+    from src.deep_learning.gpu_coordinator import gpu_resource_reservation
     base = os.getenv("OLLAMA_URL", "").rstrip("/")
     client = openai.OpenAI(api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
                            base_url=f"{base}/v1")
-    resp = client.chat.completions.create(
-        **_messages_with_optional_temperature(model, messages, max_tokens, temperature))
+    with gpu_resource_reservation(workload=workload):
+        resp = client.chat.completions.create(
+            **_messages_with_optional_temperature(model, messages, max_tokens, temperature))
     return resp.choices[0].message.content or ""
 
 
 def _call_eva_local(messages: List[Dict[str, str]], model: str,
-                    max_tokens: int, temperature: Optional[float]) -> str:
+                    max_tokens: int, temperature: Optional[float], *,
+                    workload: str = "interactive_inference") -> str:
     # EVA Server Local via its OpenAI-compatible API. base_url and model are
     # resolved from config at CALL time (registry-first, then env); the config
     # model is authoritative. The base_url already includes any runtime path
@@ -530,8 +532,17 @@ def _call_eva_local(messages: List[Dict[str, str]], model: str,
             continue
         print(f"[EVA LOCAL DEBUG] trying machine={cfg.get('machine')} base_url={cfg.get('base_url')!r} model={cfg.get('model')!r}")
         try:
-            return _call_eva_local_machine(cfg, messages, max_tokens, temperature)
+            if workload == "interactive_inference":
+                return _call_eva_local_machine(cfg, messages, max_tokens, temperature)
+            return _call_eva_local_machine(
+                cfg, messages, max_tokens, temperature, workload=workload
+            )
         except Exception as exc:
+            from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+            if isinstance(exc, GPUReservationTimeout):
+                # Admission failed before either machine was contacted; trying
+                # another machine would only repeat the same queue wait.
+                raise
             print(f"[EVA LOCAL RAW ERROR - OUTER] {type(exc).__name__}: {exc}")
             errors.append(cfg["machine"] + ": " + classify_error(exc))
     if errors:
@@ -540,7 +551,8 @@ def _call_eva_local(messages: List[Dict[str, str]], model: str,
 
 
 def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
-                            max_tokens: int, temperature: Optional[float]) -> str:
+                            max_tokens: int, temperature: Optional[float], *,
+                            workload: str = "interactive_inference") -> str:
     """One machine, one attempt. Records the outcome twice: against the machine
     (routing state, drives its breaker) and against "eva_local" (the provider
     telemetry the shadow already understands)."""
@@ -553,11 +565,17 @@ def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
     # others  which left local calls with no telemetry at all. The config
     # guards above raise BEFORE this point on purpose: a provider that was never
     # contacted must not count as a failed request.
+    from src.deep_learning.gpu_coordinator import gpu_resource_reservation
     t0 = time.time()
     try:
-        resp = client.chat.completions.create(
-            **_messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature))
+        with gpu_resource_reservation(workload=workload):
+            resp = client.chat.completions.create(
+                **_messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature))
     except Exception as exc:
+        from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+        if isinstance(exc, GPUReservationTimeout):
+            # The model server was never contacted; do not trip its health breaker.
+            raise
         print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
         _code = classify_error(exc)
         _ms = int((time.time() - t0) * 1000)
@@ -578,7 +596,8 @@ def _call_eva_local_machine(cfg: Dict[str, str], messages: List[Dict[str, str]],
 
 
 def stream_eva_local(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
-                     temperature: Optional[float] = None):
+                     temperature: Optional[float] = None,
+                     workload: str = "interactive_inference"):
     """Phase 2 Step 9  stream from the configured EVA Server Local machine over
     the OpenAI-compatible SSE contract (stream=true). Yields assistant content
     deltas (strings); the caller frames them into the app's existing SSE events.
@@ -597,40 +616,46 @@ def stream_eva_local(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
     machine_key = _eva_local_machine_key(cfg["machine"])
     max_tokens = min(max_tokens, _eva_local_max_tokens())
     client = _eva_local_client(cfg["base_url"])
-    kwargs = _messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature)
-    kwargs["stream"] = True
-    # Step 12: one health record per stream  success when it completes having
-    # produced content, EMPTY_RESPONSE when it completes having produced none,
-    # and a classify_error code when it raises (before or mid-stream). Failure
-    # is still re-raised, so the caller's error event and the no-failover /
-    # no-cloud-fallback rule are unchanged.
-    t0 = time.time()
-    produced = False
-    try:
-        stream = client.chat.completions.create(**kwargs)
-        for chunk in stream:
-            choices = getattr(chunk, "choices", None) or []
-            if not choices:
-                continue                   # role/finish/keepalive frames carry no content
-            delta = getattr(choices[0], "delta", None)
-            content = getattr(delta, "content", None) if delta is not None else None
-            if content:
-                produced = True
-                yield content
-    except Exception as exc:
-        print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
-        _code = classify_error(exc)
-        _ms = int((time.time() - t0) * 1000)
-        _record_health(machine_key, ok=False, code=_code, latency_ms=_ms)
-        record("eva_local", ok=False, code=_code, latency_ms=_ms)
-        raise
-    latency_ms = int((time.time() - t0) * 1000)
-    if produced:
-        _record_health(machine_key, ok=True, latency_ms=latency_ms)
-        record("eva_local", ok=True, latency_ms=latency_ms)
-    else:
-        _record_health(machine_key, ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
-        record("eva_local", ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
+    from src.deep_learning.gpu_coordinator import gpu_resource_reservation
+    with gpu_resource_reservation(workload=workload):
+        kwargs = _messages_with_optional_temperature(cfg["model"], messages, max_tokens, temperature)
+        kwargs["stream"] = True
+        # Step 12: one health record per stream  success when it completes having
+        # produced content, EMPTY_RESPONSE when it completes having produced none,
+        # and a classify_error code when it raises (before or mid-stream). Failure
+        # is still re-raised, so the caller's error event and the no-failover /
+        # no-cloud-fallback rule are unchanged.
+        t0 = time.time()
+        produced = False
+        try:
+            stream = client.chat.completions.create(**kwargs)
+            for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue                   # role/finish/keepalive frames carry no content
+                delta = getattr(choices[0], "delta", None)
+                content = getattr(delta, "content", None) if delta is not None else None
+                if content:
+                    produced = True
+                    yield content
+        except Exception as exc:
+            from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+            if isinstance(exc, GPUReservationTimeout):
+                # Reservation failed before contacting the streaming endpoint.
+                raise
+            print(f"[EVA LOCAL RAW ERROR] {type(exc).__name__}: {exc}")
+            _code = classify_error(exc)
+            _ms = int((time.time() - t0) * 1000)
+            _record_health(machine_key, ok=False, code=_code, latency_ms=_ms)
+            record("eva_local", ok=False, code=_code, latency_ms=_ms)
+            raise
+        latency_ms = int((time.time() - t0) * 1000)
+        if produced:
+            _record_health(machine_key, ok=True, latency_ms=latency_ms)
+            record("eva_local", ok=True, latency_ms=latency_ms)
+        else:
+            _record_health(machine_key, ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
+            record("eva_local", ok=False, code="EMPTY_RESPONSE", latency_ms=latency_ms)
 
 
 
@@ -647,13 +672,18 @@ _ADAPTERS: Dict[str, Callable[[List[Dict[str, str]], str, int, Optional[float]],
 #  Dispatch / failover / cascade 
 def dispatch(pid: str, messages: List[Dict[str, str]], *,
              model: Optional[str] = None, max_tokens: int = 1024,
-             temperature: Optional[float] = None) -> str:
+             temperature: Optional[float] = None,
+             gpu_workload: Optional[str] = None) -> str:
     """Call ONE provider. Pure like the ML service's _dispatch: it raises on a
     provider error and returns the text (possibly "") on success. It does not
     record health  the caller that owns the loop does that."""
     if pid not in _ADAPTERS:
         raise RuntimeError(f"unknown provider {pid}")
     model = model or PROVIDER_SPECS[pid]["model"]
+    if gpu_workload is not None and pid in {"local", "eva_local"}:
+        return _ADAPTERS[pid](
+            messages, model, max_tokens, temperature, workload=gpu_workload
+        )
     return _ADAPTERS[pid](messages, model, max_tokens, temperature)
 
 
@@ -730,14 +760,23 @@ def _eva_local_client(base_url: str):
     kwargs: Dict[str, Any] = {"api_key": "eva-local", "base_url": base_url,
                               "max_retries": 0}
     try:
-        import httpx
-        kwargs["timeout"] = httpx.Timeout(_eva_local_request_timeout_s(),
-                                          connect=_eva_local_connect_timeout_s())
-    except Exception:
-        # httpx ships with the openai SDK; if it is somehow absent, keep the
-        # SDK's own timeout rather than clamping generation to the connect budget.
+        # OpenAI SDK 3.x imports its transport as httpx2; older SDKs
+        # expose httpx. Use the module actually imported by the SDK so the
+        # Timeout instance matches the transport's expected class.
+        sdk_transport = getattr(openai._base_client, "httpx2", None)
+        if sdk_transport is None:
+            sdk_transport = openai._base_client.httpx
+        local_timeout = sdk_transport.Timeout(
+            _eva_local_request_timeout_s(),
+            connect=_eva_local_connect_timeout_s(),
+        )
+        kwargs["timeout"] = local_timeout
+    except (AttributeError, ImportError):
+        # Preserve the SDK default only if its transport module is unavailable.
         pass
-    return openai.OpenAI(**kwargs)
+    client = openai.OpenAI(**kwargs)
+    return client
+    return client
 
 
 def _eva_local_cooldown_s() -> float:
@@ -805,7 +844,8 @@ def failover_chain(order: Optional[List[str]] = None) -> List[Tuple[str, str]]:
 
 def complete(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
              temperature: Optional[float] = None,
-             order: Optional[List[str]] = None) -> ProviderResult:
+             order: Optional[List[str]] = None,
+             gpu_workload: Optional[str] = None) -> ProviderResult:
     """Walk the failover chain and return the first non-empty answer.
 
     An empty response counts as a failure and moves to the next provider  the
@@ -819,8 +859,15 @@ def complete(messages: List[Dict[str, str]], *, max_tokens: int = 1024,
         t0 = time.time()
         try:
             text = dispatch(pid, messages, model=model,
-                            max_tokens=max_tokens, temperature=temperature)
+                            max_tokens=max_tokens, temperature=temperature,
+                            gpu_workload=gpu_workload)
         except Exception as exc:
+            # A GPU queue timeout means the model server was never contacted.
+            # It is an admission failure, not provider health telemetry; surface
+            # it to the caller instead of tripping local-provider breakers.
+            from src.deep_learning.gpu_coordinator import GPUReservationTimeout
+            if isinstance(exc, GPUReservationTimeout):
+                raise
             code = classify_error(exc)
             record(pid, ok=False, code=code, latency_ms=int((time.time() - t0) * 1000))
             errors.append(f"{pid}: {code}")
