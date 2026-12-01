@@ -55,12 +55,9 @@ def _archive_payload_hmac(payload: str) -> str:
 
 
 def _connect():
-    # Validate before SQLite can create, read, or modify the configured database.
-    # This blocks symlink/junction destinations for every standard V2 access path.
+    # Route every standard V2 connection through the path-identity recheck.
     destination_path = _validated_memory_destination_path()
-    conn = sqlite3.connect(destination_path)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return _connect_memory_destination(destination_path)
 
 
 def _path_has_symlink_or_junction(path: Path) -> bool:
@@ -121,15 +118,21 @@ def _connect_memory_destination(path: Path, *, readonly=False):
     validated = _validated_memory_destination_path()
     if validated != Path(path):
         raise ValueError("Memory destination changed before SQLite connection")
-    before = _memory_destination_identity(validated)
+    before = (
+        _memory_destination_identity(validated)
+        if validated.exists()
+        else None
+    )
     if readonly:
+        if before is None:
+            raise ValueError("Memory destination does not exist for read-only access")
         conn = sqlite3.connect(validated.as_uri() + "?mode=ro", uri=True)
     else:
         conn = sqlite3.connect(validated)
     try:
         after_path = _validated_memory_destination_path()
         after = _memory_destination_identity(after_path)
-        if after_path != validated or before != after:
+        if after_path != validated or (before is not None and before != after):
             raise ValueError("Memory destination changed while opening SQLite")
     except Exception:
         conn.close()
