@@ -7316,12 +7316,22 @@ async def list_documents(workspace_id: Optional[str] = None, current_user: str =
 # Memory  (protected)
 # ______________________________________________
 
-def _require_memory_owner(requested_user_id: str, authenticated_user: str) -> None:
-    """Require authenticated callers to access only their own Memory V2 data."""
+def _require_user_owner(requested_user_id: str, authenticated_user: str) -> None:
+    """Require an authenticated caller to access only their own user-scoped data."""
     if not authenticated_user or authenticated_user == "anonymous":
         raise HTTPException(status_code=401, detail="Authentication required")
     if not requested_user_id or requested_user_id != authenticated_user:
-        raise HTTPException(status_code=403, detail="Memory access denied")
+        raise HTTPException(status_code=403, detail="User data access denied")
+
+
+def _require_memory_owner(requested_user_id: str, authenticated_user: str) -> None:
+    """Require authenticated callers to access only their own Memory V2 data."""
+    try:
+        _require_user_owner(requested_user_id, authenticated_user)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="Memory access denied")
+        raise
 
 
 @app.get("/memory")
@@ -7743,6 +7753,7 @@ def _require_agent_os():
 
 @app.get("/agent-os/dashboard")
 async def agent_os_dashboard(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
+    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, **get_agent_os_dashboard(user_id)}
 
@@ -7753,12 +7764,14 @@ async def agent_os_tasks(
     status: str = "",
     current_user: str = Depends(get_optional_user),
 ):
+    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, "tasks": list_agent_os_tasks(user_id, status=status)}
 
 
 @app.post("/agent-os/tasks")
 async def agent_os_create_task(req: AgentOSTaskRequest, current_user: str = Depends(get_optional_user)):
+    _require_user_owner(req.user_id, current_user)
     _require_agent_os()
     result = run_agent_os_task(
         user_id=req.user_id,
@@ -7781,18 +7794,21 @@ async def agent_os_create_task(req: AgentOSTaskRequest, current_user: str = Depe
 
 @app.get("/agent-os/history")
 async def agent_os_history(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
+    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, "history": list_agent_os_history(user_id)}
 
 
 @app.get("/agent-os/schedules")
 async def agent_os_schedules(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
+    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, "schedules": list_agent_os_schedules(user_id)}
 
 
 @app.post("/agent-os/schedules")
 async def agent_os_create_schedule(req: AgentOSScheduleRequest, current_user: str = Depends(get_optional_user)):
+    _require_user_owner(req.user_id, current_user)
     _require_agent_os()
     schedule = create_agent_os_schedule(
         user_id=req.user_id,
@@ -7813,6 +7829,7 @@ async def agent_os_marketplace(current_user: str = Depends(get_optional_user)):
 
 @app.get("/agent-os/report")
 async def agent_os_report(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
+    _require_user_owner(user_id, current_user)
     _require_agent_os()
     saved = save_agent_os_report(user_id=user_id, fmt="md")
     _log_analytics(
@@ -7831,6 +7848,7 @@ async def agent_os_report_download(
     format: str = "md",
     current_user: str = Depends(get_optional_user),
 ):
+    _require_user_owner(user_id, current_user)
     _require_agent_os()
     saved = save_agent_os_report(user_id=user_id, fmt=format)
     path = Path(saved["path"])
