@@ -7394,11 +7394,11 @@ async def validate_memory_endpoint(
     req: MemoryV2ValidateRequest,
     current_user: str = Depends(get_optional_user),
 ):
+    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
-    _require_memory_owner(req.user_id, current_user)
     if req.validation_status != "user_confirmed":
         raise HTTPException(
             status_code=403,
@@ -7441,11 +7441,11 @@ async def supersede_memory_endpoint(
     req: MemoryV2SupersedeRequest,
     current_user: str = Depends(get_optional_user),
 ):
+    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
-    _require_memory_owner(req.user_id, current_user)
     superseded = manager.supersede_memory(
         req.user_id,
         memory_id,
@@ -7596,11 +7596,11 @@ async def list_memory_v2(
     memory_type: str = "",
     current_user: str = Depends(get_optional_user),
 ):
+    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
 
-    _require_memory_owner(user_id, current_user)
     memories = manager.list_memories(user_id, memory_type=memory_type, limit=200)
     search_results = manager.retrieve_items(user_id, q, limit=8) if q else []
     return {
