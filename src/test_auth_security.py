@@ -112,3 +112,20 @@ def test_optional_user_has_only_one_definition():
     assert len(definitions) == 1, (
         f"Expected one get_optional_user definition, found {len(definitions)}"
     )
+
+
+@pytest.mark.parametrize(
+    ("requested_user", "authenticated_user", "expected_status"),
+    [
+        ("user-a", "anonymous", 401),
+        ("user-a", "user-b", 403),
+        ("", "user-a", 403),
+    ],
+)
+def test_memory_owner_guard_rejects_anonymous_and_cross_user_access(
+    app_module, requested_user, authenticated_user, expected_status
+):
+    with pytest.raises(app_module.HTTPException) as exc:
+        app_module._require_memory_owner(requested_user, authenticated_user)
+
+    assert exc.value.status_code == expected_status
