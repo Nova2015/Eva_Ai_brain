@@ -556,3 +556,61 @@ def test_memory_destination_replacement_during_sqlite_open_is_rejected(
         "WHERE type='table' AND name='conversation_messages'"
     ).fetchone() is None
     verify.close()
+
+
+@pytest.mark.parametrize("operation", ["preview", "migrate"])
+def test_legacy_source_replacement_during_sqlite_open_is_rejected(
+    tmp_path, monkeypatch, operation
+):
+    from memory import memory_store as store
+
+    source = tmp_path / "legacy-race-source.db"
+    displaced = tmp_path / "original-legacy-source.db"
+    replacement = tmp_path / "replacement-legacy-source.db"
+    destination = tmp_path / "memory-race-destination.db"
+    _create_legacy_database(
+        source,
+        rows=[("user-a", "user", "original source row", "2026-10-01T10:00:00")],
+    )
+    _create_legacy_database(
+        replacement,
+        rows=[("user-a", "user", "replacement row must not be read", "2026-10-02T10:00:00")],
+    )
+    monkeypatch.setattr(store, "DB_PATH", destination)
+
+    original_connect = store.sqlite3.connect
+    swapped = False
+
+    def replace_source_before_open(database, *args, **kwargs):
+        nonlocal swapped
+        if not swapped and str(database).startswith(source.as_uri()):
+            swapped = True
+            source.rename(displaced)
+            replacement.rename(source)
+        return original_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(store.sqlite3, "connect", replace_source_before_open)
+
+    with pytest.raises(ValueError, match="Legacy source changed while opening SQLite"):
+        if operation == "preview":
+            store.preview_legacy_data(source_db_path=source)
+        else:
+            store.migrate_legacy_data(source_db_path=source, dry_run=False)
+
+    assert swapped is True
+    assert displaced.exists()
+    assert source.exists()
+    # The replacement source remains unchanged; the connection was rejected
+    # before any legacy rows could be copied into the V2 destination.
+    verify = original_connect(source)
+    assert verify.execute(
+        "SELECT content FROM conversations WHERE user_id = 'user-a'"
+    ).fetchone()[0] == "replacement row must not be read"
+    verify.close()
+    if destination.exists():
+        destination_conn = original_connect(destination)
+        if operation == "migrate":
+            assert destination_conn.execute(
+                "SELECT COUNT(*) FROM conversation_messages"
+            ).fetchone()[0] == 0
+        destination_conn.close()
