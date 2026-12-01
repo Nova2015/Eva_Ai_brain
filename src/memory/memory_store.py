@@ -1212,18 +1212,24 @@ def get_history(user_id: str, last_n: int = 6) -> list[dict]:
             if legacy_path == destination_path:
                 legacy_conn = conn
             else:
-                legacy_conn = _connect_legacy_source(legacy_path)
-            legacy_table = legacy_conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations'"
-            ).fetchone()
-            if legacy_table:
-                combined.extend(
-                    (row["timestamp"], 0, row["id"], row["role"], row["content"])
-                    for row in legacy_conn.execute(
-                        "SELECT id, role, content, timestamp FROM conversations WHERE user_id = ?",
-                        (user_id,),
-                    ).fetchall()
-                )
+                # A replaced or otherwise unsafe legacy source must not break
+                # V2 reads; fail closed by omitting legacy read-through.
+                try:
+                    legacy_conn = _connect_legacy_source(legacy_path)
+                except (OSError, ValueError):
+                    legacy_conn = None
+            if legacy_conn is not None:
+                legacy_table = legacy_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations'"
+                ).fetchone()
+                if legacy_table:
+                    combined.extend(
+                        (row["timestamp"], 0, row["id"], row["role"], row["content"])
+                        for row in legacy_conn.execute(
+                            "SELECT id, role, content, timestamp FROM conversations WHERE user_id = ?",
+                            (user_id,),
+                        ).fetchall()
+                    )
 
         # Migration copies preserve timestamps. Suppress only the matching
         # number of legacy rows, not every row with the same message identity:
@@ -1289,24 +1295,29 @@ def get_facts(user_id: str) -> dict:
             (user_id,),
         ).fetchone()
         if legacy_path is not None and legacy_path != destination_path and legacy_path.is_file():
-            legacy_conn = _connect_legacy_source(legacy_path)
             try:
-                table = legacy_conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_facts'"
-                ).fetchone()
-                if table:
-                    legacy_row = legacy_conn.execute(
-                        "SELECT facts FROM user_facts WHERE user_id = ?", (user_id,)
+                legacy_conn = _connect_legacy_source(legacy_path)
+            except (OSError, ValueError):
+                # Keep V2 facts available while refusing an unsafe legacy source.
+                legacy_conn = None
+            if legacy_conn is not None:
+                try:
+                    table = legacy_conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_facts'"
                     ).fetchone()
-                    if legacy_row:
-                        try:
-                            legacy_value = json.loads(legacy_row["facts"])
-                            if isinstance(legacy_value, dict):
-                                result.update(legacy_value)
-                        except (TypeError, ValueError):
-                            pass
-            finally:
-                legacy_conn.close()
+                    if table:
+                        legacy_row = legacy_conn.execute(
+                            "SELECT facts FROM user_facts WHERE user_id = ?", (user_id,)
+                        ).fetchone()
+                        if legacy_row:
+                            try:
+                                legacy_value = json.loads(legacy_row["facts"])
+                                if isinstance(legacy_value, dict):
+                                    result.update(legacy_value)
+                            except (TypeError, ValueError):
+                                pass
+                finally:
+                    legacy_conn.close()
         if row:
             try:
                 v2_value = json.loads(row["facts"])
