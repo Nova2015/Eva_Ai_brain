@@ -757,3 +757,73 @@ def test_memory_v2_rejects_symlinked_destination_before_sqlite_access(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='memories'"
     ).fetchone() is None
     verify.close()
+
+
+@pytest.mark.parametrize("reader", ["history", "facts"])
+def test_memory_read_through_rejects_legacy_replacement_during_open(
+    tmp_path, monkeypatch, reader
+):
+    import json
+    import sqlite3
+    from memory import memory_store as store
+
+    source = tmp_path / "legacy-read-through.db"
+    displaced = tmp_path / "original-legacy-read-through.db"
+    replacement = tmp_path / "replacement-legacy-read-through.db"
+    destination = tmp_path / "memory-v2-read-through.db"
+
+    def create_legacy(path, message, fact):
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "CREATE TABLE conversations (id INTEGER PRIMARY KEY, user_id TEXT, role TEXT, content TEXT, timestamp TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO conversations VALUES (1, 'user-a', 'user', ?, '2026-01-01')",
+            (message,),
+        )
+        conn.execute(
+            "CREATE TABLE user_facts (user_id TEXT PRIMARY KEY, facts TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO user_facts VALUES (?, ?, ?)",
+            ("user-a", json.dumps({"private_fact": fact}), "2026-01-01"),
+        )
+        conn.commit()
+        conn.close()
+
+    create_legacy(source, "original private message", "original secret")
+    create_legacy(replacement, "replacement private message", "replacement secret")
+    monkeypatch.setattr(store, "LEGACY_DB_PATH", source)
+    monkeypatch.setattr(store, "DB_PATH", destination)
+
+    original_connect = store.sqlite3.connect
+    swapped = False
+
+    def replace_source_before_open(database, *args, **kwargs):
+        nonlocal swapped
+        if not swapped and str(database).startswith(source.as_uri()):
+            swapped = True
+            source.rename(displaced)
+            replacement.rename(source)
+        return original_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(store.sqlite3, "connect", replace_source_before_open)
+
+    if reader == "history":
+        assert store.get_history("user-a") == []
+    else:
+        assert store.get_facts("user-a") == {}
+
+    assert swapped is True
+    assert displaced.exists()
+    assert source.exists()
+    verify = original_connect(source)
+    if reader == "history":
+        assert verify.execute(
+            "SELECT content FROM conversations WHERE user_id='user-a'"
+        ).fetchone()[0] == "replacement private message"
+    else:
+        assert json.loads(verify.execute(
+            "SELECT facts FROM user_facts WHERE user_id='user-a'"
+        ).fetchone()[0]) == {"private_fact": "replacement secret"}
+    verify.close()
