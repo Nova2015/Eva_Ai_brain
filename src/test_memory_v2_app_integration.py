@@ -311,30 +311,56 @@ def test_memory_archive_listing_and_purge_routes_require_owner_and_confirmation(
     assert '@app.delete("/memory-v2/archives/{archive_id}")' in source
 
 def test_memory_routes_authorize_before_initializing_memory_storage():
-    """Rejected callers must not trigger Memory V2 storage initialization."""
+    """Every user Memory route must authorize before manager/storage initialization."""
     tree = _app_tree()
-    route_names = {
-        "validate_memory_endpoint",
-        "supersede_memory_endpoint",
-        "list_memory_v2",
-    }
-    functions = {
-        node.name: node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name in route_names
-    }
-    assert set(functions) == route_names
+    memory_routes = []
 
-    for name, function in functions.items():
-        calls = [
-            node for node in ast.walk(function)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id in {"_require_memory_owner", "get_memory_v2"}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+
+        route_paths = []
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call):
+                continue
+            if not isinstance(decorator.func, ast.Attribute):
+                continue
+            if not isinstance(decorator.func.value, ast.Name) or decorator.func.value.id != "app":
+                continue
+            if decorator.args and isinstance(decorator.args[0], ast.Constant):
+                route_paths.append(decorator.args[0].value)
+
+        protected_paths = [
+            path for path in route_paths
+            if isinstance(path, str)
+            and (path.startswith("/memory") or path.startswith("/memory-v2"))
+            and not path.startswith("/admin/")
         ]
-        owner_checks = [node.lineno for node in calls if node.func.id == "_require_memory_owner"]
-        manager_calls = [node.lineno for node in calls if node.func.id == "get_memory_v2"]
-        assert owner_checks and manager_calls, name
-        assert min(owner_checks) < min(manager_calls), (
-            f"{name} initializes memory storage before checking ownership"
-        )
+        if not protected_paths:
+            continue
+
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id in {"_require_memory_owner", "get_memory_v2"}
+        ]
+        owner_checks = [call.lineno for call in calls if call.func.id == "_require_memory_owner"]
+        manager_calls = [call.lineno for call in calls if call.func.id == "get_memory_v2"]
+        memory_routes.append((node.name, protected_paths, owner_checks, manager_calls))
+
+    assert memory_routes, "Expected user-facing Memory routes to be discovered"
+    missing_owner = [
+        (name, paths) for name, paths, owners, _ in memory_routes if not owners
+    ]
+    assert not missing_owner, f"Memory routes missing ownership checks: {missing_owner}"
+
+    initialized_before_auth = [
+        (name, paths)
+        for name, paths, owners, managers in memory_routes
+        if managers and min(owners) >= min(managers)
+    ]
+    assert not initialized_before_auth, (
+        "Memory routes initialize storage before checking ownership: "
+        f"{initialized_before_auth}"
+    )
