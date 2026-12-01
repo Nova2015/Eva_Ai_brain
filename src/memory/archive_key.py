@@ -114,7 +114,11 @@ def _validate_posix_directory(directory: Path) -> None:
 
 def _read_existing(path: Path) -> bytes:
     _reject_link_components(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -159,7 +163,13 @@ def load_or_create_archive_key(path: str | os.PathLike | None = None) -> bytes:
 
     key = secrets.token_bytes(KEY_BYTES)
     stored = _windows_protect(key) if os.name == "nt" else key
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(target, flags, 0o600)
     except FileExistsError:
