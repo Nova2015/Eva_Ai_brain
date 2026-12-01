@@ -180,3 +180,71 @@ def test_user_scoped_agent_os_routes_enforce_owner_scope():
     assert protected_routes
     missing = [(name, paths) for name, paths, guarded in protected_routes if not guarded]
     assert not missing, f"Agent OS user routes missing owner checks: {missing}"
+
+
+@pytest.mark.parametrize(
+    ("module_name", "operation"),
+    [
+        ("src.security.auth_guard", "create"),
+        ("src.security.jwt_guard", "generate"),
+    ],
+)
+def test_legacy_jwt_modules_fail_closed_without_secret(
+    monkeypatch, module_name, operation
+):
+    import importlib
+
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    module = importlib.import_module(module_name)
+
+    with pytest.raises(RuntimeError, match="SECRET_KEY is not set"):
+        if operation == "create":
+            module.create_access_token({"sub": "test-user"})
+        else:
+            module.JWTGuard().generate_token("test-user")
+
+
+@pytest.mark.parametrize("module_name", [
+    "src.security.auth_guard",
+    "src.security.jwt_guard",
+])
+def test_legacy_jwt_modules_use_environment_secret(monkeypatch, module_name):
+    import importlib
+
+    secret = "test-only-secret-value-with-more-than-32-characters"
+    monkeypatch.setenv("SECRET_KEY", secret)
+    module = importlib.import_module(module_name)
+
+    if module_name.endswith("auth_guard"):
+        token = module.create_access_token({"sub": "test-user"})
+        result = module.verify_token(token)
+        assert result["valid"] is True
+        assert result["payload"]["sub"] == "test-user"
+    else:
+        guard = module.JWTGuard()
+        token = guard.generate_token("test-user")
+        result = guard.verify_token(token)
+        assert result["valid"] is True
+        assert result["data"]["user_id"] == "test-user"
+
+
+def test_legacy_jwt_modules_contain_no_hardcoded_secret_assignments():
+    import ast
+
+    for relative_path in (
+        "security/auth_guard.py",
+        "security/jwt_guard.py",
+    ):
+        path = os.path.join(HERE, relative_path)
+        with open(path, encoding="utf-8-sig") as f:
+            tree = ast.parse(f.read())
+
+        assignments = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "SECRET_KEY"
+                for target in node.targets
+            )
+        ]
+        assert not assignments, f"Hardcoded SECRET_KEY assignment in {relative_path}"
