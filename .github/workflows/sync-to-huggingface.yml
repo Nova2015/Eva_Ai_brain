@@ -16,19 +16,15 @@ jobs:
       - name: Checkout GitHub repo
         uses: actions/checkout@v4
 
-      - name: Report missing Hugging Face token
-        if: ${{ secrets.HF_TOKEN == '' }}
-        run: echo "::notice::Hugging Face sync skipped because the HF_TOKEN repository secret is not configured."
-
-      - name: Install Hugging Face Hub
-        if: ${{ secrets.HF_TOKEN != '' }}
-        run: |
-          python -m pip install --upgrade pip
-          pip install -U huggingface_hub
-
-      - name: Upload backend to Hugging Face Space
-        if: ${{ secrets.HF_TOKEN != '' }}
+      - name: Sync backend to Hugging Face Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::notice::Hugging Face sync skipped because the HF_TOKEN repository secret is not configured."
+            exit 0
+          fi
+
+          python -m pip install --upgrade pip
+          pip install -U huggingface_hub
           hf upload keshav1212/eva-ml-service ./eva-ml-service . --repo-type=space
