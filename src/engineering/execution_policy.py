@@ -392,3 +392,106 @@ def stage_gmsh_job(
     except Exception:
         shutil.rmtree(job_root, ignore_errors=True)
         raise
+
+
+
+_MAX_GMSH_OUTPUT_BYTES = 512 * 1024 * 1024
+
+
+def validate_gmsh_output(
+    output_directory: str | os.PathLike[str],
+    output_filename: str,
+) -> dict[str, int | str]:
+    """Validate a non-empty ASCII Gmsh 2.2 mesh before it can be accepted."""
+    if not isinstance(output_filename, str) or not _ARTIFACT_NAME.fullmatch(output_filename):
+        raise ValueError("Gmsh output filename is invalid")
+    if not output_filename.lower().endswith(".msh"):
+        raise ValueError("Gmsh output must use the .msh extension")
+    directory = Path(output_directory).expanduser()
+    if directory.is_symlink():
+        raise ValueError("Gmsh output directory must not be a symlink")
+    directory = directory.resolve(strict=True)
+    if not directory.is_dir():
+        raise ValueError("Gmsh output path must be a directory")
+    output_path = directory / output_filename
+    if output_path.is_symlink() or not output_path.is_file():
+        raise ValueError("Gmsh output must be a regular non-symlink file")
+    size = output_path.stat().st_size
+    if size <= 0 or size > _MAX_GMSH_OUTPUT_BYTES:
+        raise ValueError("Gmsh output is empty or exceeds the 512 MiB validation limit")
+
+    def read_ascii_line(stream) -> str:
+        raw = stream.readline(1024 * 1024 + 1)
+        if not raw or len(raw) > 1024 * 1024:
+            raise ValueError("Gmsh output contains a missing or oversized record")
+        try:
+            return raw.decode("ascii").strip()
+        except UnicodeDecodeError as exc:
+            raise ValueError("Gmsh output must be ASCII MSH 2.2") from exc
+
+    with output_path.open("rb") as stream:
+        if read_ascii_line(stream) != "$MeshFormat":
+            raise ValueError("Gmsh output is missing the MSH format header")
+        format_fields = read_ascii_line(stream).split()
+        if format_fields != ["2.2", "0", "8"]:
+            raise ValueError("Gmsh output must be ASCII MSH 2.2 with 8-byte reals")
+        if read_ascii_line(stream) != "$EndMeshFormat":
+            raise ValueError("Gmsh output has an invalid format header terminator")
+        if read_ascii_line(stream) != "$Nodes":
+            raise ValueError("Gmsh output is missing its Nodes section")
+        try:
+            node_count = int(read_ascii_line(stream))
+        except ValueError as exc:
+            raise ValueError("Gmsh output has an invalid node count") from exc
+        if node_count <= 0 or node_count > 50_000_000:
+            raise ValueError("Gmsh output node count is outside supported limits")
+        for _ in range(node_count):
+            fields = read_ascii_line(stream).split()
+            if len(fields) != 4:
+                raise ValueError("Gmsh output contains a malformed node record")
+            try:
+                int(fields[0])
+                coordinates = [float(value) for value in fields[1:]]
+            except ValueError as exc:
+                raise ValueError("Gmsh output contains a non-numeric node record") from exc
+            if not all(math.isfinite(value) for value in coordinates):
+                raise ValueError("Gmsh output contains non-finite node coordinates")
+        if read_ascii_line(stream) != "$EndNodes":
+            raise ValueError("Gmsh output Nodes section is incomplete")
+        if read_ascii_line(stream) != "$Elements":
+            raise ValueError("Gmsh output is missing its Elements section")
+        try:
+            element_count = int(read_ascii_line(stream))
+        except ValueError as exc:
+            raise ValueError("Gmsh output has an invalid element count") from exc
+        if element_count <= 0 or element_count > 100_000_000:
+            raise ValueError("Gmsh output element count is outside supported limits")
+        for _ in range(element_count):
+            fields = read_ascii_line(stream).split()
+            if len(fields) < 5:
+                raise ValueError("Gmsh output contains a malformed element record")
+            try:
+                int(fields[0])
+                element_type = int(fields[1])
+                tag_count = int(fields[2])
+                if element_type <= 0 or tag_count < 0 or len(fields) < 3 + tag_count + 1:
+                    raise ValueError
+                node_ids = [int(value) for value in fields[3 + tag_count:]]
+            except ValueError as exc:
+                raise ValueError("Gmsh output contains an invalid element record") from exc
+            if not node_ids or any(node_id <= 0 for node_id in node_ids):
+                raise ValueError("Gmsh output element has invalid node references")
+        if read_ascii_line(stream) != "$EndElements":
+            raise ValueError("Gmsh output Elements section is incomplete")
+        if any(line.strip() for line in stream):
+            raise ValueError("Gmsh output contains unexpected trailing sections")
+
+    return {
+        "path": str(output_path),
+        "size_bytes": size,
+        "sha256": sha256_file(output_path),
+        "node_count": node_count,
+        "element_count": element_count,
+        "format": "msh-2.2-ascii",
+        "status": "validated",
+    }
