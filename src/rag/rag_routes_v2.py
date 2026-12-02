@@ -64,9 +64,9 @@ except ImportError:
     )
 
 try:
-    from ..data_governance import approve_content_revision, approve_deletion, archive_record, authorize_data_action, get_record, list_audit_events, list_reconciliation_events, record_governance_event, record_reconciliation_event, recover_location, request_deletion, restore_record, sha256_file, validate_and_register_import, list_quarantine_audit, list_quarantined, release_quarantined
+    from ..data_governance import approve_content_revision, get_record, list_audit_events, list_reconciliation_events, record_governance_event, record_reconciliation_event, register_import, recover_location, sha256_file
 except ImportError:
-    from data_governance import approve_content_revision, approve_deletion, archive_record, authorize_data_action, get_record, list_audit_events, list_reconciliation_events, record_governance_event, record_reconciliation_event, recover_location, request_deletion, restore_record, sha256_file, validate_and_register_import, list_quarantine_audit, list_quarantined, release_quarantined
+    from data_governance import approve_content_revision, get_record, list_audit_events, list_reconciliation_events, record_governance_event, record_reconciliation_event, register_import, recover_location, sha256_file
 
 try:
     import upload_policy
@@ -174,11 +174,7 @@ def _run_upload_job(job_id: str, filename: str, tmp_file: str, size_bytes: int, 
             stored_path = Path(existing_document_path).expanduser().resolve(strict=True)
             if not stored_path.is_file():
                 raise FileNotFoundError("Governed source file is missing; retry cannot proceed")
-            data_record = get_record(
-                existing_data_id,
-                owner_id=user_id,
-                workspace_id=effective_workspace_id(workspace_id, user_id),
-            )
+            data_record = get_record(existing_data_id)
             if not data_record:
                 raise ValueError("Governance record for retry source was not found")
             expected_workspace = effective_workspace_id(workspace_id, user_id)
@@ -191,7 +187,7 @@ def _run_upload_job(job_id: str, filename: str, tmp_file: str, size_bytes: int, 
             stored_path = PERSISTENT_DOCUMENT_DIR / f"{uuid.uuid4().hex}{ext}"
             shutil.copy2(tmp_path, stored_path)
             try:
-                data_record = _register_validated_import(
+                data_record = register_import(
                     stored_path,
                     source="rag_upload",
                     owner_id=user_id or "anonymous",
@@ -344,22 +340,6 @@ class GraphExtractionRequest(BaseModel):
     max_chunks: int = 12
 
 
-class DeletionRequest(BaseModel):
-    reason: str
-    workspace_id: Optional[str] = None
-
-
-class DeletionApprovalRequest(BaseModel):
-    approved: bool
-    workspace_id: Optional[str] = None
-
-
-class QuarantineReleaseRequest(BaseModel):
-    approved: bool
-    workspace_id: Optional[str] = None
-    classification: str = "internal"
-
-
 class GraphEntityCandidate(BaseModel):
     name: str
     entity_type: str
@@ -406,18 +386,9 @@ def _normalized_evidence_text(value: str) -> str:
     return re.sub(r"\\s+", " ", (value or "").strip()).casefold()
 
 
-def _register_validated_import(file_path: str | os.PathLike[str], **kwargs):
-    result = validate_and_register_import(file_path, **kwargs)
-    if not result.get("ok"):
-        quarantine_id = result.get("quarantine", {}).get("quarantine_id", "unknown")
-        issues = "; ".join(result.get("validation", {}).get("issues", []))
-        raise ValueError(f"Import quarantined as {quarantine_id}: {issues}")
-    return result["record"]
-
-
 def _load_current_governed_text(data_id: str, user_id: str, workspace_id: str):
-    record = get_record(data_id, owner_id=user_id, workspace_id=workspace_id)
-    if not record:
+    record = get_record(data_id)
+    if not record or record.get("owner_id") != user_id or record.get("workspace_id") != workspace_id:
         raise HTTPException(status_code=404, detail="Governed source not found")
     source_path = Path(record.get("file_path") or "")
     if not source_path.is_file():
@@ -438,10 +409,6 @@ async def rag_graph_extract(req: GraphExtractionRequest, user_id: str = Depends(
     """Run opt-in local-only extraction and store source-backed proposals for review."""
     _require_authenticated_user(user_id)
     workspace_id = effective_workspace_id(req.workspace_id, user_id)
-    if not authorize_data_action(
-        req.data_id, actor_id=user_id, workspace_id=workspace_id, action="execute"
-    ):
-        raise HTTPException(status_code=404, detail="Governed data item not found")
     if not 1 <= req.max_chunks <= 24:
         raise HTTPException(status_code=400, detail="max_chunks must be between 1 and 24")
     record, source_text = _load_current_governed_text(req.data_id, user_id, workspace_id)
@@ -790,7 +757,7 @@ async def rag_ingest_url(req: IngestURLRequest, user_id: str = Depends(get_user_
         stored_path = web_source_dir / f"{uuid.uuid4().hex}.txt"
         stored_path.write_text(extracted_text, encoding="utf-8")
         try:
-            data_record = _register_validated_import(
+            data_record = register_import(
                 stored_path,
                 source="rag_url_ingest",
                 owner_id=user_id,
@@ -841,9 +808,6 @@ async def rag_ingest_url(req: IngestURLRequest, user_id: str = Depends(get_user_
         }
     except HTTPException:
         raise
-    except ValueError as exc:
-        logger.warning("URL ingest candidate quarantined or rejected: %s", exc)
-        raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:
         logger.error("URL ingest failed: %s", exc)
         raise HTTPException(status_code=500, detail="URL ingestion failed")
@@ -873,9 +837,11 @@ async def rag_retry_upload_job(job_id: str, user_id: str = Depends(get_user_id))
     document_path = original.get("document_path")
     if not data_id or not document_path:
         raise HTTPException(status_code=409, detail="This job has no retained governed source; upload the file again")
+    data_record = get_record(data_id)
+    if not data_record or data_record.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Governed retry source not found")
     workspace_id = original.get("workspace_id") or "default"
-    data_record = get_record(data_id, owner_id=user_id, workspace_id=workspace_id)
-    if not data_record:
+    if data_record.get("workspace_id") != workspace_id:
         raise HTTPException(status_code=404, detail="Governed retry source not found")
     source_path = Path(document_path).expanduser()
     if not source_path.is_file() or source_path.resolve() != Path(data_record["file_path"]).resolve():
@@ -1013,12 +979,8 @@ async def rag_reconciliation_repair(
         raise HTTPException(status_code=400, detail="Explicit approval is required before repair")
 
     workspace_id = effective_workspace_id(req.workspace_id, user_id)
-    if not authorize_data_action(
-        req.data_id, actor_id=user_id, workspace_id=workspace_id, action="execute"
-    ):
-        raise HTTPException(status_code=404, detail="Governed data item not found")
-    record = get_record(req.data_id, owner_id=user_id, workspace_id=workspace_id)
-    if not record:
+    record = get_record(req.data_id)
+    if not record or record.get("owner_id") != user_id or record.get("workspace_id") != workspace_id:
         raise HTTPException(status_code=404, detail="Governed data item not found")
 
     report = reconcile_data_sources(user_id, workspace_id=workspace_id)
@@ -1184,169 +1146,15 @@ async def rag_governed_document_audit(
     if user_id == "anonymous":
         raise HTTPException(status_code=401, detail="Authentication required to view data audit history")
     namespace = effective_workspace_id(workspace_id, user_id)
-    try:
-        events = list_audit_events(data_id, owner_id=user_id, workspace_id=namespace)
-    except KeyError:
+    record = get_record(data_id)
+    if not record or record.get("owner_id") != user_id or record.get("workspace_id") != namespace:
         raise HTTPException(status_code=404, detail="Governed data item not found")
     return {
         "ok": True,
         "data_id": data_id,
         "workspace_id": namespace,
-        "events": events,
+        "events": list_audit_events(data_id),
     }
-
-
-@router.get("/quarantine")
-async def rag_list_quarantined(
-    workspace_id: Optional[str] = None,
-    user_id: str = Depends(get_user_id),
-):
-    if user_id == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required to view quarantine")
-    namespace = effective_workspace_id(workspace_id, user_id)
-    return {
-        "ok": True,
-        "workspace_id": namespace,
-        "items": list_quarantined(owner_id=user_id, workspace_id=namespace),
-    }
-
-
-@router.get("/quarantine/{quarantine_id}/audit")
-async def rag_quarantine_audit(
-    quarantine_id: str,
-    workspace_id: Optional[str] = None,
-    user_id: str = Depends(get_user_id),
-):
-    if user_id == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required to view quarantine audit")
-    namespace = effective_workspace_id(workspace_id, user_id)
-    try:
-        events = list_quarantine_audit(
-            quarantine_id, owner_id=user_id, workspace_id=namespace
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Quarantine item not found")
-    return {"ok": True, "quarantine_id": quarantine_id,
-            "workspace_id": namespace, "events": events}
-
-
-@router.post("/quarantine/{quarantine_id}/release")
-async def rag_release_quarantined(
-    quarantine_id: str,
-    req: QuarantineReleaseRequest,
-    user_id: str = Depends(get_user_id),
-):
-    if user_id == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required to release quarantine")
-    namespace = effective_workspace_id(req.workspace_id, user_id)
-    try:
-        result = release_quarantined(
-            quarantine_id,
-            owner_id=user_id,
-            workspace_id=namespace,
-            actor_id=user_id,
-            approved=req.approved,
-            classification=req.classification,
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Quarantine item not found")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    return {
-        "ok": True,
-        "quarantine_id": quarantine_id,
-        "data_id": result["data_id"],
-        "workspace_id": namespace,
-        "status": result["status"],
-        "quarantine_file_retained": True,
-    }
-
-
-@router.post("/documents/{data_id}/archive")
-async def rag_archive_governed_document(
-    data_id: str,
-    workspace_id: Optional[str] = None,
-    user_id: str = Depends(get_user_id),
-):
-    if user_id == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required to archive governed data")
-    namespace = effective_workspace_id(workspace_id, user_id)
-    try:
-        record = archive_record(
-            data_id, owner_id=user_id, workspace_id=namespace, actor_id=user_id
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Governed data item not found")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    return {"ok": True, "data_id": data_id, "workspace_id": namespace,
-            "lifecycle_status": record["lifecycle_status"], "source_file_deleted": False}
-
-
-@router.post("/documents/{data_id}/restore")
-async def rag_restore_governed_document(
-    data_id: str,
-    workspace_id: Optional[str] = None,
-    user_id: str = Depends(get_user_id),
-):
-    if user_id == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required to restore governed data")
-    namespace = effective_workspace_id(workspace_id, user_id)
-    try:
-        record = restore_record(
-            data_id, owner_id=user_id, workspace_id=namespace, actor_id=user_id
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Governed data item not found")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    return {"ok": True, "data_id": data_id, "workspace_id": namespace,
-            "lifecycle_status": record["lifecycle_status"]}
-
-
-@router.post("/documents/{data_id}/deletion-request")
-async def rag_request_governed_deletion(
-    data_id: str,
-    req: DeletionRequest,
-    user_id: str = Depends(get_user_id),
-):
-    if user_id == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required to request deletion")
-    namespace = effective_workspace_id(req.workspace_id, user_id)
-    try:
-        record = request_deletion(
-            data_id, owner_id=user_id, workspace_id=namespace,
-            actor_id=user_id, reason=req.reason,
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Governed data item not found")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    return {"ok": True, "data_id": data_id, "workspace_id": namespace,
-            "lifecycle_status": record["lifecycle_status"], "source_file_deleted": False}
-
-
-@router.post("/documents/{data_id}/deletion-approval")
-async def rag_approve_governed_deletion(
-    data_id: str,
-    req: DeletionApprovalRequest,
-    user_id: str = Depends(get_user_id),
-):
-    if user_id == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required to approve deletion")
-    namespace = effective_workspace_id(req.workspace_id, user_id)
-    try:
-        record = approve_deletion(
-            data_id, owner_id=user_id, workspace_id=namespace,
-            actor_id=user_id, approved=req.approved,
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Governed data item not found")
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    return {"ok": True, "data_id": data_id, "workspace_id": namespace,
-            "lifecycle_status": record["lifecycle_status"],
-            "source_file_deleted": False, "physical_deletion_performed": False}
 
 
 @router.get("/reconciliation")

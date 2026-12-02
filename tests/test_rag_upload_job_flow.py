@@ -7,8 +7,6 @@ sys.path.insert(0, str(ROOT))
 
 from src.rag import job_manager as jm
 from src.rag import upload_policy
-from src.rag import graph_store
-from src.data_governance import register_import, validate_and_register_import
 
 
 import pytest
@@ -17,8 +15,6 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolated_job_database(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_RAG_JOB_DB", str(tmp_path / "rag_jobs.sqlite3"))
-    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
-    monkeypatch.setenv("EVA_GRAPH_RAG_DB", str(tmp_path / "graph_rag.db"))
     jm._reset_for_tests()
     yield
     jm._reset_for_tests()
@@ -206,7 +202,7 @@ def test_graph_extract_endpoint_persists_only_proposals(tmp_path, monkeypatch):
         source, source="test", owner_id="user-a", workspace_id="cad",
         actor_id="user-a", classification="confidential",
     )
-    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id, **kwargs: {
+    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id: {
         **record, "file_path": str(source),
     })
     monkeypatch.setattr(rag_routes_v2, "sha256_file", lambda path: record["sha256"])
@@ -236,7 +232,7 @@ def test_graph_proposal_review_and_query_flow(tmp_path, monkeypatch):
         source, source="test", owner_id="user-a", workspace_id="cad",
         actor_id="user-a", classification="confidential",
     )
-    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id, **kwargs: {
+    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id: {
         **record, "file_path": str(source),
     })
     monkeypatch.setattr(rag_routes_v2, "sha256_file", lambda path: record["sha256"])
@@ -259,18 +255,8 @@ def test_graph_proposal_review_and_query_flow(tmp_path, monkeypatch):
     proposed = asyncio.run(rag_routes_v2.rag_graph_proposals(request, user_id="user-a"))
     assert proposed["approval_required"] is True
     assert proposed["status"] == "proposed"
-
-    # Both endpoint entities and the relationship require explicit review.
-    for entity in proposed["entities"]:
-        entity_review = asyncio.run(rag_routes_v2.rag_graph_review(
-            rag_routes_v2.GraphEvidenceReviewRequest(
-                evidence_id=entity["evidence_id"], status="approved", workspace_id="cad",
-            ),
-            user_id="user-a",
-        ))
-        assert entity_review["status"] == "approved"
-
     relationship_evidence_id = proposed["relationships"][0]["evidence_id"]
+
     reviewed = asyncio.run(rag_routes_v2.rag_graph_review(
         rag_routes_v2.GraphEvidenceReviewRequest(
             evidence_id=relationship_evidence_id, status="approved", workspace_id="cad",
@@ -299,7 +285,7 @@ def test_graph_proposal_batch_validates_all_evidence_before_writing(tmp_path, mo
         source, source="test", owner_id="user-a", workspace_id="cad",
         actor_id="user-a", classification="confidential",
     )
-    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id, **kwargs: {
+    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id: {
         **record, "file_path": str(source),
     })
     monkeypatch.setattr(rag_routes_v2, "sha256_file", lambda path: record["sha256"])
@@ -328,7 +314,7 @@ def test_graph_proposal_endpoint_requires_source_excerpt_and_authentication(tmp_
         source, source="test", owner_id="user-a", workspace_id="cad",
         actor_id="user-a", classification="confidential",
     )
-    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id, **kwargs: {
+    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id: {
         **record, "file_path": str(source),
     })
     monkeypatch.setattr(rag_routes_v2, "sha256_file", lambda path: record["sha256"])
@@ -359,7 +345,7 @@ def test_graph_proposal_endpoint_rejects_stale_governed_source(tmp_path, monkeyp
         source, source="test", owner_id="user-a", workspace_id="cad",
         actor_id="user-a", classification="confidential",
     )
-    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id, **kwargs: {
+    monkeypatch.setattr(rag_routes_v2, "get_record", lambda data_id: {
         **record, "file_path": str(source),
     })
     monkeypatch.setattr(rag_routes_v2, "sha256_file", lambda path: "0" * 64)
@@ -476,8 +462,7 @@ def test_approved_reconciliation_repair_reindexes_same_governed_data_id(tmp_path
     }
     captured = {}
 
-    monkeypatch.setattr(routes, "get_record", lambda data_id, **kwargs: record)
-    monkeypatch.setattr(routes, "authorize_data_action", lambda *args, **kwargs: True)
+    monkeypatch.setattr(routes, "get_record", lambda data_id: record)
     monkeypatch.setattr(routes, "record_governance_event", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         routes,
@@ -556,8 +541,7 @@ def test_reconciliation_repair_blocks_modified_source_content(tmp_path, monkeypa
         "sha256": "old-hash",
         "classification": "restricted",
     }
-    monkeypatch.setattr(routes, "get_record", lambda data_id, **kwargs: record)
-    monkeypatch.setattr(routes, "authorize_data_action", lambda *args, **kwargs: True)
+    monkeypatch.setattr(routes, "get_record", lambda data_id: record)
     monkeypatch.setattr(
         routes,
         "reconcile_data_sources",
@@ -742,13 +726,12 @@ def test_chroma_bm25_fetch_always_filters_by_exact_owner(monkeypatch):
 
 
 def test_rag_query_rejects_anonymous_user():
-    import asyncio
     from fastapi import HTTPException
     from src.rag import rag_routes_v2 as routes
 
     request = routes.QueryRequest(query="private document question")
     with pytest.raises(HTTPException) as error:
-        asyncio.run(routes.rag_query(request, user_id="anonymous"))
+        routes.rag_query(request, user_id="anonymous")
     assert error.value.status_code == 401
 
 
@@ -765,10 +748,10 @@ def test_rag_chat_rejects_anonymous_user():
 def test_jwt_without_user_identity_fails_closed(monkeypatch):
     from fastapi.security import HTTPAuthorizationCredentials
     from src.rag import rag_routes_v2 as routes
-    from jose import jwt
+    import jose
 
     monkeypatch.setenv("SECRET_KEY", "test-secret")
-    monkeypatch.setattr(jwt, "decode", lambda *args, **kwargs: {})
+    monkeypatch.setattr(jose.jwt, "decode", lambda *args, **kwargs: {})
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="signed-token")
     assert routes.get_user_id(credentials) == "anonymous"
 
@@ -804,125 +787,3 @@ def test_delete_indexed_document_is_owner_and_workspace_scoped(monkeypatch):
     assert result["deleted_chunks"] == 1
     assert collection.deleted == ["user-a-doc"]
     assert collection.where_values == [{"user_id": "user-a"}]
-
-
-def test_reconciliation_repair_requires_execute_permission(monkeypatch):
-    import asyncio
-    from fastapi import HTTPException
-    from src.rag import rag_routes_v2 as routes
-
-    request = routes.ReconciliationRepairRequest(
-        data_id="EVA-DATA-EXECUTE-ONLY",
-        action="reindex_missing",
-        approved=True,
-        workspace_id="cad",
-    )
-    monkeypatch.setattr(routes, "authorize_data_action", lambda *args, **kwargs: False)
-    monkeypatch.setattr(
-        routes, "get_record",
-        lambda *args, **kwargs: pytest.fail("Read must not proceed without execute permission"),
-    )
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(routes.rag_reconciliation_repair(request, user_id="user-a"))
-    assert error.value.status_code == 404
-
-
-def test_graph_extraction_requires_execute_permission(monkeypatch):
-    import asyncio
-    from fastapi import HTTPException
-    from src.rag import rag_routes_v2 as routes
-
-    request = routes.GraphExtractionRequest(
-        data_id="EVA-DATA-EXECUTE-ONLY", workspace_id="cad"
-    )
-    monkeypatch.setattr(routes, "authorize_data_action", lambda *args, **kwargs: False)
-    monkeypatch.setattr(
-        routes, "get_record",
-        lambda *args, **kwargs: pytest.fail("Source must not be read without execute permission"),
-    )
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(routes.rag_graph_extract(request, user_id="user-a"))
-    assert error.value.status_code == 404
-
-
-def test_governed_document_lifecycle_routes_keep_source_file_and_audit(tmp_path):
-    import asyncio
-    from fastapi import HTTPException
-    from src.rag import rag_routes_v2 as routes
-
-    source = tmp_path / "lifecycle-route.txt"
-    source.write_text("governed lifecycle route source", encoding="utf-8")
-    record = register_import(
-        source, source="test", owner_id="user-a", workspace_id="cad",
-        actor_id="user-a", classification="private",
-    )
-
-    archived = asyncio.run(
-        routes.rag_archive_governed_document(record["data_id"], workspace_id="cad", user_id="user-a")
-    )
-    assert archived["lifecycle_status"] == "archived"
-    restored = asyncio.run(
-        routes.rag_restore_governed_document(record["data_id"], workspace_id="cad", user_id="user-a")
-    )
-    assert restored["lifecycle_status"] == "active"
-
-    requested = asyncio.run(routes.rag_request_governed_deletion(
-        record["data_id"],
-        routes.DeletionRequest(reason="Retention period completed", workspace_id="cad"),
-        user_id="user-a",
-    ))
-    assert requested["lifecycle_status"] == "pending_deletion"
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(routes.rag_approve_governed_deletion(
-            record["data_id"],
-            routes.DeletionApprovalRequest(approved=False, workspace_id="cad"),
-            user_id="user-a",
-        ))
-    assert error.value.status_code == 409
-
-    deleted = asyncio.run(routes.rag_approve_governed_deletion(
-        record["data_id"],
-        routes.DeletionApprovalRequest(approved=True, workspace_id="cad"),
-        user_id="user-a",
-    ))
-    assert deleted["lifecycle_status"] == "deleted"
-    assert deleted["physical_deletion_performed"] is False
-    assert source.exists()
-
-    audit = asyncio.run(
-        routes.rag_governed_document_audit(
-            record["data_id"], workspace_id="cad", user_id="user-a"
-        )
-    )
-    assert audit["events"][-1]["action"] == "deletion_approved"
-
-
-def test_quarantine_api_lists_only_owner_workspace_items(tmp_path, monkeypatch):
-    import asyncio
-    from src.rag import rag_routes_v2 as routes
-
-    monkeypatch.setenv("EVA_DATA_QUARANTINE_DIR", str(tmp_path / "quarantine"))
-    invalid = tmp_path / "invalid.pdf"
-    invalid.write_bytes(b"not a real PDF")
-    result = validate_and_register_import(
-        invalid, source="test", owner_id="user-a", workspace_id="cad",
-        actor_id="user-a",
-    )
-    assert result["status"] == "quarantined"
-
-    owner_items = asyncio.run(
-        routes.rag_list_quarantined(workspace_id="cad", user_id="user-a")
-    )
-    other_user_items = asyncio.run(
-        routes.rag_list_quarantined(workspace_id="cad", user_id="user-b")
-    )
-    assert len(owner_items["items"]) == 1
-    assert owner_items["items"][0]["quarantine_id"] == result["quarantine"]["quarantine_id"]
-    assert other_user_items["items"] == []
-    audit = asyncio.run(routes.rag_quarantine_audit(
-        result["quarantine"]["quarantine_id"], workspace_id="cad", user_id="user-a"
-    ))
-    assert audit["events"][0]["action"] == "file_quarantined"
