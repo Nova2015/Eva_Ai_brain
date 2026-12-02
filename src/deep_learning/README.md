@@ -7,7 +7,7 @@ This package is an independent learning subsystem. It does not replace or mutate
 Configure with environment variables:
 
 - `EVA_DL_TRAINING_MODE=automatic`
-- `EVA_DL_ENVIRONMENT=local-cloud`
+- `EVA_DL_ENVIRONMENT=local` (local-first default; cloud execution remains disabled unless explicitly configured, and no cloud worker is implemented)
 - `EVA_DL_COMPUTE=auto`
 - `EVA_DL_CLOUD_ENABLED=false` (safe default; no cloud worker is implemented yet)
 - `EVA_DL_REGISTRY_DB` (optional SQLite registry path)
