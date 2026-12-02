@@ -275,6 +275,7 @@ except Exception as _cog_imp_err:
     COGNITIVE_DRIVER_AVAILABLE = False
     print(f"cognitive engine not available: {_cog_imp_err}")
 
+try:
     from spoken_text import to_spoken
     SPOKEN_TEXT_AVAILABLE = True
 except Exception as _sp_imp_err:
