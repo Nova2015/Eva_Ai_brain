@@ -35,17 +35,17 @@ def test_gmsh_script_requires_governed_step_and_creates_reviewable_script(tmp_pa
     assert manifest["status"] == "prepared_for_review"
     assert manifest["mesh_generation_performed"] is False
     assert manifest["source_data_id"] == record["data_id"]
-    governed_script = get_record(
-        manifest["script_data_id"], owner_id="owner-1", workspace_id="cad"
-    )
+    governed_script = get_record(manifest["script_data_id"])
+    assert governed_script["owner_id"] == "owner-1"
+    assert governed_script["workspace_id"] == "cad"
     assert governed_script["sha256"] == manifest["sha256"]
-    assert governed_script["classification"] == "ip"
+    assert governed_script["classification"] == "confidential"
     assert "SetFactory(" in script
     assert "Merge " in script
     assert "Mesh.MshFileVersion = 2.2;" in script
     assert "Mesh 3;" in script
     assert manifest["mesh_output_path"].endswith(".msh")
-    events = list_audit_events(record["data_id"], owner_id="owner-1", workspace_id="cad")
+    events = list_audit_events(record["data_id"])
     assert events[-1]["action"] == "gmsh_mesh_script_prepared"
 
 
