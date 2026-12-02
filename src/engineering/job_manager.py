@@ -238,9 +238,12 @@ def create_job(
             data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
         ):
             raise PermissionError("Execute permission is required for the governed source")
-        source_record = get_record(
-            data_id, owner_id=owner_id, workspace_id=workspace_id
-        )
+        source_record = get_record(data_id)
+        if source_record is not None and (
+            source_record.get("owner_id") != owner_id
+            or source_record.get("workspace_id") != workspace_id
+        ):
+            raise PermissionError("Governed source is outside the requested owner/workspace scope")
         if source_record is None:
             raise KeyError(f"Unknown governed Data ID: {data_id}")
         source_classification = source_record["classification"]
