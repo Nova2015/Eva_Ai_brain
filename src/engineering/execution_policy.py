@@ -14,7 +14,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ..data_governance import authorize_data_action, get_record, sha256_file
+from ..data_governance import (
+    authorize_data_action, get_record, record_governance_event, sha256_file,
+)
 from . import tool_registry
 
 
@@ -113,6 +115,12 @@ def approve_execution(
              owner_id, workspace_id, actor_id),
         )
         conn.commit()
+    record_governance_event(
+        artifact_data_id, "cad_execution_approval_granted",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "tool_id": tool_id,
+                 "artifact_sha256": record["sha256"]},
+    )
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
@@ -168,6 +176,12 @@ def consume_execution_approval(
             conn.rollback()
             raise PermissionError("Execution approval was concurrently consumed")
         conn.commit()
+    record_governance_event(
+        artifact_data_id, "cad_execution_approval_consumed",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "tool_id": tool_id,
+                 "artifact_sha256": record["sha256"]},
+    )
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
