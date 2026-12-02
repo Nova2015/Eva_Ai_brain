@@ -312,7 +312,7 @@ def build_freecad_macro(
         generated_record = register_import(
             macro_path, source="engineering_generated:freecad_macro",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            classification="ip",
+            classification="confidential",
         )
     except Exception:
         macro_path.unlink(missing_ok=True)
