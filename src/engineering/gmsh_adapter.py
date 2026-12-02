@@ -75,9 +75,11 @@ def build_gmsh_mesh_script(
     ):
         raise PermissionError("Execute permission is required for the governed CAD input")
 
-    record = get_record(data_id, owner_id=owner_id, workspace_id=workspace_id)
+    record = get_record(data_id)
     if record is None:
         raise KeyError(f"Governed Data ID not found: {data_id}")
+    if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
+        raise PermissionError("Governed STEP input is outside the requested owner/workspace scope")
     geometry_path = Path(record["file_path"]).expanduser().resolve(strict=True)
     if not geometry_path.is_file():
         raise ValueError("Governed STEP geometry is not a regular file")
@@ -139,7 +141,7 @@ def build_gmsh_mesh_script(
             owner_id=owner_id,
             workspace_id=workspace_id,
             actor_id=actor_id,
-            classification="ip",
+            classification="confidential",
         )
     except Exception:
         script_path.unlink(missing_ok=True)
