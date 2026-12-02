@@ -38,13 +38,11 @@ def test_blender_script_generation_is_approved_and_preserves_existing_scene(tmp_
     assert manifest["status"] == "prepared_for_review"
     assert manifest["execution_performed"] is False
     assert manifest["machine_start_allowed"] is False
-    governed_script = get_record(
-        manifest["script_data_id"], owner_id="owner-1", workspace_id="cad"
-    )
+    governed_script = get_record(manifest["script_data_id"])
+    assert governed_script["owner_id"] == "owner-1"
+    assert governed_script["workspace_id"] == "cad"
     assert governed_script["sha256"] == manifest["sha256"]
-    events = list_audit_events(
-        manifest["script_data_id"], owner_id="owner-1", workspace_id="cad"
-    )
+    events = list_audit_events(manifest["script_data_id"])
     assert events[-1]["action"] == "blender_script_prepared"
     assert manifest["created_by"] == "owner-1"
     assert hashlib.sha256(script_text.encode("utf-8")).hexdigest() == manifest["sha256"]
