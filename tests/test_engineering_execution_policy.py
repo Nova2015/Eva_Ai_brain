@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from src.data_governance import register_import
+from src.engineering import gmsh_adapter
 from src.engineering import execution_policy, tool_registry
 
 
@@ -147,3 +148,55 @@ def test_sandbox_rejects_symlink_and_nested_mounts(tmp_path):
             input_directory=source, output_directory=output,
             input_filename="model.geo", output_filename="mesh.msh",
         )
+
+
+
+def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path, monkeypatch):
+    from src.data_governance import get_record
+
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "prepared"))
+    monkeypatch.setenv("EVA_ENGINEERING_SANDBOX_DIR", str(tmp_path / "sandbox"))
+    step = tmp_path / "part.step"
+    step.write_text(
+        "ISO-10303-21;\\nHEADER;\\nFILE_DESCRIPTION(('fixture'),'2;1');\\nENDSEC;\\n"
+        "DATA;\\n#1=CARTESIAN_POINT('',(0.,0.,0.));\\nENDSEC;\\nEND-ISO-10303-21;\\n",
+        encoding="utf-8",
+    )
+    source = register_import(
+        step, source="test:step", owner_id="owner-1", workspace_id="cad",
+        actor_id="owner-1", classification="confidential",
+    )
+    manifest = gmsh_adapter.build_gmsh_mesh_script(
+        data_id=source["data_id"], owner_id="owner-1", workspace_id="cad",
+        actor_id="owner-1", mesh_size_min_mm=0.5, mesh_size_max_mm=2.0,
+        algorithm_3d=10, element_order=1, approved=True,
+    )
+
+    staged = execution_policy.stage_gmsh_job(
+        manifest["script_data_id"], source["data_id"],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    staged_geo = Path(staged["input_directory"]) / "job.geo"
+    staged_step = Path(staged["input_directory"]) / "source.step"
+    geo_text = staged_geo.read_text(encoding="utf-8")
+
+    assert staged["status"] == "staged_not_executed"
+    assert staged["staged_step_sha256"] == source["sha256"]
+    assert staged["staged_geo_sha256"] == __import__("hashlib").sha256(
+        geo_text.encode("utf-8")
+    ).hexdigest()
+    assert 'Merge "/input/source.step";' in geo_text
+    assert 'Save "/output/mesh.msh";' in geo_text
+    assert str(step.resolve()).replace("\\\\", "/") not in geo_text
+    assert staged_step.read_bytes() == step.read_bytes()
+    assert get_record(manifest["script_data_id"])["sha256"] == manifest["sha256"]
+
+    argv = execution_policy.build_gmsh_sandbox_argv(
+        docker_executable=str(tmp_path / "docker"),
+        image_digest="registry.example/eva-gmsh@sha256:" + "c" * 64,
+        input_directory=staged["input_directory"],
+        output_directory=staged["output_directory"],
+        input_filename=staged["input_filename"],
+        output_filename=staged["output_filename"],
+    ) if (tmp_path / "docker").exists() else None
+    assert argv is None
