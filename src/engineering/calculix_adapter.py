@@ -262,7 +262,7 @@ def build_calculix_static_deck(
             owner_id=owner_id,
             workspace_id=workspace_id,
             actor_id=actor_id,
-            classification="ip",
+            classification="confidential",
         )
     except Exception:
         deck_path.unlink(missing_ok=True)
