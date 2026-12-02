@@ -205,3 +205,55 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
     assert "/input/job.geo" in argv
     assert "/output/mesh.msh" in argv
     assert "--network=none" in argv
+
+
+
+def test_gmsh_output_validator_accepts_ascii_msh22_and_returns_hash(tmp_path):
+    mesh = tmp_path / "mesh.msh"
+    mesh.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        "$Nodes\n4\n1 0 0 0\n2 1 0 0\n3 0 1 0\n4 0 0 1\n$EndNodes\n"
+        "$Elements\n1\n1 4 2 0 1 1 2 3 4\n$EndElements\n",
+        encoding="ascii",
+    )
+    result = execution_policy.validate_gmsh_output(tmp_path, "mesh.msh")
+    assert result["status"] == "validated"
+    assert result["format"] == "msh-2.2-ascii"
+    assert result["node_count"] == 4
+    assert result["element_count"] == 1
+    assert result["sha256"] == hashlib.sha256(mesh.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("contents", [
+    "",
+    "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n",
+    "$MeshFormat\n2.2 1 8\n$EndMeshFormat\n",
+    "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n0\n",
+])
+def test_gmsh_output_validator_rejects_empty_unsupported_or_incomplete_mesh(tmp_path, contents):
+    (tmp_path / "bad.msh").write_text(contents, encoding="ascii")
+    with pytest.raises(ValueError):
+        execution_policy.validate_gmsh_output(tmp_path, "bad.msh")
+
+
+def test_gmsh_output_validator_rejects_non_finite_coordinates(tmp_path):
+    (tmp_path / "bad.msh").write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        "$Nodes\n1\n1 nan 0 0\n$EndNodes\n"
+        "$Elements\n1\n1 4 0 1 1 1 1\n$EndElements\n",
+        encoding="ascii",
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        execution_policy.validate_gmsh_output(tmp_path, "bad.msh")
+
+
+def test_gmsh_output_validator_rejects_symlink_output(tmp_path):
+    target = tmp_path / "real.msh"
+    target.write_text("not a mesh", encoding="ascii")
+    link = tmp_path / "mesh.msh"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is not permitted on this platform")
+    with pytest.raises(ValueError, match="non-symlink"):
+        execution_policy.validate_gmsh_output(tmp_path, "mesh.msh")
