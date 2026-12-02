@@ -73,6 +73,36 @@ def test_commercial_tool_requires_explicit_license_confirmation(tmp_path, monkey
     assert enabled["license_confirmed"] is True
 
 
+def test_tool_resolution_rejects_executable_modified_after_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    executable = tmp_path / "gmsh-stub.exe"
+    executable.write_text("trusted executable", encoding="utf-8")
+    tool_registry.validate_tool_installation(
+        "gmsh", executable_path=str(executable), actor_id="owner-1"
+    )
+    tool_registry.set_tool_enabled("gmsh", enabled=True, actor_id="owner-1", approved=True)
+    executable.write_text("replaced executable", encoding="utf-8")
+    with pytest.raises(PermissionError, match="identity changed"):
+        tool_registry.resolve_tool("gmsh")
+
+
+def test_tool_validation_rejects_symlink_executable(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    target = tmp_path / "real-gmsh.exe"
+    target.write_text("trusted executable", encoding="utf-8")
+    link = tmp_path / "gmsh-link.exe"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is not permitted on this platform")
+    with pytest.raises(ValueError, match="must not be a symlink"):
+        tool_registry.validate_tool_installation(
+            "gmsh", executable_path=str(link), actor_id="owner-1"
+        )
+
+
 def test_tool_resolution_fails_if_executable_disappears(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     tool_registry.list_tools()
