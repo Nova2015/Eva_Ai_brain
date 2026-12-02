@@ -121,6 +121,8 @@ async def auto_generate_cad(req: AutoGenerateRequest, background_tasks: Backgrou
             "status": "generating",
             "message": "CAD generation started. Files will be ready shortly.",
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -346,6 +348,8 @@ async def batch_generate(
     Useful for multi-part assemblies
     """
     try:
+        if len(job_id) > 110:
+            raise HTTPException(status_code=400, detail="job_id is too long for batch generation")
         job_dir = _safe_job_directory(job_id, create=True)
         job_dir.mkdir(parents=True, exist_ok=True)
 
@@ -367,6 +371,8 @@ async def batch_generate(
             "status": "generating",
             "message": f"Generating {len(descriptions)} CAD files...",
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -410,8 +416,8 @@ async def check_generation_status(job_id: str):
         }
 
     # Check for result
-    result_file = job_dir / "generation_result.json"
-    error_file = job_dir / "generation_error.json"
+    result_file = _safe_job_file(job_id, "generation_result.json")
+    error_file = _safe_job_file(job_id, "generation_error.json")
 
     if result_file.exists():
         result = json.loads(result_file.read_text())
