@@ -142,7 +142,7 @@ def test_job_creation_requires_execute_permission_for_governed_data(tmp_path, mo
         record["data_id"],
         {"read": ["owner-1", "reviewer-1"], "write": ["owner-1"],
          "execute": [], "delete": []},
-        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        actor_id="owner-1",
     )
     with pytest.raises(PermissionError, match="Execute permission"):
         job_manager.create_job(
@@ -282,7 +282,7 @@ def test_engineering_job_cannot_downgrade_governed_source_classification(tmp_pat
     source.write_text("sensitive engineering input", encoding="utf-8")
     record = register_import(
         source, source="test", owner_id="owner-1", workspace_id="cad",
-        actor_id="owner-1", classification="sensitive",
+        actor_id="owner-1", classification="restricted",
     )
     base = dict(
         job_type="fea_solve", tool_id="freecad", owner_id="owner-1",
