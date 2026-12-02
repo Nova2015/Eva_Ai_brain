@@ -1,0 +1,39 @@
+﻿# Secrets and local configuration
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Runtime data and databases
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+uploads/
+tmp/
+temp_*/
+
+# Models and generated artifacts
+*.pt
+*.pth
+*.onnx
+*.gguf
+*.safetensors
+*.pkl
+*.pickle
+training_runs/
+
+# Local backups
+*.bak
+*.backup*
+*.before-*
