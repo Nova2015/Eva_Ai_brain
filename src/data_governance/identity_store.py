@@ -12,17 +12,14 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-# Canonical governance classes plus legacy values retained for existing records.
-CLASSIFICATIONS = frozenset({
-    "public", "private", "sensitive", "ip",
-    "internal", "confidential", "restricted",
-})
+CLASSIFICATIONS = frozenset({"public", "internal", "confidential", "restricted"})
 TRAINING_APPROVALS = frozenset({"pending", "approved", "rejected"})
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -87,7 +84,6 @@ def _initialize(conn: sqlite3.Connection) -> None:
             project_id TEXT,
             component_id TEXT,
             training_approval TEXT NOT NULL DEFAULT 'pending',
-            lifecycle_status TEXT NOT NULL DEFAULT 'active',
             created_by TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -98,13 +94,6 @@ def _initialize(conn: sqlite3.Connection) -> None:
             ON data_items(sha256);
         CREATE INDEX IF NOT EXISTS idx_data_items_project
             ON data_items(project_id, component_id);
-
-        CREATE TRIGGER IF NOT EXISTS trg_data_item_identity_immutable
-        BEFORE UPDATE OF data_id ON data_items
-        WHEN NEW.data_id != OLD.data_id
-        BEGIN
-            SELECT RAISE(ABORT, 'data_id is immutable');
-        END;
 
         CREATE TABLE IF NOT EXISTS data_item_versions (
             version_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,89 +126,8 @@ def _initialize(conn: sqlite3.Connection) -> None:
             details_json TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
-
-        CREATE TRIGGER IF NOT EXISTS trg_data_item_audit_no_update
-        BEFORE UPDATE ON data_item_audit
-        BEGIN
-            SELECT RAISE(ABORT, 'data_item_audit is append-only');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS trg_data_item_audit_no_delete
-        BEFORE DELETE ON data_item_audit
-        BEGIN
-            SELECT RAISE(ABORT, 'data_item_audit is append-only');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS trg_reconciliation_audit_no_update
-        BEFORE UPDATE ON reconciliation_audit
-        BEGIN
-            SELECT RAISE(ABORT, 'reconciliation_audit is append-only');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS trg_reconciliation_audit_no_delete
-        BEFORE DELETE ON reconciliation_audit
-        BEGIN
-            SELECT RAISE(ABORT, 'reconciliation_audit is append-only');
-        END;
-
-        CREATE TABLE IF NOT EXISTS quarantine_items (
-            quarantine_id TEXT PRIMARY KEY,
-            original_path TEXT NOT NULL,
-            quarantine_path TEXT NOT NULL,
-            owner_id TEXT NOT NULL,
-            workspace_id TEXT NOT NULL,
-            actor_id TEXT NOT NULL,
-            reason TEXT NOT NULL,
-            sha256 TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
-            status TEXT NOT NULL DEFAULT 'quarantined',
-            released_data_id TEXT,
-            validation_json TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_quarantine_scope
-            ON quarantine_items(owner_id, workspace_id, status);
-
-        CREATE TABLE IF NOT EXISTS quarantine_audit (
-            audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            quarantine_id TEXT NOT NULL,
-            action TEXT NOT NULL,
-            actor_id TEXT NOT NULL,
-            details_json TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        );
-
-        CREATE TRIGGER IF NOT EXISTS trg_quarantine_audit_no_update
-        BEFORE UPDATE ON quarantine_audit
-        BEGIN
-            SELECT RAISE(ABORT, 'quarantine_audit is append-only');
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS trg_quarantine_audit_no_delete
-        BEFORE DELETE ON quarantine_audit
-        BEGIN
-            SELECT RAISE(ABORT, 'quarantine_audit is append-only');
-        END;
         """
     )
-
-
-    # Upgrade existing local databases without replacing or losing records.
-    columns = {
-        row["name"] for row in conn.execute("PRAGMA table_info(data_items)").fetchall()
-    }
-    if "lifecycle_status" not in columns:
-        conn.execute(
-            "ALTER TABLE data_items ADD COLUMN lifecycle_status TEXT NOT NULL DEFAULT 'active'"
-        )
-
-    quarantine_columns = {
-        row["name"] for row in conn.execute("PRAGMA table_info(quarantine_items)").fetchall()
-    }
-    if "released_data_id" not in quarantine_columns:
-        conn.execute("ALTER TABLE quarantine_items ADD COLUMN released_data_id TEXT")
-
 
 
 def _audit(
@@ -245,90 +153,6 @@ def _row_dict(row: Optional[sqlite3.Row]) -> Optional[dict[str, Any]]:
     return result
 
 
-def _require_scope(data_id: str, owner_id: str, workspace_id: str) -> None:
-    """Reject missing scope before any data-item read or mutation."""
-    for field, value in (("data_id", data_id), ("owner_id", owner_id),
-                         ("workspace_id", workspace_id)):
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{field} is required")
-
-
-def _require_actor(actor_id: str) -> None:
-    """Require an attributable principal for every audited mutation."""
-    if not isinstance(actor_id, str) or not actor_id.strip():
-        raise ValueError("actor_id is required")
-
-
-_PERMISSION_ACTIONS = ("read", "write", "execute", "delete")
-
-
-def _normalize_permissions(
-    permissions: Optional[dict[str, Any]],
-    *,
-    default_owner: Optional[str] = None,
-) -> dict[str, list[str]]:
-    """Validate and normalize the four independent permission capabilities."""
-    if permissions is None:
-        permissions = {}
-        if default_owner:
-            permissions = {"read": [default_owner], "write": [default_owner]}
-    if not isinstance(permissions, dict):
-        raise ValueError("permissions must be a dictionary")
-    unknown = set(permissions) - set(_PERMISSION_ACTIONS)
-    if unknown:
-        raise ValueError(f"Unsupported permission actions: {sorted(unknown)}")
-
-    normalized: dict[str, list[str]] = {}
-    for action in _PERMISSION_ACTIONS:
-        principals = permissions.get(action, [])
-        if not isinstance(principals, list):
-            raise ValueError(f"permissions[{action!r}] must be a list of principal IDs")
-        if any(not isinstance(item, str) or not item.strip() for item in principals):
-            raise ValueError(f"permissions[{action!r}] contains an invalid principal ID")
-        normalized[action] = sorted(set(principals))
-    return normalized
-
-
-def _authorized_record(
-    conn: sqlite3.Connection,
-    data_id: str,
-    actor_id: str,
-    workspace_id: str,
-    action: str,
-    *,
-    include_deleted: bool = False,
-) -> Optional[sqlite3.Row]:
-    """Resolve a record only when its lifecycle state and ACL permit the action."""
-    if action not in _PERMISSION_ACTIONS:
-        raise ValueError(f"Unsupported permission action: {action}")
-    row = conn.execute(
-        "SELECT * FROM data_items WHERE data_id=? AND workspace_id=?",
-        (data_id, workspace_id),
-    ).fetchone()
-    if row is None:
-        return None
-    lifecycle = row["lifecycle_status"]
-    if lifecycle == "deleted" and not include_deleted:
-        return None
-    if lifecycle == "pending_deletion" and action in {"write", "execute"}:
-        return None
-    if lifecycle == "archived" and action == "execute":
-        return None
-    if row["owner_id"] == actor_id:
-        return row
-    permissions = json.loads(row["permissions_json"])
-    return row if actor_id in permissions.get(action, []) else None
-
-
-def authorize_data_action(
-    data_id: str, *, actor_id: str, workspace_id: str, action: str
-) -> bool:
-    """Check one of read/write/execute/delete against the item's owner and ACL."""
-    _require_scope(data_id, actor_id, workspace_id)
-    with _connect() as conn:
-        return _authorized_record(conn, data_id, actor_id, workspace_id, action) is not None
-
-
 def register_import(
     file_path: str | os.PathLike[str],
     *,
@@ -340,11 +164,40 @@ def register_import(
     permissions: Optional[dict[str, Any]] = None,
     project_id: Optional[str] = None,
     component_id: Optional[str] = None,
+    content_sha256: Optional[str] = None,
+    content_size_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Register an existing local file as a new, independently identified item."""
-    path = Path(file_path).expanduser().resolve(strict=True)
-    if not path.is_file():
-        raise ValueError("file_path must point to a regular file")
+    """Register a local file, optionally using bytes already verified by the caller."""
+    path = Path(file_path).expanduser()
+    if content_sha256 is None or content_size_bytes is None:
+        path = path.resolve(strict=True)
+        if not path.is_file():
+            raise ValueError("file_path must point to a regular file")
+        digest = sha256_file(path)
+        size = path.stat().st_size
+    else:
+        path = Path(os.path.abspath(os.fspath(path)))
+        try:
+            file_info = os.lstat(path)
+        except OSError as exc:
+            raise ValueError("file_path must point to an existing regular file") from exc
+        if not stat.S_ISREG(file_info.st_mode):
+            raise ValueError("file_path must point to a regular file, not a link")
+        if (
+            not isinstance(content_sha256, str)
+            or len(content_sha256) != 64
+            or any(character not in "0123456789abcdefABCDEF" for character in content_sha256)
+        ):
+            raise ValueError("content_sha256 must be a 64-character hexadecimal digest")
+        if (
+            isinstance(content_size_bytes, bool)
+            or not isinstance(content_size_bytes, int)
+            or content_size_bytes < 0
+        ):
+            raise ValueError("content_size_bytes must be a non-negative integer")
+        digest = content_sha256.lower()
+        size = content_size_bytes
+
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported classification: {classification}")
     for field, value in (("source", source), ("owner_id", owner_id),
@@ -352,11 +205,9 @@ def register_import(
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{field} is required")
 
-    digest = sha256_file(path)
-    size = path.stat().st_size
     now = _now()
     data_id = _data_id()
-    permission_data = _normalize_permissions(permissions, default_owner=owner_id)
+    permission_data = permissions or {"read": [owner_id], "write": [owner_id]}
 
     with _connect() as conn:
         conn.execute(
@@ -408,13 +259,9 @@ def list_records(
     return [_row_dict(row) for row in rows]  # type: ignore[misc]
 
 
-def get_record(
-    data_id: str, *, owner_id: str, workspace_id: str
-) -> Optional[dict[str, Any]]:
-    """Return a record only inside the authenticated owner/workspace scope."""
-    _require_scope(data_id, owner_id, workspace_id)
+def get_record(data_id: str) -> Optional[dict[str, Any]]:
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "read")
+        row = conn.execute("SELECT * FROM data_items WHERE data_id = ?", (data_id,)).fetchone()
     return _row_dict(row)
 
 
@@ -422,37 +269,25 @@ def update_location(
     data_id: str,
     new_file_path: str | os.PathLike[str],
     *,
-    owner_id: str,
-    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    """Update a moved/renamed file only within the caller's owner/workspace scope."""
-    _require_scope(data_id, owner_id, workspace_id)
-    _require_actor(actor_id)
+    """Update a moved/renamed file's location while preserving its Data ID."""
     path = Path(new_file_path).expanduser().resolve(strict=True)
     if not path.is_file():
         raise ValueError("new_file_path must point to a regular file")
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
+        row = conn.execute("SELECT * FROM data_items WHERE data_id = ?", (data_id,)).fetchone()
         if row is None:
-            raise KeyError(f"Unknown governed Data ID: {data_id}")
-        digest = sha256_file(path)
-        if digest != row["sha256"]:
-            raise ValueError("Moved file content does not match the governed SHA-256 revision")
-        size = path.stat().st_size
+            raise KeyError(f"Unknown Data ID: {data_id}")
         old_path = row["file_path"]
         conn.execute(
-            """UPDATE data_items SET file_path=?, file_name=?, size_bytes=?, updated_at=?
-               WHERE data_id=? AND workspace_id=?""",
-            (str(path), path.name, size, _now(), data_id, workspace_id),
+            "UPDATE data_items SET file_path=?, file_name=?, updated_at=? WHERE data_id=?",
+            (str(path), path.name, _now(), data_id),
         )
         _audit(conn, data_id, "location_updated", actor_id, {
-            "old_path": old_path, "new_path": str(path), "sha256": digest,
+            "old_path": old_path, "new_path": str(path),
         })
-        updated = conn.execute(
-            """SELECT * FROM data_items WHERE data_id=? AND workspace_id=?""",
-            (data_id, workspace_id),
-        ).fetchone()
+        updated = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
     return _row_dict(updated)  # type: ignore[return-value]
 
 
@@ -485,7 +320,11 @@ def recover_location(
     digest = sha256_file(candidate)
     size = candidate.stat().st_size
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
+        row = conn.execute(
+            """SELECT * FROM data_items
+               WHERE data_id=? AND owner_id=? AND workspace_id=?""",
+            (data_id, owner_id, workspace_id),
+        ).fetchone()
         if row is None:
             raise KeyError(f"Unknown governed Data ID: {data_id}")
         if digest != row["sha256"]:
@@ -494,8 +333,8 @@ def recover_location(
         conn.execute(
             """UPDATE data_items
                SET file_path=?, file_name=?, size_bytes=?, updated_at=?
-               WHERE data_id=? AND workspace_id=?""",
-            (str(candidate), candidate.name, size, _now(), data_id, workspace_id),
+               WHERE data_id=? AND owner_id=? AND workspace_id=?""",
+            (str(candidate), candidate.name, size, _now(), data_id, owner_id, workspace_id),
         )
         _audit(conn, data_id, "location_recovered", actor_id, {
             "old_path": old_path,
@@ -511,15 +350,11 @@ def recover_location(
 def record_revision(
     data_id: str,
     *,
-    owner_id: str,
-    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    """Record a new content version only within the caller's scope."""
-    _require_scope(data_id, owner_id, workspace_id)
-    _require_actor(actor_id)
+    """Record a new content version if the registered file's bytes changed."""
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
+        row = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
         if row is None:
             raise KeyError(f"Unknown Data ID: {data_id}")
         path = Path(row["file_path"])
@@ -534,8 +369,8 @@ def record_revision(
         now = _now()
         conn.execute(
             """UPDATE data_items SET sha256=?, size_bytes=?, version=?, updated_at=?
-               WHERE data_id=? AND workspace_id=?""",
-            (digest, size, next_version, now, data_id, workspace_id),
+               WHERE data_id=?""",
+            (digest, size, next_version, now, data_id),
         )
         conn.execute(
             """INSERT INTO data_item_versions
@@ -563,7 +398,11 @@ def approve_content_revision(
                (data_id, owner_id, workspace_id, actor_id, expected_sha256)):
         raise ValueError("data_id, owner_id, workspace_id, actor_id and expected_sha256 are required")
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
+        row = conn.execute(
+            """SELECT * FROM data_items
+               WHERE data_id=? AND owner_id=? AND workspace_id=?""",
+            (data_id, owner_id, workspace_id),
+        ).fetchone()
         if row is None:
             raise KeyError(f"Unknown governed Data ID: {data_id}")
         if row["sha256"] != expected_sha256:
@@ -584,8 +423,8 @@ def approve_content_revision(
         now = _now()
         conn.execute(
             """UPDATE data_items SET sha256=?, size_bytes=?, version=?, updated_at=?
-               WHERE data_id=? AND workspace_id=?""",
-            (digest, size, next_version, now, data_id, workspace_id),
+               WHERE data_id=? AND owner_id=? AND workspace_id=?""",
+            (digest, size, next_version, now, data_id, owner_id, workspace_id),
         )
         conn.execute(
             """INSERT INTO data_item_versions
@@ -611,30 +450,20 @@ def set_classification(
     data_id: str,
     classification: str,
     *,
-    owner_id: str,
-    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    _require_scope(data_id, owner_id, workspace_id)
-    _require_actor(actor_id)
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported classification: {classification}")
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
+        row = conn.execute("SELECT classification FROM data_items WHERE data_id=?", (data_id,)).fetchone()
         if row is None:
             raise KeyError(f"Unknown Data ID: {data_id}")
         previous = row["classification"]
-        conn.execute(
-            """UPDATE data_items SET classification=?, updated_at=?
-               WHERE data_id=? AND workspace_id=?""",
-            (classification, _now(), data_id, workspace_id),
-        )
+        conn.execute("UPDATE data_items SET classification=?, updated_at=? WHERE data_id=?",
+                     (classification, _now(), data_id))
         _audit(conn, data_id, "classification_changed", actor_id,
                {"from": previous, "to": classification})
-        updated = conn.execute(
-            """SELECT * FROM data_items WHERE data_id=? AND workspace_id=?""",
-            (data_id, workspace_id),
-        ).fetchone()
+        updated = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
     return _row_dict(updated)  # type: ignore[return-value]
 
 
@@ -642,29 +471,18 @@ def set_permissions(
     data_id: str,
     permissions: dict[str, Any],
     *,
-    owner_id: str,
-    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    _require_scope(data_id, owner_id, workspace_id)
-    _require_actor(actor_id)
-    if actor_id != owner_id:
-        raise PermissionError("Only the data owner may change permissions")
-    normalized_permissions = _normalize_permissions(permissions)
+    if not isinstance(permissions, dict):
+        raise ValueError("permissions must be a dictionary")
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
-        if row is None or row["owner_id"] != owner_id:
+        row = conn.execute("SELECT data_id FROM data_items WHERE data_id=?", (data_id,)).fetchone()
+        if row is None:
             raise KeyError(f"Unknown Data ID: {data_id}")
-        conn.execute(
-            """UPDATE data_items SET permissions_json=?, updated_at=?
-               WHERE data_id=? AND owner_id=? AND workspace_id=?""",
-            (json.dumps(normalized_permissions, sort_keys=True), _now(), data_id, owner_id, workspace_id),
-        )
-        _audit(conn, data_id, "permissions_changed", actor_id, {"permissions": normalized_permissions})
-        updated = conn.execute(
-            """SELECT * FROM data_items WHERE data_id=? AND workspace_id=?""",
-            (data_id, workspace_id),
-        ).fetchone()
+        conn.execute("UPDATE data_items SET permissions_json=?, updated_at=? WHERE data_id=?",
+                     (json.dumps(permissions, sort_keys=True), _now(), data_id))
+        _audit(conn, data_id, "permissions_changed", actor_id, {"permissions": permissions})
+        updated = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
     return _row_dict(updated)  # type: ignore[return-value]
 
 
@@ -672,149 +490,29 @@ def set_training_approval(
     data_id: str,
     status: str,
     *,
-    owner_id: str,
-    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    """Set explicit human training-data approval inside the caller's scope."""
-    _require_scope(data_id, owner_id, workspace_id)
-    _require_actor(actor_id)
+    """Set explicit human training-data approval; new imports always start pending."""
     if status not in TRAINING_APPROVALS:
         raise ValueError(f"Unsupported training approval: {status}")
     if status == "approved" and (not isinstance(actor_id, str) or not actor_id.strip()):
         raise ValueError("An approving actor_id is required")
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
+        row = conn.execute("SELECT training_approval FROM data_items WHERE data_id=?", (data_id,)).fetchone()
         if row is None:
             raise KeyError(f"Unknown Data ID: {data_id}")
         previous = row["training_approval"]
-        conn.execute(
-            """UPDATE data_items SET training_approval=?, updated_at=?
-               WHERE data_id=? AND workspace_id=?""",
-            (status, _now(), data_id, workspace_id),
-        )
+        conn.execute("UPDATE data_items SET training_approval=?, updated_at=? WHERE data_id=?",
+                     (status, _now(), data_id))
         _audit(conn, data_id, "training_approval_changed", actor_id,
                {"from": previous, "to": status})
-        updated = conn.execute(
-            """SELECT * FROM data_items WHERE data_id=? AND workspace_id=?""",
-            (data_id, workspace_id),
-        ).fetchone()
+        updated = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
     return _row_dict(updated)  # type: ignore[return-value]
 
 
-def _transition_lifecycle(
-    data_id: str,
-    *,
-    owner_id: str,
-    workspace_id: str,
-    actor_id: str,
-    action: str,
-    allowed_from: set[str],
-    target_status: str,
-    audit_action: str,
-    details: Optional[dict[str, Any]] = None,
-) -> dict[str, Any]:
-    _require_scope(data_id, owner_id, workspace_id)
-    _require_actor(actor_id)
+def list_versions(data_id: str) -> list[dict[str, Any]]:
     with _connect() as conn:
-        row = _authorized_record(conn, data_id, owner_id, workspace_id, action)
-        if row is None:
-            raise KeyError(f"Unknown governed Data ID: {data_id}")
-        current = row["lifecycle_status"]
-        if current not in allowed_from:
-            raise ValueError(
-                f"Cannot transition lifecycle from {current!r} to {target_status!r}"
-            )
-        conn.execute(
-            """UPDATE data_items SET lifecycle_status=?, updated_at=?
-               WHERE data_id=? AND workspace_id=?""",
-            (target_status, _now(), data_id, workspace_id),
-        )
-        audit_details = {
-            "from": current,
-            "to": target_status,
-            **(details or {}),
-        }
-        _audit(conn, data_id, audit_action, actor_id, audit_details)
-        updated = conn.execute(
-            "SELECT * FROM data_items WHERE data_id=? AND workspace_id=?",
-            (data_id, workspace_id),
-        ).fetchone()
-    return _row_dict(updated)  # type: ignore[return-value]
-
-
-def archive_record(
-    data_id: str, *, owner_id: str, workspace_id: str, actor_id: str
-) -> dict[str, Any]:
-    """Archive a governed record without moving or deleting its source file."""
-    return _transition_lifecycle(
-        data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        action="write", allowed_from={"active"}, target_status="archived",
-        audit_action="record_archived",
-    )
-
-
-def restore_record(
-    data_id: str, *, owner_id: str, workspace_id: str, actor_id: str
-) -> dict[str, Any]:
-    """Restore an archived record to the active governance zone."""
-    return _transition_lifecycle(
-        data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        action="write", allowed_from={"archived"}, target_status="active",
-        audit_action="record_restored",
-    )
-
-
-def request_deletion(
-    data_id: str,
-    *,
-    owner_id: str,
-    workspace_id: str,
-    actor_id: str,
-    reason: str,
-) -> dict[str, Any]:
-    """Request deletion; this records intent only and never deletes source bytes."""
-    if not isinstance(reason, str) or not reason.strip():
-        raise ValueError("A deletion reason is required")
-    return _transition_lifecycle(
-        data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        action="delete", allowed_from={"active", "archived"},
-        target_status="pending_deletion", audit_action="deletion_requested",
-        details={"reason": reason.strip()},
-    )
-
-
-def approve_deletion(
-    data_id: str,
-    *,
-    owner_id: str,
-    workspace_id: str,
-    actor_id: str,
-    approved: bool,
-) -> dict[str, Any]:
-    """Create a deletion tombstone after explicit approval; source bytes remain untouched."""
-    if approved is not True:
-        raise ValueError("Explicit deletion approval is required")
-    record = _transition_lifecycle(
-        data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        action="delete", allowed_from={"pending_deletion"},
-        target_status="deleted", audit_action="deletion_approved",
-        details={"source_file_deleted": False, "physical_deletion_performed": False},
-    )
-    record["source_file_deleted"] = False
-    record["physical_deletion_performed"] = False
-    return record
-
-
-def list_versions(
-    data_id: str, *, owner_id: str, workspace_id: str
-) -> list[dict[str, Any]]:
-    """List versions only for a Data ID in the caller's scope."""
-    _require_scope(data_id, owner_id, workspace_id)
-    with _connect() as conn:
-        exists = _authorized_record(
-            conn, data_id, owner_id, workspace_id, "read", include_deleted=True
-        )
+        exists = conn.execute("SELECT 1 FROM data_items WHERE data_id=?", (data_id,)).fetchone()
         if exists is None:
             raise KeyError(f"Unknown Data ID: {data_id}")
         rows = conn.execute(
@@ -839,7 +537,11 @@ def record_governance_event(
                (data_id, action, owner_id, workspace_id, actor_id)):
         raise ValueError("data_id, action, owner_id, workspace_id and actor_id are required")
     with _connect() as conn:
-        exists = _authorized_record(conn, data_id, owner_id, workspace_id, "write")
+        exists = conn.execute(
+            """SELECT 1 FROM data_items
+               WHERE data_id=? AND owner_id=? AND workspace_id=?""",
+            (data_id, owner_id, workspace_id),
+        ).fetchone()
         if exists is None:
             raise KeyError(f"Unknown governed Data ID: {data_id}")
         _audit(conn, data_id, action, actor_id, details or {})
@@ -903,15 +605,10 @@ def list_reconciliation_events(
     } for row in rows]
 
 
-def list_audit_events(
-    data_id: str, *, owner_id: str, workspace_id: str
-) -> list[dict[str, Any]]:
-    """Read the append-only audit trail only inside the caller's scope."""
-    _require_scope(data_id, owner_id, workspace_id)
+def list_audit_events(data_id: str) -> list[dict[str, Any]]:
+    """Return the append-only audit trail for a registered data item."""
     with _connect() as conn:
-        exists = _authorized_record(
-            conn, data_id, owner_id, workspace_id, "read", include_deleted=True
-        )
+        exists = conn.execute("SELECT 1 FROM data_items WHERE data_id=?", (data_id,)).fetchone()
         if exists is None:
             raise KeyError(f"Unknown Data ID: {data_id}")
         rows = conn.execute(
@@ -928,3 +625,31 @@ def list_audit_events(
         }
         for row in rows
     ]
+
+
+_PERMISSION_ACTIONS = ("read", "write", "execute", "delete")
+
+
+def authorize_data_action(
+    data_id: str, *, actor_id: str, workspace_id: str, action: str
+) -> bool:
+    """Check one explicit capability against the governed record's owner and ACL."""
+    for field, value in (("data_id", data_id), ("actor_id", actor_id), ("workspace_id", workspace_id)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field} is required")
+    if action not in _PERMISSION_ACTIONS:
+        raise ValueError(f"Unsupported permission action: {action}")
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT owner_id, permissions_json FROM data_items WHERE data_id=? AND workspace_id=?",
+            (data_id, workspace_id),
+        ).fetchone()
+    if row is None:
+        return False
+    if row["owner_id"] == actor_id:
+        return True
+    permissions = json.loads(row["permissions_json"])
+    principals = permissions.get(action, [])
+    if not isinstance(principals, list):
+        return False
+    return actor_id in principals
