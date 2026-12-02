@@ -306,8 +306,8 @@ def stage_gmsh_job(
     if Path(save.group(1)).resolve() != expected_mesh:
         raise ValueError("Gmsh script output path does not match its prepared manifest naming")
 
-    min_match = re.fullmatch(r"Mesh\\.CharacteristicLengthMin = ([0-9.eE+-]+);", lines[3])
-    max_match = re.fullmatch(r"Mesh\\.CharacteristicLengthMax = ([0-9.eE+-]+);", lines[4])
+    min_match = re.fullmatch(r"Mesh\.CharacteristicLengthMin = ([0-9.eE+-]+);", lines[3])
+    max_match = re.fullmatch(r"Mesh\.CharacteristicLengthMax = ([0-9.eE+-]+);", lines[4])
     algorithm_match = re.fullmatch(r"Mesh\\.Algorithm3D = ([0-9]+);", lines[5])
     order_match = re.fullmatch(r"Mesh\\.ElementOrder = ([0-9]+);", lines[6])
     if not all((min_match, max_match, algorithm_match, order_match)):
@@ -347,7 +347,7 @@ def stage_gmsh_job(
         if sha256_file(staged_step) != source_record["sha256"]:
             raise ValueError("Staged STEP SHA-256 does not match the governed source")
         staged_geo = input_dir / "job.geo"
-        safe_geo = "\\n".join([
+        safe_geo = "\n".join([
             'SetFactory("OpenCASCADE");',
             'Merge "/input/source.step";',
             f"Mesh.CharacteristicLengthMin = {size_min:.12g};",
@@ -359,7 +359,7 @@ def stage_gmsh_job(
             'Save "/output/mesh.msh";',
             "",
         ])
-        with staged_geo.open("x", encoding="utf-8", newline="\\n") as handle:
+        with staged_geo.open("x", encoding="utf-8", newline="\n") as handle:
             handle.write(safe_geo)
         try:
             staged_step.chmod(0o400)
