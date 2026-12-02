@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field, validator
 from code_analyzer import analyze_code
 from code_generator import fix_code, generate_code, refactor_code
 from patch_builder import build_patch
-from code_runner import run_python_code
 
 router = APIRouter()
 
@@ -195,10 +194,11 @@ async def route_upload_zip(file: UploadFile = File(...)):
     })
 @router.post("/run")
 async def route_run(req: RunRequest):
-    if req.language.lower() != "python":
-        raise HTTPException(
-            status_code=400,
-            detail="Only Python execution is supported right now."
-        )
-
-    return JSONResponse(run_python_code(req.code))
+    # Do not execute submitted code in the web-service process. The former
+    # string blacklist was bypassable and subprocess execution shared the
+    # service account's filesystem and environment. Keep the route explicit
+    # but fail closed until a separately isolated sandbox is implemented.
+    raise HTTPException(
+        status_code=403,
+        detail="Remote code execution is disabled until an isolated sandbox is available."
+    )
