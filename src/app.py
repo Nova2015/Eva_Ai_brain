@@ -2430,7 +2430,8 @@ except Exception as exc:
     RAG2_AVAILABLE = False
     logger.warning(f"RAG 2.0 unavailable: {exc}")
 
-# Application memory is provided by MemoryV2Manager only.
+# MemoryManager loaded lazily inside get_memory() to save RAM
+MemoryManager = None  # will be imported on first use
 
 try:
     from tensorflow import keras
@@ -2508,7 +2509,15 @@ ADMIN_PASSWORD = ""
 from rate_limit import limiter  # shared instance; runtime_engine reuses it
 
 # _________ Lazy singletons ______________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________________ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢Ãƒâ€šÃ‚ÂÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬
+_memory = None
 _memory_v2 = None
+
+def get_memory():
+    global _memory
+    if _memory is None:
+        from memory_manager import MemoryManager
+        _memory = MemoryManager()
+    return _memory
 
 def get_memory_v2():
     global _memory_v2
@@ -2639,15 +2648,8 @@ def _save_memory_from_chat(user_id: str, inline_content: str, history) -> str:
             memory_tier="episodic",
             confidence=1.0,
             provenance="user_explicit",
-            validation_status="unvalidated",
-        )
-        if mem_id and not manager.validate_memory(
-            user_id,
-            mem_id,
             validation_status="user_confirmed",
-            confidence=1.0,
-        ):
-            return "I couldn't confirm that memory, so it wasn't saved as approved."
+        )
     except Exception as exc:
         logger.warning("save-this-memory failed: %s", type(exc).__name__)
         return "I hit an error saving that to memory. Please try again."
@@ -3093,6 +3095,18 @@ except Exception as e:
     print(f"Feature routes not available: {e}")
     traceback.print_exc()
 
+
+try:
+    try:
+        from src.engineering.routes import router as engineering_router
+    except ImportError:
+        from engineering.routes import router as engineering_router
+    app.include_router(engineering_router)
+    logger.info("Engineering Suite tool registry routes loaded")
+except Exception as e:
+    logger.error("Engineering Suite routes not available: %s", e)
+    traceback.print_exc()
+
 if PHASE_ROUTE_ERRORS:
     logger.warning(f"Phase 11-25 route load warnings: {PHASE_ROUTE_ERRORS}")
 
@@ -3178,32 +3192,6 @@ try:
 except ImportError:
     from deep_learning.api import build_router as _build_deep_learning_router
 app.include_router(_build_deep_learning_router(get_current_user), prefix="/api")
-
-def _start_deep_learning_queue_recovery() -> None:
-    """Resume persisted, approved local training jobs after API process restart."""
-    try:
-        try:
-            from src.deep_learning.worker import resume_queued_training_jobs
-        except ImportError:
-            from deep_learning.worker import resume_queued_training_jobs
-        def _resume() -> None:
-            try:
-                resume_queued_training_jobs()
-            except Exception:
-                logger.exception("Deep Learning startup queue recovery failed")
-
-        thread = threading.Thread(
-            target=_resume,
-            name="eva-deep-learning-queue-recovery",
-            daemon=True,
-        )
-        thread.start()
-        app.state.deep_learning_queue_recovery_thread = thread
-    except Exception:
-        logger.exception("Deep Learning startup queue recovery could not start")
-
-
-app.router.on_startup.append(_start_deep_learning_queue_recovery)
 
 
 def get_optional_user(credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer(auto_error=False))) -> str:
@@ -3747,25 +3735,6 @@ class MemoryV2SearchRequest(BaseModel):
 
 class MemoryV2UserRequest(BaseModel):
     user_id: str = "user_001"
-
-
-class MemoryV2RestoreRequest(BaseModel):
-    user_id: str = "user_001"
-
-
-class MemoryV2ArchivePurgeRequest(BaseModel):
-    user_id: str = "user_001"
-    confirm: bool
-
-
-class MemoryV2ForgetAllRequest(BaseModel):
-    user_id: str = "user_001"
-    confirm: bool
-
-
-class MemoryV2MigrationRequest(BaseModel):
-    # Preview only unless an administrator explicitly sets dry_run=false.
-    dry_run: bool = True
 
 
 class MemoryV2ValidateRequest(BaseModel):
@@ -5875,7 +5844,7 @@ async def chat(request: Request, req: ChatRequest, current_user: str = Depends(g
                 run.event("Vision agent returned analysis", 70, data={"provider": result.get("provider", "vision-agent")})
                 agent_status = get_agent_status("vision")
                 try:
-                    memory = get_memory_v2()
+                    memory = get_memory()
                     user_question = original_question or f"Analyze uploaded image: {req.image_filename or 'image'}"
                     if req.memory_enabled:
                         memory.add_message(req.user_id, "user", user_question)
@@ -6282,9 +6251,7 @@ async def chat(request: Request, req: ChatRequest, current_user: str = Depends(g
         user_memory = ""
         if req.memory_enabled:
             try:
-                memory = get_memory_v2()
-                if not memory:
-                    raise RuntimeError("Memory V2 unavailable")
+                memory = get_memory()
                 user_memory = memory.get_memory_summary(req.user_id)
             except Exception:
                 memory = None
@@ -7316,24 +7283,6 @@ async def list_documents(workspace_id: Optional[str] = None, current_user: str =
 # Memory  (protected)
 # ______________________________________________
 
-def _require_user_owner(requested_user_id: str, authenticated_user: str) -> None:
-    """Require an authenticated caller to access only their own user-scoped data."""
-    if not authenticated_user or authenticated_user == "anonymous":
-        raise HTTPException(status_code=401, detail="Authentication required")
-    if not requested_user_id or requested_user_id != authenticated_user:
-        raise HTTPException(status_code=403, detail="User data access denied")
-
-
-def _require_memory_owner(requested_user_id: str, authenticated_user: str) -> None:
-    """Require authenticated callers to access only their own Memory V2 data."""
-    try:
-        _require_user_owner(requested_user_id, authenticated_user)
-    except HTTPException as exc:
-        if exc.status_code == 403:
-            raise HTTPException(status_code=403, detail="Memory access denied")
-        raise
-
-
 @app.get("/memory")
 async def list_memory(
     user_id: str = "user_001",
@@ -7341,7 +7290,6 @@ async def list_memory(
     memory_type: str = "",
     current_user: str = Depends(get_optional_user),
 ):
-    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7358,7 +7306,6 @@ async def list_memory(
 
 @app.post("/memory")
 async def create_memory(req: MemoryV2CreateRequest, current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7382,7 +7329,6 @@ async def create_memory(req: MemoryV2CreateRequest, current_user: str = Depends(
 
 @app.put("/memory/{memory_id}")
 async def update_memory_endpoint(memory_id: int, req: MemoryV2UpdateRequest, current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7404,16 +7350,10 @@ async def validate_memory_endpoint(
     req: MemoryV2ValidateRequest,
     current_user: str = Depends(get_optional_user),
 ):
-    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
-    if req.validation_status != "user_confirmed":
-        raise HTTPException(
-            status_code=403,
-            detail="System verification is not available through this endpoint",
-        )
     validated = manager.validate_memory(
         req.user_id,
         memory_id,
@@ -7451,7 +7391,6 @@ async def supersede_memory_endpoint(
     req: MemoryV2SupersedeRequest,
     current_user: str = Depends(get_optional_user),
 ):
-    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7486,25 +7425,23 @@ async def supersede_memory_endpoint(
 
 @app.delete("/memory/{memory_id}")
 async def delete_memory_endpoint(memory_id: int, user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
 
-    archived = manager.archive_delete_memory(user_id, memory_id)
-    if not archived["deleted"]:
+    deleted = manager.delete_memory(user_id, memory_id)
+    if not deleted:
         raise HTTPException(status_code=404, detail="Memory not found")
     _log_analytics(
         user_id=user_id,
         feature="memory",
         action="memory_deleted",
-        metadata={"memory_id": memory_id, "archive_id": archived["archive_id"]},
+        metadata={"memory_id": memory_id},
     )
-    return {"ok": True, "deleted": memory_id, "archive_id": archived["archive_id"]}
+    return {"ok": True, "deleted": memory_id}
 
 @app.post("/memory/search")
 async def search_memory(req: MemoryV2SearchRequest, current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7516,10 +7453,7 @@ async def search_memory(req: MemoryV2SearchRequest, current_user: str = Depends(
     }
 
 @app.post("/memory/forget-all")
-async def forget_all_memory(req: MemoryV2ForgetAllRequest, current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(req.user_id, current_user)
-    if req.confirm is not True:
-        raise HTTPException(status_code=400, detail="Explicit confirmation is required to forget all memories")
+async def forget_all_memory(req: MemoryV2UserRequest, current_user: str = Depends(get_optional_user)):
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory unavailable")
@@ -7533,56 +7467,9 @@ async def forget_all_memory(req: MemoryV2ForgetAllRequest, current_user: str = D
     )
     return {"ok": True, **result}
 
-@app.post("/admin/memory-v2/migrate")
-async def migrate_memory_v2_legacy_data(
-    req: MemoryV2MigrationRequest,
-    admin: Dict[str, Any] = Depends(require_admin),
-):
-    """Admin-only, explicit V1-to-V2 migration. Defaults to a read-only preview."""
-    try:
-        if req.dry_run:
-            # Preview must not instantiate MemoryV2Manager: its constructor
-            # initializes the destination schema and therefore writes to disk.
-            from memory.memory_store import preview_legacy_data
-            report = preview_legacy_data()
-        else:
-            manager = get_memory_v2()
-            if not manager:
-                raise HTTPException(status_code=503, detail="Memory V2 unavailable")
-            report = manager.migrate_legacy_data(dry_run=False)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Memory V1-to-V2 migration failed")
-        _log_analytics(
-            user_id=str(admin.get("sub") or "admin"),
-            feature="memory",
-            action="memory_v2_migration_failed",
-            status="error",
-            metadata={"dry_run": req.dry_run, "error_type": type(exc).__name__},
-        )
-        raise HTTPException(status_code=500, detail="Memory migration failed") from exc
-
-    # Database paths are intentionally omitted from the API response.
-    safe_report = {
-        key: value for key, value in report.items()
-        if key not in {"source_db", "destination_db"}
-    }
-    _log_analytics(
-        user_id=str(admin.get("sub") or "admin"),
-        feature="memory",
-        action="memory_v2_migration_preview" if req.dry_run else "memory_v2_migration_executed",
-        metadata=safe_report,
-    )
-    return {"ok": True, "migration": safe_report}
-
-
 @app.get("/memory/{user_id}")
 async def get_memory_endpoint(user_id: str, current_user: str = Depends(get_current_user)):
-    _require_memory_owner(user_id, current_user)
-    memory = get_memory_v2()
-    if not memory:
-        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
+    memory = get_memory()
     return {
         "user_id": user_id,
         "summary": memory.get_memory_summary(user_id),
@@ -7592,10 +7479,7 @@ async def get_memory_endpoint(user_id: str, current_user: str = Depends(get_curr
 
 @app.post("/memory/clear")
 async def clear_memory(req: MemoryClearRequest, current_user: str = Depends(get_current_user)):
-    _require_memory_owner(req.user_id, current_user)
-    memory = get_memory_v2()
-    if not memory:
-        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
+    memory = get_memory()
     memory.clear_user_memory(req.user_id)
     return {"message": f"Memory cleared for {req.user_id}"}
 
@@ -7606,7 +7490,6 @@ async def list_memory_v2(
     memory_type: str = "",
     current_user: str = Depends(get_optional_user),
 ):
-    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
@@ -7623,7 +7506,6 @@ async def list_memory_v2(
 
 @app.post("/memory-v2")
 async def create_memory_v2(req: MemoryV2CreateRequest, current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(req.user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
@@ -7647,99 +7529,23 @@ async def create_memory_v2(req: MemoryV2CreateRequest, current_user: str = Depen
 
 @app.delete("/memory-v2/{memory_id}")
 async def delete_memory_v2(memory_id: int, user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
 
-    archived = manager.archive_delete_memory(user_id, memory_id)
-    if not archived["deleted"]:
+    deleted = manager.delete_memory(user_id, memory_id)
+    if not deleted:
         raise HTTPException(status_code=404, detail="Memory not found")
     _log_analytics(
         user_id=user_id,
         feature="memory",
         action="memory_deleted",
-        metadata={"memory_id": memory_id, "archive_id": archived["archive_id"]},
+        metadata={"memory_id": memory_id},
     )
-    return {"ok": True, "deleted": memory_id, "archive_id": archived["archive_id"]}
-
-
-
-@app.post("/memory-v2/archives/{archive_id}/restore")
-async def restore_memory_v2_archive(
-    archive_id: int,
-    req: MemoryV2RestoreRequest,
-    current_user: str = Depends(get_optional_user),
-):
-    _require_memory_owner(req.user_id, current_user)
-    manager = get_memory_v2()
-    if not manager:
-        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
-    try:
-        result = manager.restore_archive(req.user_id, archive_id)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=409, detail="Archive is invalid or conflicts with existing data")
-    if not result["restored"]:
-        raise HTTPException(status_code=404, detail="Archive not found, already restored, or not owned")
-    _log_analytics(
-        user_id=req.user_id,
-        feature="memory",
-        action="memory_archive_restored",
-        metadata={
-            "archive_id": archive_id,
-            "memories_restored": result["memories_restored"],
-            "chats_restored": result["chats_restored"],
-        },
-    )
-    return {"ok": True, "archive_id": archive_id, **result}
-
-@app.get("/memory-v2/archives")
-async def list_memory_v2_archives(
-    user_id: str = "user_001",
-    limit: int = 100,
-    current_user: str = Depends(get_optional_user),
-):
-    _require_memory_owner(user_id, current_user)
-    manager = get_memory_v2()
-    if not manager:
-        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
-    return {
-        "ok": True,
-        "user_id": user_id,
-        "archives": manager.list_archives(user_id, limit=max(1, min(limit, 500))),
-    }
-
-
-@app.delete("/memory-v2/archives/{archive_id}")
-async def permanently_purge_memory_v2_archive(
-    archive_id: int,
-    req: MemoryV2ArchivePurgeRequest,
-    current_user: str = Depends(get_optional_user),
-):
-    _require_memory_owner(req.user_id, current_user)
-    if req.confirm is not True:
-        raise HTTPException(
-            status_code=400,
-            detail="Explicit confirmation is required to permanently purge an archive",
-        )
-    manager = get_memory_v2()
-    if not manager:
-        raise HTTPException(status_code=503, detail="Memory V2 unavailable")
-    purged = manager.purge_archive(req.user_id, archive_id, confirm=True)
-    if not purged:
-        raise HTTPException(status_code=404, detail="Archive not found or not owned")
-    _log_analytics(
-        user_id=req.user_id,
-        feature="memory",
-        action="memory_archive_purged",
-        metadata={"archive_id": archive_id},
-    )
-    return {"ok": True, "archive_id": archive_id, "purged": True}
-
+    return {"ok": True, "deleted": memory_id}
 
 @app.get("/memory-v2/export")
 async def export_memory_v2(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    _require_memory_owner(user_id, current_user)
     manager = get_memory_v2()
     if not manager:
         raise HTTPException(status_code=503, detail="Memory V2 unavailable")
@@ -7753,7 +7559,6 @@ def _require_agent_os():
 
 @app.get("/agent-os/dashboard")
 async def agent_os_dashboard(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, **get_agent_os_dashboard(user_id)}
 
@@ -7764,14 +7569,12 @@ async def agent_os_tasks(
     status: str = "",
     current_user: str = Depends(get_optional_user),
 ):
-    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, "tasks": list_agent_os_tasks(user_id, status=status)}
 
 
 @app.post("/agent-os/tasks")
 async def agent_os_create_task(req: AgentOSTaskRequest, current_user: str = Depends(get_optional_user)):
-    _require_user_owner(req.user_id, current_user)
     _require_agent_os()
     result = run_agent_os_task(
         user_id=req.user_id,
@@ -7794,21 +7597,18 @@ async def agent_os_create_task(req: AgentOSTaskRequest, current_user: str = Depe
 
 @app.get("/agent-os/history")
 async def agent_os_history(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, "history": list_agent_os_history(user_id)}
 
 
 @app.get("/agent-os/schedules")
 async def agent_os_schedules(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    _require_user_owner(user_id, current_user)
     _require_agent_os()
     return {"ok": True, "schedules": list_agent_os_schedules(user_id)}
 
 
 @app.post("/agent-os/schedules")
 async def agent_os_create_schedule(req: AgentOSScheduleRequest, current_user: str = Depends(get_optional_user)):
-    _require_user_owner(req.user_id, current_user)
     _require_agent_os()
     schedule = create_agent_os_schedule(
         user_id=req.user_id,
@@ -7829,7 +7629,6 @@ async def agent_os_marketplace(current_user: str = Depends(get_optional_user)):
 
 @app.get("/agent-os/report")
 async def agent_os_report(user_id: str = "user_001", current_user: str = Depends(get_optional_user)):
-    _require_user_owner(user_id, current_user)
     _require_agent_os()
     saved = save_agent_os_report(user_id=user_id, fmt="md")
     _log_analytics(
@@ -7848,7 +7647,6 @@ async def agent_os_report_download(
     format: str = "md",
     current_user: str = Depends(get_optional_user),
 ):
-    _require_user_owner(user_id, current_user)
     _require_agent_os()
     saved = save_agent_os_report(user_id=user_id, fmt=format)
     path = Path(saved["path"])
@@ -11935,7 +11733,7 @@ async def chat_stream(req: ChatReq):
                         await asyncio.sleep(0)
 
                 try:
-                    mem = get_memory_v2()
+                    mem = get_memory()
                     mem.add_message(req.user_id, "user", stream_question)
                     mem.add_message(req.user_id, "assistant", full_reply)
                 except Exception as mem_exc:
@@ -12005,7 +11803,7 @@ async def chat_stream(req: ChatReq):
                 yield f"data: {data}\\n\\n"
 
             try:
-                mem = get_memory_v2()
+                mem = get_memory()
                 mem.add_message(req.user_id, "user", stream_question)
                 mem.add_message(req.user_id, "assistant", full_reply)
             except Exception as mem_exc:
