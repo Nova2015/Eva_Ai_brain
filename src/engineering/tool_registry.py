@@ -5,6 +5,7 @@ MCP server, cloud service, CNC controller, or machine is started from this modul
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -423,6 +424,8 @@ def _init(conn: sqlite3.Connection) -> None:
     }
     if "registered_by" not in columns:
         conn.execute("ALTER TABLE engineering_tools ADD COLUMN registered_by TEXT")
+    if "executable_sha256" not in columns:
+        conn.execute("ALTER TABLE engineering_tools ADD COLUMN executable_sha256 TEXT")
     for spec in _DEFAULT_TOOLS:
         conn.execute(
             """INSERT OR IGNORE INTO engineering_tools
@@ -522,6 +525,14 @@ def register_tool(
     return get_tool(tool_id)
 
 
+def _sha256_executable(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def validate_tool_installation(
     tool_id: str,
     *,
@@ -533,9 +544,13 @@ def validate_tool_installation(
         raise ValueError("actor_id is required")
     if not isinstance(executable_path, str) or not executable_path.strip():
         raise ValueError("executable_path is required")
-    path = Path(executable_path).expanduser().resolve(strict=True)
+    candidate = Path(executable_path).expanduser()
+    if candidate.is_symlink():
+        raise ValueError("Tool executable must not be a symlink")
+    path = candidate.resolve(strict=True)
     if not path.is_file():
-        raise ValueError("Tool executable path must point to an existing file")
+        raise ValueError("Tool executable path must point to an existing regular file")
+    executable_sha256 = _sha256_executable(path)
     with _connect() as conn:
         _init(conn)
         row = conn.execute(
@@ -547,10 +562,11 @@ def validate_tool_installation(
             raise PermissionError("Only the tool registrant may validate its installation")
         cursor = conn.execute(
             """UPDATE engineering_tools
-               SET executable_path=?, version=?, validation_status='path_verified',
-                   enabled=0, updated_by=?, updated_at=CURRENT_TIMESTAMP
+               SET executable_path=?, executable_sha256=?, version=?,
+                   validation_status='path_verified', enabled=0,
+                   updated_by=?, updated_at=CURRENT_TIMESTAMP
                WHERE tool_id=?""",
-            (str(path), version, actor_id.strip(), tool_id),
+            (str(path), executable_sha256, version, actor_id.strip(), tool_id),
         )
         if cursor.rowcount != 1:
             raise KeyError(f"Unknown engineering tool: {tool_id}")
@@ -603,8 +619,16 @@ def resolve_tool(tool_id: str) -> dict[str, Any]:
     if not tool["enabled"] or tool["validation_status"] != "path_verified":
         raise PermissionError(f"Engineering tool is not enabled and validated: {tool_id}")
     executable = tool.get("executable_path")
-    if not executable or not Path(executable).is_file():
+    if not executable:
         raise PermissionError(f"Validated executable is no longer available: {tool_id}")
+    executable_path = Path(executable)
+    if executable_path.is_symlink() or not executable_path.is_file():
+        raise PermissionError(f"Validated executable is no longer available as a regular file: {tool_id}")
+    expected_sha256 = tool.get("executable_sha256")
+    if not expected_sha256:
+        raise PermissionError(f"Tool executable identity is unverified; revalidate installation: {tool_id}")
+    if _sha256_executable(executable_path) != expected_sha256:
+        raise PermissionError(f"Validated executable identity changed; revalidate installation: {tool_id}")
     if tool["machine_start_allowed"]:
         raise PermissionError("Automatic machine start is prohibited by EVA policy")
     return tool
