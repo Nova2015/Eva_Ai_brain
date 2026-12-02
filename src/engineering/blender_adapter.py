@@ -388,7 +388,7 @@ def build_blender_script(
         generated_record = register_import(
             script_path, source="engineering_generated:blender_script",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            classification="ip",
+            classification="confidential",
         )
     except Exception:
         script_path.unlink(missing_ok=True)
