@@ -30,11 +30,36 @@ from cad_generator import (
     generate_3d_model,
     generate_assembly_drawing,
     generate_technical_specs,
+    get_job_directory,
 )
 
 router = APIRouter(dependencies=[Depends(require_train_admin)])
-CAD_JOBS_DIR = Path(os.getenv("EVA_CAD_JOBS", "/tmp/eva_cad_jobs"))
-CAD_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+def _safe_job_directory(job_id: str, create: bool = False) -> Path:
+    try:
+        return get_job_directory(job_id, create=create)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _safe_job_file(job_id: str, filename: str) -> Path:
+    job_dir = _safe_job_directory(job_id)
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or filename in {".", ".."}
+        or Path(filename).name != filename
+        or "/" in filename
+        or "\\" in filename
+        or "\x00" in filename
+    ):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    filepath = (job_dir / filename).resolve()
+    try:
+        filepath.relative_to(job_dir.resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    return filepath
 
 # ── Data Models ───────────────────────────────────────────────────────────────
 
@@ -81,6 +106,7 @@ async def auto_generate_cad(req: AutoGenerateRequest, background_tasks: Backgrou
     Output: draft.dxf, model.step, assembly.dxf, bom.json, specs.dxf
     """
     try:
+        _safe_job_directory(req.job_id, create=True)
         # Queue in background to avoid timeout
         background_tasks.add_task(
             _generate_cad_background,
@@ -105,7 +131,7 @@ async def manual_generate_cad(req: ManualCADRequest):
     MANUAL CAD GENERATION:
     Specify exact parameters → Generate CAD files
     """
-    job_dir = CAD_JOBS_DIR / req.job_id
+    job_dir = _safe_job_directory(req.job_id, create=True)
     job_dir.mkdir(parents=True, exist_ok=True)
 
     generated_files = {}
@@ -180,7 +206,7 @@ async def generate_assembly(job_id: str, assembly_name: str, components: List[Co
 
     Creates assembly view with component callouts and Bill of Materials
     """
-    job_dir = CAD_JOBS_DIR / job_id
+    job_dir = _safe_job_directory(job_id, create=True)
     job_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -220,7 +246,7 @@ async def generate_specs(
 
     Creates DXF with all dimensional specs, tolerances, materials
     """
-    job_dir = CAD_JOBS_DIR / job_id
+    job_dir = _safe_job_directory(job_id, create=True)
     job_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -247,6 +273,7 @@ async def generate_specs(
 async def get_generated_files(job_id: str):
     """Get all CAD files generated for a job"""
     try:
+        _safe_job_directory(job_id)
         files = list_generated_files(job_id)
 
         if not files:
@@ -275,14 +302,10 @@ async def get_generated_files(job_id: str):
 @router.get("/download/{job_id}/{filename}")
 async def download_file(job_id: str, filename: str):
     """Download generated CAD file"""
-    filepath = CAD_JOBS_DIR / job_id / filename
+    filepath = _safe_job_file(job_id, filename)
 
-    if not filepath.exists():
+    if not filepath.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-
-    # Security check - prevent directory traversal
-    if ".." in filename or filename.startswith("/"):
-        raise HTTPException(status_code=400, detail="Invalid filename")
 
     from fastapi.responses import FileResponse
     return FileResponse(
@@ -295,9 +318,9 @@ async def download_file(job_id: str, filename: str):
 @router.post("/preview/{job_id}/{filename}")
 async def preview_cad_file(job_id: str, filename: str):
     """Get file info and preview metadata"""
-    filepath = CAD_JOBS_DIR / job_id / filename
+    filepath = _safe_job_file(job_id, filename)
 
-    if not filepath.exists():
+    if not filepath.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
     return {
@@ -323,7 +346,7 @@ async def batch_generate(
     Useful for multi-part assemblies
     """
     try:
-        job_dir = CAD_JOBS_DIR / job_id
+        job_dir = _safe_job_directory(job_id, create=True)
         job_dir.mkdir(parents=True, exist_ok=True)
 
         batch_id = str(uuid.uuid4())[:8]
@@ -356,7 +379,7 @@ def _generate_cad_background(job_id: str, description: str, project_name: str):
         result = generate_from_description(description, job_id)
 
         # Save result metadata
-        result_file = CAD_JOBS_DIR / job_id / "generation_result.json"
+        result_file = _safe_job_directory(job_id, create=True) / "generation_result.json"
         result_file.write_text(json.dumps(result, indent=2, default=str))
 
         print(f"✅ CAD generation complete for {job_id}")
@@ -364,7 +387,7 @@ def _generate_cad_background(job_id: str, description: str, project_name: str):
         print(f"❌ CAD generation failed for {job_id}: {e}")
 
         # Save error
-        error_file = CAD_JOBS_DIR / job_id / "generation_error.json"
+        error_file = _safe_job_directory(job_id, create=True) / "generation_error.json"
         error_file.write_text(json.dumps({
             "error": str(e),
             "timestamp": datetime.now().isoformat(),
@@ -376,7 +399,7 @@ def _generate_cad_background(job_id: str, description: str, project_name: str):
 @router.get("/status/{job_id}")
 async def check_generation_status(job_id: str):
     """Check CAD generation status"""
-    job_dir = CAD_JOBS_DIR / job_id
+    job_dir = _safe_job_directory(job_id)
 
     if not job_dir.exists():
         return {
