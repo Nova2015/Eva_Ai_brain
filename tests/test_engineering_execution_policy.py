@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 
 import pytest
 
@@ -158,8 +159,8 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
     monkeypatch.setenv("EVA_ENGINEERING_SANDBOX_DIR", str(tmp_path / "sandbox"))
     step = tmp_path / "part.step"
     step.write_text(
-        "ISO-10303-21;\\nHEADER;\\nFILE_DESCRIPTION(('fixture'),'2;1');\\nENDSEC;\\n"
-        "DATA;\\n#1=CARTESIAN_POINT('',(0.,0.,0.));\\nENDSEC;\\nEND-ISO-10303-21;\\n",
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('fixture'),'2;1');\nENDSEC;\n"
+        "DATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
     source = register_import(
@@ -182,21 +183,25 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
 
     assert staged["status"] == "staged_not_executed"
     assert staged["staged_step_sha256"] == source["sha256"]
-    assert staged["staged_geo_sha256"] == __import__("hashlib").sha256(
+    assert staged["staged_geo_sha256"] == hashlib.sha256(
         geo_text.encode("utf-8")
     ).hexdigest()
     assert 'Merge "/input/source.step";' in geo_text
     assert 'Save "/output/mesh.msh";' in geo_text
-    assert str(step.resolve()).replace("\\\\", "/") not in geo_text
+    assert str(step.resolve()).replace("\\", "/") not in geo_text
     assert staged_step.read_bytes() == step.read_bytes()
     assert get_record(manifest["script_data_id"])["sha256"] == manifest["sha256"]
 
+    docker = tmp_path / "docker"
+    docker.write_text("stub", encoding="utf-8")
     argv = execution_policy.build_gmsh_sandbox_argv(
-        docker_executable=str(tmp_path / "docker"),
+        docker_executable=str(docker),
         image_digest="registry.example/eva-gmsh@sha256:" + "c" * 64,
         input_directory=staged["input_directory"],
         output_directory=staged["output_directory"],
         input_filename=staged["input_filename"],
         output_filename=staged["output_filename"],
-    ) if (tmp_path / "docker").exists() else None
-    assert argv is None
+    )
+    assert "/input/job.geo" in argv
+    assert "/output/mesh.msh" in argv
+    assert "--network=none" in argv
