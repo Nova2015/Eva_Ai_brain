@@ -30,9 +30,11 @@ def validate_governed_data(
     ):
         raise PermissionError("Read permission is required for the governed source")
 
-    record = get_record(data_id, owner_id=owner_id, workspace_id=workspace_id)
+    record = get_record(data_id)
     if record is None:
         raise KeyError(f"Governed Data ID not found: {data_id}")
+    if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
+        raise PermissionError("Governed source is outside the requested owner/workspace scope")
     path = Path(record["file_path"]).expanduser().resolve(strict=True)
     if not path.is_file():
         raise ValueError("Governed source path is not a regular file")
