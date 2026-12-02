@@ -308,8 +308,8 @@ def stage_gmsh_job(
 
     min_match = re.fullmatch(r"Mesh\.CharacteristicLengthMin = ([0-9.eE+-]+);", lines[3])
     max_match = re.fullmatch(r"Mesh\.CharacteristicLengthMax = ([0-9.eE+-]+);", lines[4])
-    algorithm_match = re.fullmatch(r"Mesh\\.Algorithm3D = ([0-9]+);", lines[5])
-    order_match = re.fullmatch(r"Mesh\\.ElementOrder = ([0-9]+);", lines[6])
+    algorithm_match = re.fullmatch(r"Mesh\.Algorithm3D = ([0-9]+);", lines[5])
+    order_match = re.fullmatch(r"Mesh\.ElementOrder = ([0-9]+);", lines[6])
     if not all((min_match, max_match, algorithm_match, order_match)):
         raise ValueError("Gmsh script contains unsupported mesh settings")
     size_min, size_max = float(min_match.group(1)), float(max_match.group(1))
