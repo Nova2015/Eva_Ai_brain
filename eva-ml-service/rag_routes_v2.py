@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 from hybrid_rag_v2 import (
     answer, hybrid_search, index_document, chunk_text, _get_db, _db_count,
-    _db_document_count, resolve_workspace, RAG_TABLE,
+    _db_document_count, resolve_workspace, RAG_TABLE, RAG_READ_ONLY,
 )
 import job_manager as jm
 import upload_policy
@@ -39,8 +39,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 security = HTTPBearer(auto_error=False)
 
+def require_rag_writable():
+    if RAG_READ_ONLY:
+        raise HTTPException(status_code=403, detail="RAG is read-only; write operations are disabled")
+
 UPLOAD_DIR = Path(os.getenv("EVA_UPLOAD_DIR", "/tmp/eva_uploads"))
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+if not RAG_READ_ONLY:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 SUPPORTED_EXTS = {".pdf", ".txt", ".md", ".docx", ".csv", ".json", ".py", ".js", ".ts", ".html", ".zip"}
 
@@ -261,7 +266,7 @@ async def rag_chat(req: ChatRequest, user_id: str = Depends(get_user_id)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/upload")
+@router.post("/upload", dependencies=[Depends(require_rag_writable)])
 async def rag_upload(
     file: UploadFile = File(...),
     workspace_id: Optional[str] = Form(None),
@@ -310,7 +315,7 @@ async def rag_upload(
     }
 
 
-@router.post("/ingest-url")
+@router.post("/ingest-url", dependencies=[Depends(require_rag_writable)])
 async def rag_ingest_url(req: IngestURLRequest, user_id: str = Depends(get_user_id),
                          _: bool = Depends(require_train_admin)):
     """Fetch a URL and index its text content."""
@@ -461,7 +466,7 @@ async def rag_status(workspace_id: Optional[str] = None, user_id: str = Depends(
         }
 
 
-@router.delete("/document/{doc_id}")
+@router.delete("/document/{doc_id}", dependencies=[Depends(require_rag_writable)])
 async def rag_delete_document(doc_id: str, workspace_id: Optional[str] = None,
                               user_id: str = Depends(get_user_id),
                               _: bool = Depends(require_train_admin)):

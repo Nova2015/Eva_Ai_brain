@@ -39,10 +39,14 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
 
 import job_manager as jm
-from hybrid_rag_v2 import _get_db, index_document, resolve_workspace, RAG_TABLE
+from hybrid_rag_v2 import _get_db, index_document, resolve_workspace, RAG_TABLE, RAG_READ_ONLY
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+def require_rag_writable():
+    if RAG_READ_ONLY:
+        raise HTTPException(status_code=403, detail="RAG is read-only; ingestion is disabled")
 
 ADMIN_KEY = os.getenv("TRAIN_ADMIN_KEY", "")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
@@ -75,6 +79,8 @@ def require_train_admin(x_train_key: Optional[str] = Header(None, alias="X-Train
 def _replace_and_index(text: str, source: str, workspace_id: str, metadata: Dict[str, Any]) -> int:
     """Delete any existing chunks for this source, then index. Returns chunks
     created. Replacement keeps re-runs idempotent instead of duplicating."""
+    if RAG_READ_ONLY:
+        raise HTTPException(status_code=403, detail="RAG is read-only; source replacement is disabled")
     ws = resolve_workspace(workspace_id)
     conn = _get_db()
     if conn is not None:
@@ -164,7 +170,7 @@ def _run_github_job(job_id: str, repo: str, branch: Optional[str], max_files: in
                       error=f"{type(e).__name__}: {str(e)[:200]}")
 
 
-@router.post("/github")
+@router.post("/github", dependencies=[Depends(require_rag_writable)])
 async def ingest_github(body: GitHubBody, _: bool = Depends(require_train_admin)):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", body.repo or ""):
         raise HTTPException(status_code=400, detail="repo must be 'owner/name'")
@@ -243,7 +249,7 @@ def _run_website_job(job_id: str, url: str, max_pages: int, workspace_id: str) -
                       error=f"{type(e).__name__}: {str(e)[:200]}")
 
 
-@router.post("/website")
+@router.post("/website", dependencies=[Depends(require_rag_writable)])
 async def ingest_website(body: WebsiteBody, _: bool = Depends(require_train_admin)):
     if not body.url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="url must be http(s)")
@@ -304,7 +310,7 @@ def _run_arxiv_job(job_id: str, paper_id: str, workspace_id: str) -> None:
                       error=f"{type(e).__name__}: {str(e)[:200]}")
 
 
-@router.post("/arxiv")
+@router.post("/arxiv", dependencies=[Depends(require_rag_writable)])
 async def ingest_arxiv(body: ArxivBody, _: bool = Depends(require_train_admin)):
     paper_id = _arxiv_id(body.paper)
     job_id = uuid.uuid4().hex[:12]
@@ -334,7 +340,7 @@ def _video_id(value: str) -> str:
     raise HTTPException(status_code=400, detail="Could not parse a YouTube video id")
 
 
-@router.post("/youtube")
+@router.post("/youtube", dependencies=[Depends(require_rag_writable)])
 async def ingest_youtube(body: YouTubeBody, _: bool = Depends(require_train_admin)):
     vid = _video_id(body.video)
     try:

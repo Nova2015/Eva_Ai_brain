@@ -108,6 +108,7 @@ STRONG_VECTOR_SIM = float(os.getenv("RAG_CONVERSATION_MIN_VECTOR_SIM", "0.35"))
 # Supabase / Postgres persistence (replaces ephemeral ChromaDB) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 RAG_TABLE = os.getenv("RAG_TABLE", "rag_chunks")
+RAG_READ_ONLY = os.getenv("EVA_RAG_READ_ONLY", "1").strip().lower() not in ("0", "false", "no", "off")
 
 # -- Local-only mode ---------------------------------------------------------
 # EVA_LOCAL_ONLY=1: nothing leaves this machine through the RAG layer.
@@ -159,8 +160,8 @@ def _get_db():
     """Return a live Supabase/Postgres connection with pgvector registered.
     Reconnects automatically if the pooled connection dropped."""
     global _db_conn
-    if LOCAL_ONLY:
-        return None  # local-only: Supabase/Postgres is never contacted
+    if LOCAL_ONLY or RAG_READ_ONLY:
+        return None  # local-only/read-only: no Postgres connection
     if not PG_AVAILABLE or not DATABASE_URL:
         if not DATABASE_URL:
             logger.error("DATABASE_URL is not set â€” cannot connect to Supabase")
@@ -274,7 +275,10 @@ def _get_chroma():
 
     try:
         if _chroma_client is None:
-            CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+            if not CHROMA_DIR.is_dir():
+                raise FileNotFoundError(f"Chroma directory does not exist: {CHROMA_DIR}")
+            if not (CHROMA_DIR / "chroma.sqlite3").is_file():
+                raise FileNotFoundError(f"Chroma database file does not exist: {CHROMA_DIR / 'chroma.sqlite3'}")
 
             from chromadb.config import Settings as _ChromaSettings
             _chroma_client = chromadb.PersistentClient(
@@ -282,9 +286,8 @@ def _get_chroma():
                 settings=_ChromaSettings(anonymized_telemetry=False),
             )
 
-            _chroma_collection = _chroma_client.get_or_create_collection(
+            _chroma_collection = _chroma_client.get_collection(
                 name=COLLECTION_NAME,
-                metadata={"hnsw:space": "cosine"},
             )
 
             logger.info(
@@ -338,6 +341,14 @@ def index_document(
     Local ChromaDB is the fast local vector store.
     Supabase provides persistent online storage / fallback.
     """
+    if RAG_READ_ONLY:
+        return {
+            "ok": False,
+            "error": "RAG is read-only; indexing is disabled",
+            "chunks": 0,
+            "source": source,
+        }
+
     chunks = chunk_text(text, chunk_size, overlap)
 
     if not chunks:
