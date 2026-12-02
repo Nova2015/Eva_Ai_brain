@@ -602,7 +602,7 @@ def _eva_local_decision_from_route(route: Dict[str, Any]) -> Optional[Dict[str, 
         "config_version": route.get("config_version"),
         "eligible": bool(machines),
         "selected": True,
-        "enforced": False,
+        "enforced": bool(LOCAL_ONLY),
     }
 
 

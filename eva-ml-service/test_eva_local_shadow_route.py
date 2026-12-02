@@ -23,6 +23,7 @@ def _quiet_provider_shadow(monkeypatch):
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     mr._eva_local_shadow_log.clear()
+    monkeypatch.setattr(mr, "LOCAL_ONLY", False)
     for k in ("EVA_LOCAL_A_URL", "EVA_LOCAL_A_MODEL", "EVA_LOCAL_B_URL",
               "EVA_LOCAL_B_MODEL", "EVA_LOCAL_RUNTIME", "GROQ_API_KEY",
               "GEMINI_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
@@ -136,3 +137,21 @@ def test_provider_order_and_default_unchanged():
     assert mr.PROVIDER_ORDER == ["groq", "gemini", "openrouter", "openai", "local"]
     assert "eva_local" not in mr.PROVIDER_ORDER
     assert mr.MODEL_ROUTES["general"]["provider"] == "groq"
+
+def test_local_only_route_marks_eva_local_as_enforced(monkeypatch):
+    from eva_local import client as local_client
+
+    monkeypatch.setattr(mr, "LOCAL_ONLY", True)
+    monkeypatch.setattr(local_client, "_configured_machines", lambda: ["A"])
+
+    decision = mr._eva_local_decision_from_route({
+        "provider": "eva_local",
+        "config_version": 11,
+    })
+
+    assert decision["provider"] == "eva_local"
+    assert decision["machine"] == "A"
+    assert decision["eligible"] is True
+    assert decision["selected"] is True
+    assert decision["enforced"] is True
+    assert decision["config_version"] == 11

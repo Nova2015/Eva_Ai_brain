@@ -11,7 +11,9 @@ import model_router as mr
 
 
 @pytest.fixture(autouse=True)
-def _skip_if_unavailable():
+def _skip_if_unavailable(monkeypatch):
+    # These tests cover legacy provider failover, not EVA local-only routing.
+    monkeypatch.setattr(mr, "LOCAL_ONLY", False)
     if not mr.PROVIDER_SHADOW_AVAILABLE:  # pragma: no cover
         pytest.skip("provider_shadow not importable")
 
@@ -40,8 +42,10 @@ def test_a_successful_call_is_observed_with_a_latency(monkeypatch):
 
 
 def test_a_failed_call_is_observed_with_its_error_code(monkeypatch):
+    # Isolate this test to Groq; ignore credentials loaded from .env.
     monkeypatch.setenv("GROQ_API_KEY", "x")
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)     # groq only, so one attempt
+    for key in ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "OLLAMA_URL"):
+        monkeypatch.delenv(key, raising=False)
 
     def rate_limited(*a, **k):
         raise RuntimeError("429 rate limit")
