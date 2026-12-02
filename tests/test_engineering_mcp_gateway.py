@@ -57,7 +57,7 @@ def test_mcp_call_requires_allowlist_and_data_governance_permission(tmp_path, mo
         record["data_id"],
         {"read": ["owner-1", "reviewer-1"], "write": ["owner-1"],
          "execute": [], "delete": []},
-        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        actor_id="owner-1",
     )
     mcp_gateway.register_mcp_tool(
         "blender_mcp", "scene_create", actor_id="owner-1",
@@ -78,7 +78,7 @@ def test_mcp_call_requires_allowlist_and_data_governance_permission(tmp_path, mo
         record["data_id"],
         {"read": ["owner-1", "reviewer-1"], "write": ["owner-1"],
          "execute": ["reviewer-1"], "delete": []},
-        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        actor_id="owner-1",
     )
     allowed = mcp_gateway.authorize_mcp_call(
         "blender_mcp", "scene_create", actor_id="reviewer-1",
