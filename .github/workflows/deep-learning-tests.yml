@@ -134,6 +134,7 @@ jobs:
         run: New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\EVA\DeepLearning" | Out-Null
       - name: Run Windows secure filesystem tests
         run: python -m pytest -q -rs src/test_providers.py tests/test_rag_gpu_priority.py tests/test_agent_service_gpu_reservation.py tests/test_agent_permissions.py tests/test_deep_learning_storage.py tests/test_deep_learning_windows_secure_fs.py tests/test_deep_learning_windows_secure_fs_access.py tests/test_deep_learning_windows_secure_fs_native_ops.py tests/test_deep_learning_gpu_coordinator.py tests/test_deep_learning_gpu_integration.py tests/test_deep_learning_worker.py::test_worker_publishes_real_model_through_secure_storage tests/test_memory_archive_key.py
+
   engineering-foundation-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20
