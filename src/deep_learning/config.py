@@ -79,13 +79,13 @@ def choose_compute_device(
 
 def get_runtime_policy() -> dict[str, Any]:
     training_mode = os.getenv("EVA_DL_TRAINING_MODE", "automatic").strip().lower()
-    environment = os.getenv("EVA_DL_ENVIRONMENT", "local-cloud").strip().lower()
+    environment = os.getenv("EVA_DL_ENVIRONMENT", "local").strip().lower()
     compute = os.getenv("EVA_DL_COMPUTE", "auto").strip().lower()
     cloud_enabled = os.getenv("EVA_DL_CLOUD_ENABLED", "false").strip().lower() == "true"
     if training_mode not in {"automatic", "manual"}:
         training_mode = "automatic"
     if environment not in {"local", "cloud", "local-cloud"}:
-        environment = "local-cloud"
+        environment = "local"
     if compute not in {"auto", "gpu", "cpu"}:
         compute = "auto"
 

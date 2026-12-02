@@ -235,3 +235,35 @@ def test_runtime_policy_reports_vram_headroom(monkeypatch):
 
     assert policy["reserved_vram_mb"] == 768
     assert policy["required_free_vram_mb"] == 1792
+
+
+def test_runtime_defaults_to_local_environment_and_disables_cloud(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from src.deep_learning.config import get_runtime_policy
+
+    monkeypatch.delenv("EVA_DL_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("EVA_DL_CLOUD_ENABLED", raising=False)
+    monkeypatch.setenv("EVA_DL_COMPUTE", "cpu")
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)))
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(virtual_memory=lambda: SimpleNamespace(available=8 * 1024**3)))
+
+    policy = get_runtime_policy()
+
+    assert policy["environment"] == "local"
+    assert policy["cloud_enabled"] is False
+    assert policy["cloud_ready"] is False
+    assert policy["private_data_cloud_transfer"] is False
+
+
+def test_invalid_environment_fails_back_to_local(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from src.deep_learning.config import get_runtime_policy
+
+    monkeypatch.setenv("EVA_DL_ENVIRONMENT", "remote-production")
+    monkeypatch.setenv("EVA_DL_COMPUTE", "cpu")
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)))
+    monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(virtual_memory=lambda: SimpleNamespace(available=8 * 1024**3)))
+
+    assert get_runtime_policy()["environment"] == "local"
