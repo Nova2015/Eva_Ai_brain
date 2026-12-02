@@ -85,8 +85,11 @@ class _JobCancelled(Exception):
 
 
 def require_train_admin(x_train_key: Optional[str] = Header(None, alias="X-Train-Key")) -> bool:
-    if ADMIN_KEY and x_train_key != ADMIN_KEY:
-        raise HTTPException(status_code=403, detail="X-Train-Key required")
+    # Fail closed: an unset admin key must never turn protected routes public.
+    if not ADMIN_KEY:
+        raise HTTPException(status_code=503, detail="Admin access is not configured")
+    if x_train_key != ADMIN_KEY:
+        raise HTTPException(status_code=403, detail="Valid X-Train-Key required")
     return True
 
 
