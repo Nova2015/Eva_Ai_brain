@@ -625,3 +625,31 @@ def list_audit_events(data_id: str) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+
+
+_PERMISSION_ACTIONS = ("read", "write", "execute", "delete")
+
+
+def authorize_data_action(
+    data_id: str, *, actor_id: str, workspace_id: str, action: str
+) -> bool:
+    """Check one explicit capability against the governed record's owner and ACL."""
+    for field, value in (("data_id", data_id), ("actor_id", actor_id), ("workspace_id", workspace_id)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field} is required")
+    if action not in _PERMISSION_ACTIONS:
+        raise ValueError(f"Unsupported permission action: {action}")
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT owner_id, permissions_json FROM data_items WHERE data_id=? AND workspace_id=?",
+            (data_id, workspace_id),
+        ).fetchone()
+    if row is None:
+        return False
+    if row["owner_id"] == actor_id:
+        return True
+    permissions = json.loads(row["permissions_json"])
+    principals = permissions.get(action, [])
+    if not isinstance(principals, list):
+        return False
+    return actor_id in principals

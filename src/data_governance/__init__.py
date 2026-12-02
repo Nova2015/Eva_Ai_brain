@@ -5,6 +5,7 @@ move, upload, expose, or delete user files.
 """
 
 from .identity_store import (
+    authorize_data_action,
     CLASSIFICATIONS,
     sha256_file,
     register_import,
@@ -25,6 +26,7 @@ from .identity_store import (
 )
 
 __all__ = [
+    "authorize_data_action",
     "CLASSIFICATIONS",
     "sha256_file",
     "register_import",

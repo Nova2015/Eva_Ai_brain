@@ -1,0 +1,945 @@
+"""Authenticated API for the EVA Engineering Tool Registry.
+
+These routes configure and inspect tools. They do not execute tools or start machines.
+"""
+from typing import Any, Optional, Union
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
+
+StrictNumber = Union[StrictFloat, StrictInt]
+
+try:
+    from ..rag.rag_routes_v2 import get_user_id
+except ImportError:
+    from rag.rag_routes_v2 import get_user_id
+from . import blender_adapter, calculix_adapter, dfm, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, tolerance_analysis, tool_registry, validation_service, workflow_engine
+
+
+router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
+
+
+def _authenticated(user_id: str) -> str:
+    if not user_id or user_id == "anonymous":
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user_id
+
+
+def _model_payload(model: BaseModel) -> dict[str, Any]:
+    model_dump = getattr(model, "model_dump", None)
+    return model_dump() if callable(model_dump) else model.dict()
+
+
+class ToolValidationRequest(BaseModel):
+    executable_path: str
+    version: Optional[str] = None
+
+
+class ToolEnableRequest(BaseModel):
+    enabled: StrictBool
+    approved: StrictBool
+    license_confirmed: StrictBool = False
+
+
+class ToolRegistrationRequest(BaseModel):
+    tool_id: str
+    name: str
+    category: str
+    integration_type: str
+    license_type: str
+    capabilities: list[str]
+    notes: str = ""
+    executable_candidates: list[str] = Field(default_factory=list)
+
+
+class EngineeringJobRequest(BaseModel):
+    job_type: str
+    tool_id: str
+    workspace_id: str
+    machine_id: str
+    input_manifest: dict[str, Any] = Field(default_factory=dict)
+    data_id: Optional[str] = None
+    classification: str = "private"
+    workflow_id: Optional[str] = None
+    step_id: Optional[str] = None
+    requires_approval: StrictBool = True
+
+
+class JobApprovalRequest(BaseModel):
+    approved: StrictBool
+
+
+class JobClaimRequest(BaseModel):
+    machine_id: str
+
+
+class JobCompletionRequest(BaseModel):
+    output_manifest: dict[str, Any] = Field(default_factory=dict)
+
+
+class JobFailureRequest(BaseModel):
+    error: str
+
+
+class WorkflowInstantiateRequest(BaseModel):
+    workspace_id: str
+    machine_id: str
+    data_id: Optional[str] = None
+    input_manifest: dict[str, Any] = Field(default_factory=dict)
+
+
+class MCPToolRegistrationRequest(BaseModel):
+    tool_name: str
+    description: str = ""
+    source_reviewed: StrictBool
+    approved: StrictBool
+
+
+class MCPToolEnableRequest(BaseModel):
+    enabled: StrictBool
+    approved: StrictBool
+
+
+class MCPAuthorizationRequest(BaseModel):
+    server_id: str
+    tool_name: str
+    workspace_id: str
+    data_id: str
+    action: str
+
+
+class ManufacturingValidationRequest(BaseModel):
+    input_manifest: dict[str, Any] = Field(default_factory=dict)
+    machine_start_requested: StrictBool = False
+    preflight_tools: StrictBool = False
+
+
+class ToleranceStackRequest(BaseModel):
+    dimensions: list[dict[str, Any]]
+    unit: str = "mm"
+
+
+class ClearanceFitRequest(BaseModel):
+    hole_nominal: StrictNumber
+    hole_plus_tolerance: StrictNumber
+    hole_minus_tolerance: StrictNumber
+    shaft_nominal: StrictNumber
+    shaft_plus_tolerance: StrictNumber
+    shaft_minus_tolerance: StrictNumber
+    unit: str = "mm"
+
+
+class FreeCADMacroRequest(BaseModel):
+    operations: list[dict[str, Any]]
+    workspace_id: str
+    document_name: str = "EVA_Engineering_Model"
+    approved: StrictBool
+
+
+class BlenderScriptRequest(BaseModel):
+    operations: list[dict[str, Any]]
+    workspace_id: str
+    scene_name: str = "EVA_Engineering_Scene"
+    approved: StrictBool
+
+
+class MaterialRegistrationRequest(BaseModel):
+    name: str
+    family: str
+    grade: str
+    source_reference: str
+    properties: dict[str, Any]
+    reviewer_id: str
+    manufacturer: str = ""
+
+
+class GovernedDataValidationRequest(BaseModel):
+    workspace_id: str
+
+
+class InjectionMoldingDFMRequest(BaseModel):
+    material_id: str
+    workspace_id: str
+    analysis: dict[str, Any]
+    rules: Optional[dict[str, Any]] = None
+
+
+class GmshMeshScriptRequest(BaseModel):
+    data_id: str
+    workspace_id: str
+    mesh_size_min_mm: StrictNumber
+    mesh_size_max_mm: StrictNumber
+    algorithm_3d: StrictInt = 10
+    element_order: StrictInt = 1
+    approved: StrictBool
+
+
+class CalculixStaticDeckRequest(BaseModel):
+    model_name: str
+    nodes: list[dict[str, Any]]
+    elements: list[dict[str, Any]]
+    element_type: str
+    material_id: str
+    workspace_id: str
+    boundary_conditions: list[dict[str, Any]]
+    concentrated_loads: list[dict[str, Any]]
+    approved: StrictBool
+
+
+class MaterialApprovalRequest(BaseModel):
+    approved: StrictBool
+
+
+class MaterialRejectionRequest(BaseModel):
+    reason: str
+
+
+@router.get("/tools")
+def engineering_tools(
+    category: Optional[str] = None,
+    enabled_only: StrictBool = False,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    return {"ok": True, "tools": tool_registry.list_tools(
+        category=category, enabled_only=enabled_only
+    )}
+
+
+@router.get("/tools/{tool_id}")
+def engineering_tool_detail(
+    tool_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    tool = tool_registry.get_tool(tool_id)
+    if tool is None:
+        raise HTTPException(status_code=404, detail="Engineering tool not found")
+    return {"ok": True, "tool": tool}
+
+
+@router.post("/tools")
+def engineering_register_tool(
+    req: ToolRegistrationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        tool = tool_registry.register_tool(
+            **_model_payload(req), actor_id=actor_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=f"Tool registration failed: {type(exc).__name__}")
+    return {"ok": True, "tool": tool}
+
+
+@router.post("/tools/{tool_id}/validate")
+def engineering_validate_tool(
+    tool_id: str,
+    req: ToolValidationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        tool = tool_registry.validate_tool_installation(
+            tool_id,
+            executable_path=req.executable_path,
+            actor_id=actor_id,
+            version=req.version,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering tool not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "tool": tool, "execution_performed": False}
+
+
+@router.post("/tools/{tool_id}/enable")
+def engineering_enable_tool(
+    tool_id: str,
+    req: ToolEnableRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        tool = tool_registry.set_tool_enabled(
+            tool_id,
+            enabled=req.enabled,
+            actor_id=actor_id,
+            approved=req.approved,
+            license_confirmed=req.license_confirmed,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering tool not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {
+        "ok": True,
+        "tool": tool,
+        "execution_performed": False,
+        "machine_started": False,
+    }
+
+
+@router.post("/jobs")
+def engineering_create_job(
+    req: EngineeringJobRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        job = job_manager.create_job(
+            **_model_payload(req), owner_id=actor_id, actor_id=actor_id
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "job": job, "execution_performed": False}
+
+
+@router.get("/jobs")
+def engineering_list_jobs(
+    workspace_id: str,
+    status: Optional[str] = None,
+    user_id: str = Depends(get_user_id),
+):
+    owner_id = _authenticated(user_id)
+    return {
+        "ok": True,
+        "jobs": job_manager.list_jobs(
+            owner_id=owner_id, workspace_id=workspace_id, status=status
+        ),
+    }
+
+
+@router.get("/jobs/{job_id}")
+def engineering_get_job(
+    job_id: str,
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    owner_id = _authenticated(user_id)
+    job = job_manager.get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Engineering job not found")
+    return {"ok": True, "job": job}
+
+
+@router.post("/jobs/{job_id}/approve")
+def engineering_approve_job(
+    job_id: str,
+    workspace_id: str,
+    req: JobApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        job = job_manager.approve_job(
+            job_id, owner_id=actor_id, workspace_id=workspace_id,
+            actor_id=actor_id, approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering job not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "job": job, "execution_performed": False}
+
+
+@router.post("/jobs/{job_id}/claim")
+def engineering_claim_job(
+    job_id: str,
+    workspace_id: str,
+    req: JobClaimRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        job = job_manager.claim_job(
+            job_id, owner_id=actor_id, workspace_id=workspace_id,
+            machine_id=req.machine_id, actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering job not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {
+        "ok": True, "job": job, "execution_performed": False,
+        "machine_started": False, "machine_failover": False,
+    }
+
+
+@router.post("/jobs/{job_id}/complete")
+def engineering_complete_job(
+    job_id: str,
+    workspace_id: str,
+    req: JobCompletionRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        job = job_manager.complete_job(
+            job_id, owner_id=actor_id, workspace_id=workspace_id,
+            actor_id=actor_id, output_manifest=req.output_manifest,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering job not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "job": job, "execution_performed": False}
+
+
+@router.post("/jobs/{job_id}/fail")
+def engineering_fail_job(
+    job_id: str,
+    workspace_id: str,
+    req: JobFailureRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        job = job_manager.fail_job(
+            job_id, owner_id=actor_id, workspace_id=workspace_id,
+            actor_id=actor_id, error=req.error,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering job not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "job": job, "execution_performed": False}
+
+
+@router.get("/workflows")
+def engineering_workflows(user_id: str = Depends(get_user_id)):
+    _authenticated(user_id)
+    return {"ok": True, "workflows": workflow_engine.list_workflows()}
+
+
+@router.get("/workflows/{workflow_id}")
+def engineering_workflow_detail(
+    workflow_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        return {"ok": True, "workflow": workflow_engine.get_workflow(workflow_id)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering workflow not found")
+
+
+@router.post("/workflows/{workflow_id}/validate")
+def engineering_validate_workflow(
+    workflow_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        result = workflow_engine.validate_workflow(workflow_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering workflow not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "validation": result, "execution_performed": False}
+
+
+@router.post("/workflows/{workflow_id}/instantiate")
+def engineering_instantiate_workflow(
+    workflow_id: str,
+    req: WorkflowInstantiateRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = workflow_engine.instantiate_workflow(
+            workflow_id,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            machine_id=req.machine_id,
+            actor_id=actor_id,
+            data_id=req.data_id,
+            input_manifest=req.input_manifest,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering workflow or tool not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "workflow": result, "execution_performed": False}
+
+
+@router.get("/mcp/tools")
+def engineering_mcp_tools(
+    server_id: Optional[str] = None,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    return {"ok": True, "tools": mcp_gateway.list_mcp_tools(server_id)}
+
+
+@router.post("/mcp/servers/{server_id}/tools")
+def engineering_register_mcp_tool(
+    server_id: str,
+    req: MCPToolRegistrationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        item = mcp_gateway.register_mcp_tool(
+            server_id, req.tool_name, actor_id=actor_id,
+            description=req.description,
+            source_reviewed=req.source_reviewed,
+            approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "tool": item, "execution_performed": False}
+
+
+@router.post("/mcp/servers/{server_id}/tools/{tool_name}/enable")
+def engineering_enable_mcp_tool(
+    server_id: str,
+    tool_name: str,
+    req: MCPToolEnableRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        item = mcp_gateway.set_mcp_tool_enabled(
+            server_id, tool_name, enabled=req.enabled,
+            actor_id=actor_id, approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="MCP tool not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "tool": item, "execution_performed": False}
+
+
+@router.post("/mcp/authorize")
+def engineering_authorize_mcp_call(
+    req: MCPAuthorizationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = mcp_gateway.authorize_mcp_call(
+            req.server_id, req.tool_name, actor_id=actor_id,
+            workspace_id=req.workspace_id, data_id=req.data_id, action=req.action,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="MCP tool or governed data not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "authorization": result, "execution_performed": False}
+
+
+@router.get("/mcp/audit")
+def engineering_mcp_audit(
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    return {
+        "ok": True,
+        "events": mcp_gateway.list_mcp_audit(
+            actor_id=actor_id, workspace_id=workspace_id
+        ),
+    }
+
+
+@router.get("/manufacturing/processes")
+def engineering_manufacturing_processes(
+    category: Optional[str] = None,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    return {"ok": True, "processes": manufacturing.list_processes(category)}
+
+
+@router.get("/manufacturing/processes/{process_id}")
+def engineering_manufacturing_process_detail(
+    process_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        return {"ok": True, "process": manufacturing.get_process(process_id)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Manufacturing process not found")
+
+
+@router.post("/manufacturing/processes/{process_id}/validate")
+def engineering_validate_manufacturing_process(
+    process_id: str,
+    req: ManufacturingValidationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        result = manufacturing.validate_process_request(
+            process_id,
+            input_manifest=req.input_manifest,
+            machine_start_requested=req.machine_start_requested,
+            preflight_tools=req.preflight_tools,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Manufacturing process not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "validation": result, "physical_execution_performed": False}
+
+
+@router.post("/tolerance/stack")
+def engineering_tolerance_stack(
+    req: ToleranceStackRequest,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        result = tolerance_analysis.calculate_tolerance_stack(
+            req.dimensions, unit=req.unit
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "analysis": result, "engineering_approval": "not_granted"}
+
+
+@router.post("/tolerance/fit")
+def engineering_clearance_fit(
+    req: ClearanceFitRequest,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        result = tolerance_analysis.evaluate_clearance_fit(
+            hole_nominal=req.hole_nominal,
+            hole_plus_tolerance=req.hole_plus_tolerance,
+            hole_minus_tolerance=req.hole_minus_tolerance,
+            shaft_nominal=req.shaft_nominal,
+            shaft_plus_tolerance=req.shaft_plus_tolerance,
+            shaft_minus_tolerance=req.shaft_minus_tolerance,
+            unit=req.unit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "analysis": result, "engineering_approval": "not_granted"}
+
+
+@router.post("/cad/freecad/macro")
+def engineering_build_freecad_macro(
+    req: FreeCADMacroRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        manifest = freecad_adapter.build_freecad_macro(
+            req.operations,
+            document_name=req.document_name,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            actor_id=actor_id,
+            approved=req.approved,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "macro": manifest,
+        "execution_performed": False,
+        "machine_started": False,
+    }
+
+
+@router.post("/3d/blender/script")
+def engineering_build_blender_script(
+    req: BlenderScriptRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        manifest = blender_adapter.build_blender_script(
+            req.operations,
+            scene_name=req.scene_name,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            actor_id=actor_id,
+            approved=req.approved,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "script": manifest,
+        "execution_performed": False,
+        "machine_started": False,
+    }
+
+
+@router.get("/materials")
+def engineering_materials(
+    workspace_id: str,
+    status: Optional[str] = None,
+    user_id: str = Depends(get_user_id),
+):
+    owner_id = _authenticated(user_id)
+    return {
+        "ok": True,
+        "materials": materials.list_materials(
+            owner_id=owner_id, workspace_id=workspace_id, status=status
+        ),
+    }
+
+
+@router.post("/materials")
+def engineering_register_material(
+    workspace_id: str,
+    req: MaterialRegistrationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    owner_id = _authenticated(user_id)
+    try:
+        item = materials.register_material(
+            **_model_payload(req),
+            owner_id=owner_id,
+            workspace_id=workspace_id,
+            actor_id=owner_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "material": item, "status": "pending_review"}
+
+
+@router.get("/materials/{material_id}")
+def engineering_material_detail(
+    material_id: str,
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    owner_id = _authenticated(user_id)
+    item = materials.get_material(
+        material_id, owner_id=owner_id, workspace_id=workspace_id
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Material not found")
+    return {"ok": True, "material": item}
+
+
+@router.get("/materials/{material_id}/audit")
+def engineering_material_audit(
+    material_id: str,
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    owner_id = _authenticated(user_id)
+    try:
+        events = materials.list_material_audit(
+            material_id, owner_id=owner_id, workspace_id=workspace_id
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Material not found")
+    return {"ok": True, "material_id": material_id, "events": events}
+
+
+@router.get("/materials/review-queue")
+def engineering_material_review_queue(
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    reviewer_id = _authenticated(user_id)
+    return {
+        "ok": True,
+        "materials": materials.list_materials_for_reviewer(
+            reviewer_id=reviewer_id, workspace_id=workspace_id
+        ),
+    }
+
+
+@router.post("/materials/{material_id}/approve")
+def engineering_approve_material(
+    material_id: str,
+    workspace_id: str,
+    req: MaterialApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    reviewer_id = _authenticated(user_id)
+    assigned = materials.list_materials_for_reviewer(
+        reviewer_id=reviewer_id, workspace_id=workspace_id
+    )
+    material = next((item for item in assigned if item["material_id"] == material_id), None)
+    if material is None:
+        raise HTTPException(status_code=404, detail="Assigned material review item not found")
+    try:
+        result = materials.approve_material(
+            material_id, owner_id=material["owner_id"], workspace_id=workspace_id,
+            actor_id=reviewer_id, approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Material review item no longer exists")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    return {"ok": True, "material": result, "status": result["status"]}
+
+
+@router.post("/materials/{material_id}/reject")
+def engineering_reject_material(
+    material_id: str,
+    workspace_id: str,
+    req: MaterialRejectionRequest,
+    user_id: str = Depends(get_user_id),
+):
+    reviewer_id = _authenticated(user_id)
+    assigned = materials.list_materials_for_reviewer(
+        reviewer_id=reviewer_id, workspace_id=workspace_id
+    )
+    material = next((item for item in assigned if item["material_id"] == material_id), None)
+    if material is None:
+        raise HTTPException(status_code=404, detail="Assigned material review item not found")
+    try:
+        result = materials.reject_material(
+            material_id, owner_id=material["owner_id"], workspace_id=workspace_id,
+            actor_id=reviewer_id, reason=req.reason,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Material review item no longer exists")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    return {"ok": True, "material": result, "status": result["status"]}
+
+
+@router.post("/data/{data_id}/validate")
+def engineering_validate_governed_data(
+    data_id: str,
+    req: GovernedDataValidationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = validation_service.validate_governed_data(
+            data_id, owner_id=actor_id, workspace_id=req.workspace_id, actor_id=actor_id
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed Data ID not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "result": result}
+
+
+@router.post("/dfm/injection-molding/analyze")
+def engineering_analyze_injection_molding_dfm(
+    req: InjectionMoldingDFMRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = dfm.analyze_injection_molding_dfm(
+            req.analysis,
+            material_id=req.material_id,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            actor_id=actor_id,
+            rules=req.rules,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Approved material record not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "dfm": result}
+
+
+@router.post("/mesh/gmsh/script")
+def engineering_build_gmsh_mesh_script(
+    req: GmshMeshScriptRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        manifest = gmsh_adapter.build_gmsh_mesh_script(
+            data_id=req.data_id,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            actor_id=actor_id,
+            mesh_size_min_mm=req.mesh_size_min_mm,
+            mesh_size_max_mm=req.mesh_size_max_mm,
+            algorithm_3d=req.algorithm_3d,
+            element_order=req.element_order,
+            approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed STEP Data ID not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "mesh_script": manifest,
+        "mesh_generation_performed": False,
+        "solver_execution_performed": False,
+        "engineering_approval": "not_granted",
+    }
+
+
+@router.post("/fea/calculix/input-deck")
+def engineering_build_calculix_deck(
+    req: CalculixStaticDeckRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        payload = _model_payload(req)
+        payload["owner_id"] = actor_id
+        payload["actor_id"] = actor_id
+        manifest = calculix_adapter.build_calculix_static_deck(**payload)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Approved material record not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "input_deck": manifest,
+        "solver_execution_performed": False,
+        "engineering_approval": "not_granted",
+    }
+
+# Material registration requires an assigned independent reviewer before approval.
