@@ -18,6 +18,32 @@ from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 import math
 
+import re
+
+CAD_JOBS_DIR = Path(os.getenv("EVA_CAD_JOBS", "/tmp/eva_cad_jobs")).expanduser().resolve()
+CAD_JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def get_job_directory(job_id: str, create: bool = False) -> Path:
+    """Return a validated job directory contained within the configured CAD root."""
+    if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", job_id):
+        raise ValueError("Invalid CAD job_id")
+    root = CAD_JOBS_DIR.resolve()
+    job_dir = (root / job_id).resolve()
+    try:
+        job_dir.relative_to(root)
+    except ValueError:
+        raise ValueError("CAD job directory escapes the configured storage root")
+    if create:
+        job_dir.mkdir(parents=True, exist_ok=True)
+        resolved = job_dir.resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            raise ValueError("CAD job directory escapes the configured storage root")
+        job_dir = resolved
+    return job_dir
+
 # ── 2D Drafting with ezdxf ────────────────────────────────────────────────────
 
 def generate_2d_draft(
@@ -422,8 +448,7 @@ Return ONLY valid JSON with this structure (no preamble):
     params = json.loads(resp.choices[0].message.content.strip())
 
     # Generate CAD files
-    output_dir = Path(f"/tmp/eva_cad_jobs/{job_id}")
-    output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = get_job_directory(job_id, create=True)
 
     # 2D Draft
     draft_path = generate_2d_draft(
@@ -492,14 +517,18 @@ def get_file_size(filepath: str) -> str:
 
 def list_generated_files(job_id: str) -> List[Dict]:
     """List all CAD files generated for a job"""
-    job_dir = Path(f"/tmp/eva_cad_jobs/{job_id}")
+    job_dir = get_job_directory(job_id)
 
-    if not job_dir.exists():
+    if not job_dir.exists() or not job_dir.is_dir():
         return []
 
     files = []
-    for f in job_dir.glob("*"):
-        if f.is_file():
+    for f in job_dir.iterdir():
+        if f.is_file() and not f.is_symlink():
+            try:
+                f.resolve().relative_to(job_dir.resolve())
+            except ValueError:
+                continue
             files.append({
                 'filename': f.name,
                 'type': f.suffix[1:].upper(),
