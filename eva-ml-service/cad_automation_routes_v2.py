@@ -18,8 +18,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends
 from pydantic import BaseModel
+
+from training_jobs import require_train_admin
 
 from cad_generator import (
     generate_from_description,
@@ -30,7 +32,7 @@ from cad_generator import (
     generate_technical_specs,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_train_admin)])
 CAD_JOBS_DIR = Path(os.getenv("EVA_CAD_JOBS", "/tmp/eva_cad_jobs"))
 CAD_JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
