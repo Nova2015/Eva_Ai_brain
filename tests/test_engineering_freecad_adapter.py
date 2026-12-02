@@ -38,13 +38,11 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
     assert manifest["machine_start_allowed"] is False
     assert manifest["created_by"] == "owner-1"
     assert hashlib.sha256(macro_text.encode("utf-8")).hexdigest() == manifest["sha256"]
-    governed_macro = get_record(
-        manifest["macro_data_id"], owner_id="owner-1", workspace_id="cad"
-    )
+    governed_macro = get_record(manifest["macro_data_id"])
+    assert governed_macro["owner_id"] == "owner-1"
+    assert governed_macro["workspace_id"] == "cad"
     assert governed_macro["sha256"] == manifest["sha256"]
-    events = list_audit_events(
-        manifest["macro_data_id"], owner_id="owner-1", workspace_id="cad"
-    )
+    events = list_audit_events(manifest["macro_data_id"])
     assert events[-1]["action"] == "freecad_macro_prepared"
     assert "Part.makeBox" in macro_text
     assert "Part.makeCylinder" in macro_text
