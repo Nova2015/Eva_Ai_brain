@@ -337,6 +337,7 @@ def stage_gmsh_geometry_preflight(
         staged_geo = work_dir / "preflight.geo"
         script = "\n".join([
             'SetFactory("OpenCASCADE");',
+            'Geometry.OCCTargetUnit = "MM";',
             'Merge "/source/source.step";',
             "vols[] = Volume{:};",
             'Printf("EVA_VOLUME_COUNT=%g", #vols[]);',
