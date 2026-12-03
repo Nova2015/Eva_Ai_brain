@@ -116,7 +116,7 @@ def test_concurrent_runner_claim_has_exactly_one_winner(tmp_path, monkeypatch):
     def attempt(runner):
         try:
             return _claim(job, runner=runner)
-        except (ValueError, sqlite3.OperationalError):
+        except ValueError:
             return None
 
     with ThreadPoolExecutor(max_workers=2) as pool:
