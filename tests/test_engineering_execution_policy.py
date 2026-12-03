@@ -188,7 +188,7 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
     step = tmp_path / "part.step"
     step.write_text(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('fixture'),'2;1');\nENDSEC;\n"
-        "DATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n",
+        "DATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n#2=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
     source = register_import(
