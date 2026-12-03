@@ -122,3 +122,60 @@ def test_concurrent_runner_claim_has_exactly_one_winner(tmp_path, monkeypatch):
     winners = [item for item in results if item is not None]
     assert len(winners) == 1
     assert winners[0]["job"]["status"] == "running"
+
+
+def test_runner_completion_requires_active_matching_lease_and_consumes_it(
+    tmp_path, monkeypatch
+):
+    job = _queued_job(tmp_path, monkeypatch)
+    claimed = _claim(job)
+    args = dict(
+        owner_id="owner-1", workspace_id="cad", machine_id="machine-a",
+        runner_id="runner-a", actor_id="owner-1",
+        output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": "a" * 64}]},
+    )
+    with pytest.raises(PermissionError, match="identity or token is invalid"):
+        runner_leases.complete_runner_job(
+            job["job_id"], **args, lease_token="wrong-token"
+        )
+    with pytest.raises(PermissionError, match="identity or token is invalid"):
+        runner_leases.complete_runner_job(
+            job["job_id"], **{**args, "runner_id": "runner-b"},
+            lease_token=claimed["lease_token"],
+        )
+
+    completed = runner_leases.complete_runner_job(
+        job["job_id"], **args, lease_token=claimed["lease_token"]
+    )
+    assert completed["status"] == "succeeded"
+    with job_manager._connect() as conn:
+        lease = conn.execute(
+            "SELECT runner_id, lease_token_hash, lease_expires_at "
+            "FROM engineering_runner_leases WHERE job_id=?",
+            (job["job_id"],),
+        ).fetchone()
+    assert lease["runner_id"] is None
+    assert lease["lease_token_hash"] is None
+    assert lease["lease_expires_at"] is None
+    with pytest.raises(PermissionError, match="No active runner lease"):
+        runner_leases.complete_runner_job(
+            job["job_id"], **args, lease_token=claimed["lease_token"]
+        )
+
+
+def test_runner_completion_rejects_expired_lease(tmp_path, monkeypatch):
+    job = _queued_job(tmp_path, monkeypatch)
+    claimed = _claim(job)
+    expired = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    with job_manager._connect() as conn:
+        conn.execute(
+            "UPDATE engineering_runner_leases SET lease_expires_at=? WHERE job_id=?",
+            (expired, job["job_id"]),
+        )
+    with pytest.raises(PermissionError, match="expired"):
+        runner_leases.complete_runner_job(
+            job["job_id"], owner_id="owner-1", workspace_id="cad",
+            machine_id="machine-a", runner_id="runner-a",
+            lease_token=claimed["lease_token"], actor_id="owner-1",
+            output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": "a" * 64}]},
+        )
