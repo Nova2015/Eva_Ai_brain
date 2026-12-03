@@ -123,6 +123,17 @@ _DEFAULT_TOOLS: tuple[dict[str, Any], ...] = (
         "notes": "Primary mesh-generation candidate.",
     },
     {
+        "tool_id": "docker",
+        "name": "Docker Engine CLI",
+        "category": "container_runtime",
+        "integration_type": "local_cli",
+        "license_type": "open_source",
+        "capabilities": ["offline_container_execution", "resource_limits", "network_isolation"],
+        "executable_candidates": ["docker.exe", "docker"],
+        "machine_start_allowed": False,
+        "notes": "Local sandbox runtime only; validate executable identity and explicitly enable before use.",
+    },
+    {
         "tool_id": "netgen",
         "name": "Netgen",
         "category": "mesh",
