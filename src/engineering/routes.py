@@ -4,7 +4,7 @@ These routes configure and inspect tools. They do not execute tools or start mac
 """
 from typing import Any, Optional, Union
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
