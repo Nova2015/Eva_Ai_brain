@@ -112,7 +112,7 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
         record_limit = entity_matches[index + 1].start() if index + 1 < entity_count else len(data_text)
         record = data_text[record_start:record_limit]
         body = record.lstrip()
-        if not body or not (body.startswith("(") or re.match(r"[A-Z][A-Z0-9_]*\\s*\\(", body)):
+        if not body or not (body.startswith("(") or re.match(r"[A-Z][A-Z0-9_]*\s*\(", body)):
             return _result(
                 False, "step_header",
                 [f"STEP entity #{entity_ids[index]} has an invalid entity instance body"],
