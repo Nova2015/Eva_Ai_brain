@@ -397,6 +397,8 @@ def stage_gmsh_job(
         )
         return {
             "job_id": job_id,
+            "script_data_id": script_data_id,
+            "source_data_id": source_data_id,
             "job_directory": str(job_root),
             "input_directory": str(input_dir),
             "output_directory": str(output_dir),
@@ -415,6 +417,29 @@ def stage_gmsh_job(
 _GMSH_IMAGE_INSPECT_TIMEOUT_SECONDS = 15
 _GMSH_DEFAULT_TIMEOUT_SECONDS = 900
 _GMSH_CLEANUP_TIMEOUT_SECONDS = 15
+
+
+def build_gmsh_execution_identity(staged_job: dict[str, str], image_digest: str) -> str:
+    """Bind approval to the exact staged job, governed inputs and pinned image."""
+    required = (
+        "job_id", "script_data_id", "source_data_id",
+        "staged_geo_sha256", "staged_step_sha256",
+    )
+    if not isinstance(staged_job, dict) or any(
+        not isinstance(staged_job.get(key), str) or not staged_job[key].strip()
+        for key in required
+    ):
+        raise ValueError("A complete governed Gmsh staging manifest is required")
+    if not isinstance(image_digest, str) or not _IMAGE_DIGEST.fullmatch(image_digest):
+        raise ValueError("Gmsh image must be pinned by an immutable sha256 digest")
+    for key in ("staged_geo_sha256", "staged_step_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", staged_job[key]):
+            raise ValueError("Staged Gmsh input SHA-256 is invalid")
+    return "|".join((
+        "eva-gmsh-v1", image_digest, staged_job["job_id"],
+        staged_job["script_data_id"], staged_job["source_data_id"],
+        staged_job["staged_geo_sha256"], staged_job["staged_step_sha256"],
+    ))
 
 
 def run_gmsh_job(
@@ -437,6 +462,7 @@ def run_gmsh_job(
     required = (
         "job_id", "job_directory", "input_directory", "output_directory",
         "input_filename", "output_filename", "staged_geo_sha256", "staged_step_sha256",
+        "script_data_id", "source_data_id",
     )
     if not isinstance(staged_job, dict) or any(
         not isinstance(staged_job.get(key), str) or not staged_job[key].strip()
@@ -445,8 +471,9 @@ def run_gmsh_job(
         raise ValueError("A complete staged Gmsh job manifest is required")
     if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 7200:
         raise ValueError("Gmsh execution timeout must be between 1 and 7200 seconds")
-    if not isinstance(script_data_id, str) or not script_data_id.strip():
-        raise ValueError("Governed Gmsh script Data ID is required")
+    if (not isinstance(script_data_id, str) or not script_data_id.strip()
+            or staged_job["script_data_id"] != script_data_id):
+        raise PermissionError("Gmsh staging manifest does not match the approved script Data ID")
 
     job_root = Path(staged_job["job_directory"]).expanduser()
     input_dir = Path(staged_job["input_directory"]).expanduser()
@@ -517,7 +544,7 @@ def run_gmsh_job(
     consume_execution_approval(
         approval_id, script_data_id, tool_id="gmsh",
         owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        execution_identity=image_digest,
+        execution_identity=build_gmsh_execution_identity(staged_job, image_digest),
     )
     record_governance_event(
         script_data_id, "gmsh_execution_started",
