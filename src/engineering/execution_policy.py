@@ -35,7 +35,7 @@ def _is_immutable_image_ref(value: str) -> bool:
     )
 _ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _ALLOWED_TOOL_COMMANDS = {
-    "gmsh": ("gmsh", "-3"),
+    "gmsh": ("gmsh", "-3", "-format", "msh2"),
 }
 _DEFAULT_MEMORY = "2g"
 _DEFAULT_CPUS = "2"
