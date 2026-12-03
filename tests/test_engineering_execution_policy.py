@@ -224,10 +224,14 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     input_dir.mkdir(parents=True)
     output_dir.mkdir()
     (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\\n', encoding="utf-8")
+    (input_dir / "source.step").write_bytes(b"fixture STEP")
+    (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\\n', encoding="utf-8")
     staged = {
         "job_id": "gmsh-test-job", "job_directory": str(job_root),
         "input_directory": str(input_dir), "output_directory": str(output_dir),
         "input_filename": "job.geo", "output_filename": "mesh.msh",
+        "staged_geo_sha256": hashlib.sha256((input_dir / "job.geo").read_bytes()).hexdigest(),
+        "staged_step_sha256": hashlib.sha256((input_dir / "source.step").read_bytes()).hexdigest(),
     }
     docker = tmp_path / "docker"
     docker.write_text("docker cli placeholder", encoding="utf-8")
@@ -296,11 +300,14 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     input_dir, output_dir = job_root / "input", job_root / "output"
     input_dir.mkdir(parents=True)
     output_dir.mkdir()
+    (input_dir / "source.step").write_bytes(b"fixture STEP")
     (input_dir / "job.geo").write_text("", encoding="utf-8")
     staged = {
         "job_id": "gmsh-test-job", "job_directory": str(job_root),
         "input_directory": str(input_dir), "output_directory": str(output_dir),
         "input_filename": "job.geo", "output_filename": "mesh.msh",
+        "staged_geo_sha256": hashlib.sha256((input_dir / "job.geo").read_bytes()).hexdigest(),
+        "staged_step_sha256": hashlib.sha256((input_dir / "source.step").read_bytes()).hexdigest(),
     }
     docker = tmp_path / "docker"
     docker.write_text("docker cli placeholder", encoding="utf-8")
