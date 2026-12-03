@@ -437,8 +437,8 @@ def test_step_validator_rejects_missing_entity_references(tmp_path):
     path = tmp_path / "missing-reference.step"
     _write_step_structure_fixture(
         path,
-        "#1=(SI_UNIT(.MILLI.,.METRE.));\\n"
-        "#2=CARTESIAN_POINT('',#999);\\n",
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',#999);\n",
     )
 
     result = domain_validation.validate_step_file(path)
@@ -452,9 +452,9 @@ def test_step_validator_accepts_resolved_references_and_ignores_string_contents(
     path = tmp_path / "resolved-reference.step"
     _write_step_structure_fixture(
         path,
-        "#1=(SI_UNIT(.MILLI.,.METRE.));\\n"
-        "#2=CARTESIAN_POINT('literal #999',(0.,0.,0.));\\n"
-        "#3=AXIS1('',#2);\\n",
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('literal #999',(0.,0.,0.));\n"
+        "#3=AXIS1('',#2);\n",
     )
 
     result = domain_validation.validate_step_file(path)
