@@ -7,11 +7,13 @@ directly executable through this policy helper.
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -394,6 +396,155 @@ def stage_gmsh_job(
         shutil.rmtree(job_root, ignore_errors=True)
         raise
 
+
+
+_GMSH_IMAGE_INSPECT_TIMEOUT_SECONDS = 15
+_GMSH_DEFAULT_TIMEOUT_SECONDS = 900
+_GMSH_CLEANUP_TIMEOUT_SECONDS = 15
+
+
+def run_gmsh_job(
+    staged_job: dict[str, str],
+    *,
+    image_digest: str,
+    approval_id: str,
+    script_data_id: str,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+    timeout_seconds: int = _GMSH_DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Execute one staged Gmsh job in a verified, offline Docker sandbox.
+
+    Docker must be registered, SHA-256 validated, and explicitly enabled.
+    The local image must already exist under the exact pinned RepoDigest;
+    this function never pulls images or invokes a shell.
+    """
+    required = (
+        "job_id", "job_directory", "input_directory", "output_directory",
+        "input_filename", "output_filename",
+    )
+    if not isinstance(staged_job, dict) or any(
+        not isinstance(staged_job.get(key), str) or not staged_job[key].strip()
+        for key in required
+    ):
+        raise ValueError("A complete staged Gmsh job manifest is required")
+    if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 7200:
+        raise ValueError("Gmsh execution timeout must be between 1 and 7200 seconds")
+    if not isinstance(script_data_id, str) or not script_data_id.strip():
+        raise ValueError("Governed Gmsh script Data ID is required")
+
+    job_root = Path(staged_job["job_directory"]).expanduser()
+    if job_root.is_symlink():
+        raise ValueError("Gmsh job directory must not be a symlink")
+    job_root = job_root.resolve(strict=True)
+    input_dir = Path(staged_job["input_directory"]).resolve(strict=True)
+    output_dir = Path(staged_job["output_directory"]).resolve(strict=True)
+    if input_dir.parent != job_root or output_dir.parent != job_root or input_dir == output_dir:
+        raise ValueError("Staged Gmsh directories do not match the job manifest")
+    cid_file = job_root / "container.cid"
+    if cid_file.exists() or cid_file.is_symlink():
+        raise ValueError("Gmsh Docker container ID file already exists")
+    output_path = output_dir / staged_job["output_filename"]
+    if output_path.exists() or output_path.is_symlink():
+        raise ValueError("Gmsh output path must be absent before execution")
+
+    docker_tool = tool_registry.resolve_tool("docker")
+    docker_path = docker_tool["executable_path"]
+    docker = Path(docker_path)
+    if docker.is_symlink() or not docker.is_file():
+        raise PermissionError("Validated Docker executable is no longer a regular file")
+
+    if not isinstance(image_digest, str) or not _IMAGE_DIGEST.fullmatch(image_digest):
+        raise ValueError("CAD sandbox image must be pinned by an immutable sha256 digest")
+    inspect = subprocess.run(
+        [str(docker), "image", "inspect", image_digest, "--format", "{{json .RepoDigests}}"],
+        shell=False, check=False, capture_output=True, text=True,
+        timeout=_GMSH_IMAGE_INSPECT_TIMEOUT_SECONDS,
+    )
+    if inspect.returncode != 0:
+        raise RuntimeError("Pinned Gmsh image is not available locally; image pulls are disabled")
+    try:
+        repo_digests = json.loads(inspect.stdout)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Docker returned an invalid local image identity response") from exc
+    if not isinstance(repo_digests, list) or image_digest not in repo_digests:
+        raise PermissionError("Local Docker image RepoDigest does not match the approved Gmsh image")
+
+    argv = build_gmsh_sandbox_argv(
+        docker_executable=str(docker), image_digest=image_digest,
+        input_directory=input_dir, output_directory=output_dir,
+        input_filename=staged_job["input_filename"],
+        output_filename=staged_job["output_filename"],
+    )
+    # Add a host-side container ID file so timeout cleanup can target only this job.
+    argv[3:3] = ["--cidfile=" + str(cid_file), "--label=eva.gmsh.job=" + staged_job["job_id"]]
+
+    # Consume approval only after all non-mutating preflight checks have passed.
+    consume_execution_approval(
+        approval_id, script_data_id, tool_id="gmsh",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+    )
+    record_governance_event(
+        script_data_id, "gmsh_execution_started",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"job_id": staged_job["job_id"], "image_digest": image_digest,
+                 "timeout_seconds": timeout_seconds},
+    )
+
+    process = None
+    try:
+        process = subprocess.Popen(
+            argv, shell=False, cwd=str(job_root),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            return_code = process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+            if cid_file.is_file() and not cid_file.is_symlink():
+                container_id = cid_file.read_text(encoding="ascii").strip()
+                if re.fullmatch(r"[0-9a-f]{64}", container_id):
+                    cleanup = subprocess.run(
+                        [str(docker), "rm", "--force", container_id],
+                        shell=False, check=False, stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
+                    )
+                    if cleanup.returncode != 0:
+                        raise RuntimeError("Gmsh timed out and Docker container cleanup failed")
+                else:
+                    raise RuntimeError("Gmsh timed out; Docker returned an invalid container ID")
+            else:
+                raise RuntimeError("Gmsh timed out before a container ID was recorded; cleanup requires review")
+            raise TimeoutError(f"Gmsh execution exceeded {timeout_seconds} seconds")
+        if return_code != 0:
+            raise RuntimeError(f"Gmsh Docker runner exited with code {return_code}")
+        validated = validate_gmsh_output(output_dir, staged_job["output_filename"])
+        result = {
+            "job_id": staged_job["job_id"],
+            "status": "completed",
+            "execution_performed": True,
+            "mesh_generation_performed": True,
+            "return_code": return_code,
+            "mesh": validated,
+        }
+        record_governance_event(
+            script_data_id, "gmsh_execution_completed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "mesh_sha256": validated["sha256"],
+                     "node_count": validated["node_count"],
+                     "element_count": validated["element_count"]},
+        )
+        return result
+    except Exception as exc:
+        record_governance_event(
+            script_data_id, "gmsh_execution_failed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
+        )
+        raise
 
 
 _MAX_GMSH_OUTPUT_BYTES = 512 * 1024 * 1024
