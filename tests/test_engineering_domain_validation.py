@@ -407,3 +407,26 @@ def test_step_validator_accepts_multiline_entity_and_semicolon_inside_string(tmp
 
     assert result["ok"] is True
     assert result["entity_count"] == 2
+
+
+@pytest.mark.parametrize(
+    "entity_record, expected_issue",
+    [
+        ("#0=(SI_UNIT(.MILLI.,.METRE.));\n", "must be positive"),
+        ("#1=;\n", "invalid entity instance body"),
+        ("#1=NOT_AN_ENTITY;\n", "invalid entity instance body"),
+    ],
+)
+def test_step_validator_rejects_invalid_entity_ids_and_instance_bodies(
+    tmp_path, entity_record, expected_issue
+):
+    path = tmp_path / "invalid-entity.step"
+    _write_step_structure_fixture(
+        path,
+        entity_record + "#2=CARTESIAN_POINT('',(0.,0.,0.));\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is False
+    assert any(expected_issue in issue for issue in result["issues"])
