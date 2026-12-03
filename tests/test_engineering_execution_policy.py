@@ -223,7 +223,6 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     input_dir, output_dir = job_root / "input", job_root / "output"
     input_dir.mkdir(parents=True)
     output_dir.mkdir()
-    (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\\n', encoding="utf-8")
     (input_dir / "source.step").write_bytes(b"fixture STEP")
     (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\\n', encoding="utf-8")
     staged = {
