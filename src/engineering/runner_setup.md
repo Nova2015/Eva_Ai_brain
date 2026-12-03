@@ -54,3 +54,28 @@ file and its SHA-256 must match before the job can become `succeeded`.
 This endpoint records completion only. It does not start CAD, Gmsh, CalculiX,
 Blender, or CNC tools. Tool execution remains subject to the separate execution
 policy and explicit approval gates.
+
+## Gmsh API execution sequence
+
+The API exposes three separate authenticated operations. All requests must use the
+owner's session; no request accepts a host filesystem path.
+
+1. Prepare a governed script with `POST /engineering/mesh/gmsh/script`.
+2. Stage the governed script and STEP Data IDs with
+   `POST /engineering/mesh/gmsh/stage`. The server persists the staged manifest
+   under the configured sandbox root and returns its opaque job ID.
+3. Obtain the exact local immutable Docker image identity (RepoDigest or image ID).
+   Submit `POST /engineering/mesh/gmsh/approve` with the staged job ID, script and
+   source Data IDs, workspace, image identity, and `approved: true`. This creates
+   a one-use approval bound to the staged input hashes and image identity; it does
+   not execute Gmsh.
+4. Submit `POST /engineering/mesh/gmsh/execute` with those same identifiers,
+   the returned approval ID, image identity, and an optional timeout (1–7200
+   seconds). The server reloads the persisted manifest by job ID and rechecks
+   owner/workspace scope before calling the Docker sandbox runner.
+
+The Docker executable must already be registered, validated, and enabled, and
+the exact immutable image must already exist locally. The runner never pulls an
+image. Gmsh runs with network disabled and resource limits from the execution
+policy. A successful response includes the validated mesh metadata and SHA-256.
+This API does not start a CNC machine or grant engineering sign-off.
