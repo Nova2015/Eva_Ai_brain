@@ -2,9 +2,12 @@
 
 These routes configure and inspect tools. They do not execute tools or start machines.
 """
+import hmac
+import os
 from typing import Any, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
 StrictNumber = Union[StrictFloat, StrictInt]
@@ -13,7 +16,7 @@ try:
     from ..rag.rag_routes_v2 import get_user_id
 except ImportError:
     from rag.rag_routes_v2 import get_user_id
-from . import blender_adapter, calculix_adapter, dfm, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import report, blender_adapter, calculix_adapter, dfm, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -23,6 +26,15 @@ def _authenticated(user_id: str) -> str:
     if not user_id or user_id == "anonymous":
         raise HTTPException(status_code=401, detail="Authentication required")
     return user_id
+
+
+def _require_runner(x_eva_runner_token: Optional[str] = Header(default=None)) -> None:
+    """Require the server-configured secret for trusted local-runner completion."""
+    expected = os.getenv("EVA_ENGINEERING_RUNNER_TOKEN", "")
+    if not expected:
+        raise HTTPException(status_code=403, detail="Job completion over HTTP is disabled")
+    if not x_eva_runner_token or not hmac.compare_digest(x_eva_runner_token, expected):
+        raise HTTPException(status_code=403, detail="Invalid runner token")
 
 
 def _model_payload(model: BaseModel) -> dict[str, Any]:
@@ -383,16 +395,23 @@ def engineering_complete_job(
     workspace_id: str,
     req: JobCompletionRequest,
     user_id: str = Depends(get_user_id),
+    _runner: None = Depends(_require_runner),
 ):
     actor_id = _authenticated(user_id)
     try:
+        verify_dir = job_manager.resolve_job_artifact_dir(
+            job_id, owner_id=actor_id, workspace_id=workspace_id
+        )
         job = job_manager.complete_job(
             job_id, owner_id=actor_id, workspace_id=workspace_id,
             actor_id=actor_id, output_manifest=req.output_manifest,
+            verify_dir=verify_dir,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="Engineering job not found")
-    except ValueError as exc:
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return {"ok": True, "job": job, "execution_performed": False}
 
@@ -943,3 +962,19 @@ def engineering_build_calculix_deck(
     }
 
 # Material registration requires an assigned independent reviewer before approval.
+
+@router.get("/workflows/{workflow_id}/report", response_class=HTMLResponse)
+def engineering_workflow_report(
+    workflow_id: str,
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    owner_id = _authenticated(user_id)
+    jobs = [
+        job for job in job_manager.list_jobs(owner_id=owner_id, workspace_id=workspace_id)
+        if job.get("workflow_id") == workflow_id
+    ]
+    if not jobs:
+        raise HTTPException(status_code=404, detail="No jobs found for this workflow")
+    return HTMLResponse(report.build_workflow_report(jobs, title=f"Workflow {workflow_id}"))
+
