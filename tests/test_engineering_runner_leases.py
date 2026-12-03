@@ -1,7 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-import sqlite3
-
 import pytest
 
 from src.engineering import job_manager, runner_leases, tool_registry
