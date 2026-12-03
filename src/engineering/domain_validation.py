@@ -130,7 +130,7 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
         if not terminated or not record[:cursor].strip():
             return _result(False, "step_header", [f"STEP entity #{entity_ids[index]} is malformed or missing its semicolon terminator"], entity_count=entity_count)
 
-    upper = text.upper()
+    upper = data_text.upper()
     si_prefix_scales = {
         "$": ("metre", 1000.0),
         ".MILLI.": ("millimetre", 1.0),
