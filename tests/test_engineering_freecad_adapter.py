@@ -37,7 +37,7 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
     assert manifest["execution_performed"] is False
     assert manifest["machine_start_allowed"] is False
     assert manifest["created_by"] == "owner-1"
-    assert hashlib.sha256(macro_text.encode("utf-8")).hexdigest() == manifest["sha256"]
+    assert hashlib.sha256(macro_path.read_bytes()).hexdigest() == manifest["sha256"]
     governed_macro = get_record(manifest["macro_data_id"])
     assert governed_macro["owner_id"] == "owner-1"
     assert governed_macro["workspace_id"] == "cad"
