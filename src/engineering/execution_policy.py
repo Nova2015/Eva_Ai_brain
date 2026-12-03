@@ -1,9 +1,7 @@
-"""Fail-closed CAD execution approval and Docker sandbox policy.
+"""Fail-closed CAD execution approvals, staging, and Docker sandbox runtime.
 
-This module deliberately builds, but does not launch, a sandbox command. A
-runtime adapter must stage container-native input/output paths and validate
-artifacts before invoking subprocess; prepared FreeCAD/Gmsh files are not
-directly executable through this policy helper.
+FreeCAD macros are not launched here. Gmsh execution is limited to a staged,
+digest-pinned, offline Docker job with one-use governance approval.
 """
 from __future__ import annotations
 
@@ -59,6 +57,15 @@ def _init(conn: sqlite3.Connection) -> None:
             revoked_at TEXT
         )"""
     )
+    columns = {
+        row["name"] for row in conn.execute(
+            "PRAGMA table_info(engineering_execution_approvals)"
+        ).fetchall()
+    }
+    if "execution_identity" not in columns:
+        conn.execute(
+            "ALTER TABLE engineering_execution_approvals ADD COLUMN execution_identity TEXT"
+        )
     conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_execution_approval_scope
            ON engineering_execution_approvals
@@ -100,8 +107,9 @@ def approve_execution(
     workspace_id: str,
     actor_id: str,
     approved: bool,
+    execution_identity: str | None = None,
 ) -> dict[str, str]:
-    """Create a one-use approval bound to the exact governed artifact hash and tool."""
+    """Create a one-use approval bound to artifact, tool and optional runtime identity."""
     if approved is not True:
         raise PermissionError("Separate explicit approval is required for CAD execution")
     if tool_id not in {"freecad", "gmsh"}:
@@ -115,17 +123,18 @@ def approve_execution(
         conn.execute(
             """INSERT INTO engineering_execution_approvals
                (approval_id, artifact_data_id, artifact_sha256, tool_id,
-                owner_id, workspace_id, approved_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                owner_id, workspace_id, approved_by, execution_identity)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (approval_id, artifact_data_id, record["sha256"], tool_id,
-             owner_id, workspace_id, actor_id),
+             owner_id, workspace_id, actor_id, execution_identity),
         )
         conn.commit()
     record_governance_event(
         artifact_data_id, "cad_execution_approval_granted",
         owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
         details={"approval_id": approval_id, "tool_id": tool_id,
-                 "artifact_sha256": record["sha256"]},
+                 "artifact_sha256": record["sha256"],
+                 "execution_identity": execution_identity},
     )
     return {
         "approval_id": approval_id,
@@ -145,8 +154,9 @@ def consume_execution_approval(
     owner_id: str,
     workspace_id: str,
     actor_id: str,
+    execution_identity: str | None = None,
 ) -> dict[str, str]:
-    """Atomically consume a one-use approval after rechecking governance and hash."""
+    """Atomically consume approval after rechecking governance, hash and runtime identity."""
     if not isinstance(approval_id, str) or not approval_id.startswith("EVA-EXEC-"):
         raise ValueError("A valid execution approval ID is required")
     record = _validate_artifact_scope(
@@ -173,6 +183,9 @@ def consume_execution_approval(
         if row["artifact_sha256"] != record["sha256"]:
             conn.rollback()
             raise PermissionError("Artifact changed after approval; a new approval is required")
+        if row["execution_identity"] != execution_identity:
+            conn.rollback()
+            raise PermissionError("Execution runtime identity differs from the approved identity")
         cursor = conn.execute(
             """UPDATE engineering_execution_approvals SET consumed_at=CURRENT_TIMESTAMP
                WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
@@ -186,7 +199,8 @@ def consume_execution_approval(
         artifact_data_id, "cad_execution_approval_consumed",
         owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
         details={"approval_id": approval_id, "tool_id": tool_id,
-                 "artifact_sha256": record["sha256"]},
+                 "artifact_sha256": record["sha256"],
+                 "execution_identity": execution_identity},
     )
     return {
         "approval_id": approval_id,
@@ -503,6 +517,7 @@ def run_gmsh_job(
     consume_execution_approval(
         approval_id, script_data_id, tool_id="gmsh",
         owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        execution_identity=image_digest,
     )
     record_governance_event(
         script_data_id, "gmsh_execution_started",
