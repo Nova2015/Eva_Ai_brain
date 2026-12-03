@@ -520,6 +520,8 @@ def stage_gmsh_job(
             "job_id": job_id,
             "script_data_id": script_data_id,
             "source_data_id": source_data_id,
+            "owner_id": owner_id,
+            "workspace_id": workspace_id,
             "job_directory": str(job_root),
             "input_directory": str(input_dir),
             "output_directory": str(output_dir),
@@ -551,6 +553,62 @@ def stage_gmsh_job(
         shutil.rmtree(job_root, ignore_errors=True)
         raise
 
+
+
+def load_staged_gmsh_job(
+    job_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    script_data_id: str,
+    source_data_id: str,
+) -> dict[str, str]:
+    """Load a server-persisted staged manifest; callers never provide filesystem paths."""
+    if not isinstance(job_id, str) or not re.fullmatch(r"gmsh-[0-9a-f]{32}", job_id):
+        raise ValueError("Invalid staged Gmsh job ID")
+    if not all(isinstance(value, str) and value.strip() for value in
+               (owner_id, workspace_id, script_data_id, source_data_id)):
+        raise ValueError("Authenticated owner, workspace and governed Data IDs are required")
+    configured_root = Path(os.getenv("EVA_ENGINEERING_SANDBOX_DIR", str(
+        Path(__file__).resolve().parents[2] / "data" / "engineering" / "sandbox"
+    ))).expanduser()
+    if configured_root.is_symlink() or not configured_root.is_dir():
+        raise ValueError("Gmsh staging root is missing or unsafe")
+    root = configured_root.resolve(strict=True)
+    matches = [p for p in root.glob(job_id + "-*") if p.is_dir() and not p.is_symlink()]
+    if len(matches) != 1:
+        raise KeyError("Staged Gmsh job was not found")
+    job_root = matches[0].resolve(strict=True)
+    if job_root.parent != root or not job_root.name.startswith(job_id + "-"):
+        raise PermissionError("Staged Gmsh job is outside the configured sandbox")
+    manifest_path = job_root / "staged_job.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("Persisted Gmsh job manifest is missing or unsafe")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("Persisted Gmsh job manifest is invalid") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("Persisted Gmsh job manifest is invalid")
+    expected = {
+        "job_id": job_id,
+        "owner_id": owner_id,
+        "workspace_id": workspace_id,
+        "script_data_id": script_data_id,
+        "source_data_id": source_data_id,
+        "job_directory": str(job_root),
+        "input_directory": str(job_root / "input"),
+        "output_directory": str(job_root / "output"),
+        "input_filename": "job.geo",
+        "output_filename": "mesh.msh",
+        "status": "staged_not_executed",
+    }
+    if any(manifest.get(key) != value for key, value in expected.items()):
+        raise PermissionError("Persisted Gmsh job manifest does not match the requested scope")
+    for key in ("staged_geo_sha256", "staged_step_sha256"):
+        if not isinstance(manifest.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", manifest[key]):
+            raise ValueError("Persisted Gmsh staged input hash is invalid")
+    return manifest
 
 
 _GMSH_IMAGE_INSPECT_TIMEOUT_SECONDS = 15
