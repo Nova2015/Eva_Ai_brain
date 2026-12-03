@@ -23,8 +23,24 @@ def _result(ok: bool, validator: str, issues: list[str], **details: Any) -> dict
     }
 
 
+_MAX_STEP_FILE_BYTES = 100 * 1024 * 1024
+_MAX_STEP_ENTITY_COUNT = 2_000_000
+
+
 def validate_step_file(file_path: str | Path) -> dict[str, Any]:
     path = Path(file_path)
+    try:
+        file_size = path.stat().st_size
+    except OSError as exc:
+        return _result(False, "step_header", [f"Unable to inspect STEP file: {type(exc).__name__}"])
+    if file_size <= 0:
+        return _result(False, "step_header", ["STEP file is empty"])
+    if file_size > _MAX_STEP_FILE_BYTES:
+        return _result(
+            False, "step_header",
+            [f"STEP file exceeds the {_MAX_STEP_FILE_BYTES}-byte size limit"],
+            file_size_bytes=file_size, max_file_size_bytes=_MAX_STEP_FILE_BYTES,
+        )
     try:
         text = path.read_text(encoding="latin-1", errors="strict")
     except OSError as exc:
@@ -34,14 +50,22 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
     missing = [token for token in required if token not in upper]
     if missing:
         return _result(False, "step_header", ["Missing STEP exchange markers: " + ", ".join(missing)])
-    entity_count = len(re.findall(r"(?m)^\s*#\d+\s*=", text))
+    entity_count = sum(1 for _ in re.finditer(r"(?m)^\\s*#\\d+\\s*=", text))
     if entity_count == 0:
         return _result(False, "step_header", ["STEP DATA section contains no entity instances"])
+    if entity_count > _MAX_STEP_ENTITY_COUNT:
+        return _result(
+            False, "step_header",
+            [f"STEP entity count exceeds the {_MAX_STEP_ENTITY_COUNT}-entity limit"],
+            entity_count=entity_count, max_entity_count=_MAX_STEP_ENTITY_COUNT,
+            file_size_bytes=file_size,
+        )
     return _result(
         True, "step_header", [], entity_count=entity_count,
+        file_size_bytes=file_size, max_file_size_bytes=_MAX_STEP_FILE_BYTES,
+        max_entity_count=_MAX_STEP_ENTITY_COUNT,
         geometry_validation="pending_occt_or_cad_kernel",
     )
-
 
 def _triangle_area(a: tuple[float, float, float],
                    b: tuple[float, float, float],
