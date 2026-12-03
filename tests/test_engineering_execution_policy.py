@@ -18,7 +18,8 @@ def governed_step(tmp_path, monkeypatch):
     step.write_text(
         "ISO-10303-21;\nHEADER;\n"
         "FILE_DESCRIPTION(('fixture'),'2;1');\nENDSEC;\n"
-        "DATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "DATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
         "ENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
