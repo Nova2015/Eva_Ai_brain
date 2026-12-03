@@ -2,8 +2,6 @@
 
 These routes configure and inspect tools. They do not execute tools or start machines.
 """
-import hmac
-import os
 from typing import Any, Optional, Union
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -16,7 +14,7 @@ try:
     from ..rag.rag_routes_v2 import get_user_id
 except ImportError:
     from rag.rag_routes_v2 import get_user_id
-from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -26,15 +24,6 @@ def _authenticated(user_id: str) -> str:
     if not user_id or user_id == "anonymous":
         raise HTTPException(status_code=401, detail="Authentication required")
     return user_id
-
-
-def _require_runner(x_eva_runner_token: Optional[str] = Header(default=None)) -> None:
-    """Require the server-configured secret for trusted local-runner completion."""
-    expected = os.getenv("EVA_ENGINEERING_RUNNER_TOKEN", "")
-    if not expected:
-        raise HTTPException(status_code=403, detail="Job completion over HTTP is disabled")
-    if not x_eva_runner_token or not hmac.compare_digest(x_eva_runner_token, expected):
-        raise HTTPException(status_code=403, detail="Invalid runner token")
 
 
 def _model_payload(model: BaseModel) -> dict[str, Any]:
@@ -83,9 +72,25 @@ class JobApprovalRequest(BaseModel):
 
 class JobClaimRequest(BaseModel):
     machine_id: str
+    runner_id: str
+    lease_seconds: StrictInt = 60
+
+
+class JobHeartbeatRequest(BaseModel):
+    machine_id: str
+    runner_id: str
+    lease_token: str
+    lease_seconds: StrictInt = 60
+
+
+class JobRecoveryRequest(BaseModel):
+    machine_id: str
 
 
 class JobCompletionRequest(BaseModel):
+    machine_id: str
+    runner_id: str
+    lease_token: str
     output_manifest: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -398,7 +403,57 @@ def engineering_claim_job(
 ):
     actor_id = _authenticated(user_id)
     try:
-        job = job_manager.claim_job(
+        claim = runner_leases.claim_runner_job(
+            job_id, owner_id=actor_id, workspace_id=workspace_id,
+            machine_id=req.machine_id, runner_id=req.runner_id,
+            actor_id=actor_id, lease_seconds=req.lease_seconds,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering job not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {
+        "ok": True, **claim, "execution_performed": False,
+        "machine_started": False, "machine_failover": False,
+    }
+
+
+@router.post("/jobs/{job_id}/heartbeat")
+def engineering_heartbeat_job(
+    job_id: str,
+    workspace_id: str,
+    req: JobHeartbeatRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = runner_leases.heartbeat_runner_job(
+            job_id, owner_id=actor_id, workspace_id=workspace_id,
+            machine_id=req.machine_id, runner_id=req.runner_id,
+            lease_token=req.lease_token, actor_id=actor_id,
+            lease_seconds=req.lease_seconds,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering job not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, **result, "execution_performed": False}
+
+
+@router.post("/jobs/{job_id}/recover")
+def engineering_recover_job(
+    job_id: str,
+    workspace_id: str,
+    req: JobRecoveryRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        job = runner_leases.recover_expired_runner_job(
             job_id, owner_id=actor_id, workspace_id=workspace_id,
             machine_id=req.machine_id, actor_id=actor_id,
         )
@@ -408,10 +463,7 @@ def engineering_claim_job(
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    return {
-        "ok": True, "job": job, "execution_performed": False,
-        "machine_started": False, "machine_failover": False,
-    }
+    return {"ok": True, "job": job, "execution_performed": False}
 
 
 @router.post("/jobs/{job_id}/complete")
@@ -420,17 +472,17 @@ def engineering_complete_job(
     workspace_id: str,
     req: JobCompletionRequest,
     user_id: str = Depends(get_user_id),
-    _runner: None = Depends(_require_runner),
 ):
     actor_id = _authenticated(user_id)
     try:
         verify_dir = job_manager.resolve_job_artifact_dir(
             job_id, owner_id=actor_id, workspace_id=workspace_id
         )
-        job = job_manager.complete_job(
+        job = runner_leases.complete_runner_job(
             job_id, owner_id=actor_id, workspace_id=workspace_id,
-            actor_id=actor_id, output_manifest=req.output_manifest,
-            verify_dir=verify_dir,
+            machine_id=req.machine_id, runner_id=req.runner_id,
+            lease_token=req.lease_token, actor_id=actor_id,
+            output_manifest=req.output_manifest, verify_dir=verify_dir,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="Engineering job not found")
