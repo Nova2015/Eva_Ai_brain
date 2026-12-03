@@ -110,6 +110,9 @@ def test_docker_sandbox_argv_is_hardened_and_shell_free(tmp_path):
     assert "--pull=never" in argv
     assert image in argv
     assert "gmsh" in argv
+    assert argv[argv.index("gmsh") + 1:argv.index("gmsh") + 4] == [
+        "-3", "-format", "msh2",
+    ]
     assert not any("docker.sock" in item for item in argv)
 
 
