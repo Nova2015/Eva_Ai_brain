@@ -13,6 +13,8 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -120,7 +122,7 @@ def approve_execution(
     """Create a one-use approval bound to artifact, tool and optional runtime identity."""
     if approved is not True:
         raise PermissionError("Separate explicit approval is required for CAD execution")
-    if tool_id not in {"freecad", "gmsh"}:
+    if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight"}:
         raise ValueError("Only the FreeCAD and Gmsh execution adapters are supported")
     record = _validate_artifact_scope(
         artifact_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
@@ -270,6 +272,118 @@ def build_gmsh_sandbox_argv(
     ]
 
 
+
+def stage_gmsh_geometry_preflight(
+    source_data_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+    staging_root: str | os.PathLike[str] | None = None,
+) -> dict[str, str]:
+    """Stage a governed STEP copy and isolated OpenCASCADE metrics script."""
+    if actor_id != owner_id or not all(
+        isinstance(value, str) and value.strip()
+        for value in (source_data_id, owner_id, workspace_id, actor_id)
+    ):
+        raise PermissionError("Authenticated owner and governed STEP Data ID are required")
+
+    record = get_record(source_data_id)
+    if record is None:
+        raise KeyError("Governed STEP Data ID was not found")
+    if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
+        raise PermissionError("Governed STEP is outside the requested owner/workspace scope")
+    if not authorize_data_action(
+        source_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
+    ):
+        raise PermissionError("Execute permission is required for the governed STEP")
+    source_path = Path(record["file_path"])
+    if source_path.is_symlink() or not source_path.is_file():
+        raise PermissionError("Governed STEP must be a regular non-symlink file")
+    if source_path.suffix.lower() not in {".step", ".stp"}:
+        raise ValueError("Geometry preflight requires a governed .step or .stp file")
+    if sha256_file(source_path) != record.get("sha256"):
+        raise ValueError("Governed STEP SHA-256 changed")
+    validation = validate_step_file(source_path)
+    if not validation["ok"]:
+        raise ValueError("STEP header validation failed: " + "; ".join(validation["issues"]))
+
+    configured_root = Path(staging_root).expanduser() if staging_root else (
+        Path(os.getenv("EVA_ENGINEERING_SANDBOX_DIR", str(
+            Path(__file__).resolve().parents[2] / "data" / "engineering" / "sandbox"
+        )))
+    )
+    if configured_root.is_symlink():
+        raise ValueError("Geometry preflight staging root must not be a symlink")
+    configured_root.mkdir(parents=True, exist_ok=True)
+    root = configured_root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Geometry preflight staging root must be a directory")
+
+    job_id = "gmsh-geometry-" + uuid.uuid4().hex
+    job_root = Path(tempfile.mkdtemp(prefix=job_id + "-", dir=str(root)))
+    try:
+        source_dir = job_root / "source"
+        work_dir = job_root / "work"
+        source_dir.mkdir(mode=0o700)
+        work_dir.mkdir(mode=0o700)
+
+        staged_step = source_dir / "source.step"
+        with source_path.open("rb") as source, staged_step.open("xb") as target:
+            shutil.copyfileobj(source, target, length=1024 * 1024)
+        if sha256_file(staged_step) != record["sha256"]:
+            raise ValueError("Staged STEP SHA-256 does not match governed source")
+
+        staged_geo = work_dir / "preflight.geo"
+        script = "\n".join([
+            'SetFactory("OpenCASCADE");',
+            'Merge "/source/source.step";',
+            "vols[] = Volume{:};",
+            'Printf("EVA_VOLUME_COUNT=%g", #vols[]);',
+            "For i In {0:#vols[]-1}",
+            "    bb() = BoundingBox Volume {vols(i)};",
+            "    vol = Mass Volume {vols(i)};",
+            '    Printf("EVA_VOLUME tag=%g mass=%.17g bbox=%.17g,%.17g,%.17g,%.17g,%.17g,%.17g",',
+            "        vols(i), vol, bb(0), bb(1), bb(2), bb(3), bb(4), bb(5));",
+            "EndFor",
+            "",
+        ])
+        with staged_geo.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(script)
+
+        try:
+            staged_step.chmod(0o400)
+            staged_geo.chmod(0o400)
+            source_dir.chmod(0o500)
+            work_dir.chmod(0o700)
+            job_root.chmod(0o700)
+        except OSError:
+            pass
+
+        record_governance_event(
+            source_data_id, "gmsh_geometry_preflight_staged",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "job_id": job_id,
+                "source_sha256": record["sha256"],
+                "staged_step_sha256": sha256_file(staged_step),
+                "staged_geo_sha256": sha256_file(staged_geo),
+            },
+        )
+        return {
+            "job_id": job_id,
+            "source_data_id": source_data_id,
+            "source_sha256": record["sha256"],
+            "job_directory": str(job_root),
+            "source_directory": str(source_dir),
+            "work_directory": str(work_dir),
+            "staged_step_sha256": sha256_file(staged_step),
+            "staged_geo_sha256": sha256_file(staged_geo),
+            "status": "staged_not_executed",
+        }
+    except Exception:
+        shutil.rmtree(job_root, ignore_errors=True)
+        raise
 
 def stage_gmsh_job(
     script_data_id: str,
@@ -448,6 +562,92 @@ def build_gmsh_execution_identity(staged_job: dict[str, str], image_digest: str)
         staged_job["script_data_id"], staged_job["source_data_id"],
         staged_job["staged_geo_sha256"], staged_job["staged_step_sha256"],
     ))
+
+
+
+def build_gmsh_geometry_preflight_identity(
+    staged_job: dict[str, str], image_digest: str
+) -> str:
+    """Bind geometry-preflight approval to its own staged inputs and image."""
+    required = (
+        "job_id", "source_data_id",
+        "staged_geo_sha256", "staged_step_sha256",
+    )
+    if not isinstance(staged_job, dict) or any(
+        not isinstance(staged_job.get(key), str) or not staged_job[key].strip()
+        for key in required
+    ):
+        raise ValueError("A complete geometry-preflight staging manifest is required")
+    if not _is_immutable_image_ref(image_digest):
+        raise ValueError("Gmsh image must use an immutable sha256 image identity")
+    for key in ("staged_geo_sha256", "staged_step_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", staged_job[key]):
+            raise ValueError("Geometry-preflight staged input SHA-256 is invalid")
+    return "|".join((
+        "eva-gmsh-geometry-preflight-v1",
+        image_digest,
+        staged_job["job_id"],
+        staged_job["source_data_id"],
+        staged_job["staged_geo_sha256"],
+        staged_job["staged_step_sha256"],
+    ))
+
+
+def build_gmsh_geometry_preflight_argv(
+    *,
+    docker_executable: str,
+    image_digest: str,
+    source_directory: str | os.PathLike[str],
+    work_directory: str | os.PathLike[str],
+) -> list[str]:
+    """Build an offline, read-only-input Gmsh OpenCASCADE preflight command."""
+    if not _is_immutable_image_ref(image_digest):
+        raise ValueError("CAD sandbox image must use an immutable sha256 image identity")
+    if not isinstance(docker_executable, str) or not docker_executable.strip():
+        raise ValueError("docker_executable is required")
+
+    executable_path = Path(docker_executable).expanduser()
+    if executable_path.is_symlink():
+        raise ValueError("Docker executable must not be a symlink")
+    executable = executable_path.resolve(strict=True)
+    if not executable.is_file():
+        raise ValueError("Docker executable must be an existing regular file")
+
+    source = Path(source_directory).expanduser()
+    work = Path(work_directory).expanduser()
+    if source.is_symlink() or work.is_symlink():
+        raise ValueError("Geometry-preflight mount directories must not be symlinks")
+    source = source.resolve(strict=True)
+    work = work.resolve(strict=True)
+    if not source.is_dir() or not work.is_dir():
+        raise ValueError("Geometry-preflight mounts must be existing directories")
+    if source == work or source in work.parents or work in source.parents:
+        raise ValueError("Geometry-preflight mounts must be separate and non-nested")
+    if any("," in str(item) or any(ord(ch) < 32 for ch in str(item))
+           for item in (source, work)):
+        raise ValueError("Geometry-preflight mount paths contain unsupported characters")
+
+    staged_step = source / "source.step"
+    staged_geo = work / "preflight.geo"
+    for staged, label in (
+        (staged_step, "STEP input"),
+        (staged_geo, "geometry script"),
+    ):
+        if staged.is_symlink() or not staged.is_file():
+            raise ValueError(
+                f"Staged geometry-preflight {label} must be a regular non-symlink file"
+            )
+
+    return [
+        str(executable), "run", "--rm", "--pull=never",
+        "--network=none", "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--pids-limit=" + _DEFAULT_PIDS,
+        "--memory=" + _DEFAULT_MEMORY, "--cpus=" + _DEFAULT_CPUS,
+        "--user=1000:1000", "--tmpfs=/tmp:rw,noexec,nosuid,size=64m",
+        "--mount", f"type=bind,src={source},dst=/source,readonly",
+        "--mount", f"type=bind,src={work},dst=/work",
+        image_digest, "gmsh", "/work/preflight.geo", "-0", "-v", "4",
+    ]
 
 
 def run_gmsh_job(
@@ -629,6 +829,362 @@ def run_gmsh_job(
         raise
 
 
+
+_MAX_GMSH_GEOMETRY_LOG_BYTES = 10 * 1024 * 1024
+_GMSH_CONTAINER_NAME_PREFIX = "eva-geo-"
+_GMSH_READ_CHUNK_BYTES = 64 * 1024
+_GMSH_POLL_SECONDS = 0.05
+_GMSH_STREAM_JOIN_SECONDS = 5
+
+
+def _verify_staged_geometry_inputs(
+    staged_step: Path, staged_geo: Path, staged_job: dict[str, str]
+) -> None:
+    """Fail closed unless the staged STEP and GEO files still match their SHA-256."""
+    for path, expected_hash, label in (
+        (staged_step, staged_job["staged_step_sha256"], "STEP input"),
+        (staged_geo, staged_job["staged_geo_sha256"], "geometry script"),
+    ):
+        if path.is_symlink() or not path.is_file():
+            raise PermissionError(f"Staged {label} must be a regular non-symlink file")
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+            raise ValueError(f"Staged {label} SHA-256 manifest is invalid")
+        if sha256_file(path) != expected_hash:
+            raise PermissionError(f"Staged {label} changed after staging")
+
+
+def _pump_limited_stream(
+    stream: Any,
+    handle: Any,
+    limit_bytes: int,
+    limit_hit: threading.Event,
+    errors: list[BaseException],
+) -> None:
+    """Copy a process stream to a log file, stopping as soon as limit_bytes is exceeded."""
+    written = 0
+    try:
+        while True:
+            chunk = stream.read(_GMSH_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            remaining = limit_bytes - written
+            if len(chunk) > remaining:
+                if remaining > 0:
+                    handle.write(chunk[:remaining])
+                limit_hit.set()
+                break
+            handle.write(chunk)
+            written += len(chunk)
+        handle.flush()
+    except BaseException as exc:  # recorded and handled by the supervising thread
+        errors.append(exc)
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _stop_runner_process(process: subprocess.Popen) -> None:
+    """Kill the local `docker run` client without raising."""
+    if process.poll() is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _remove_gmsh_container(docker: Path, container_name: str, reason: str) -> None:
+    """`docker kill` then `docker rm --force` the named container; fail closed on error."""
+    failure = (
+        f"Geometry preflight {reason} and Docker cleanup failed; cleanup requires review"
+    )
+    try:
+        subprocess.run(
+            [str(docker), "kill", container_name],
+            shell=False, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
+        )
+        removal = subprocess.run(
+            [str(docker), "rm", "--force", container_name],
+            shell=False, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(failure) from exc
+    detail = (removal.stderr or b"").decode("utf-8", errors="replace").lower()
+    if removal.returncode != 0 and not (
+        "no such container" in detail or "already in progress" in detail
+    ):
+        raise RuntimeError(failure)
+
+
+def run_gmsh_geometry_preflight(
+    staged_job: dict[str, str],
+    *,
+    image_digest: str,
+    approval_id: str,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+    timeout_seconds: int = _GMSH_DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Execute an approved, offline OpenCASCADE geometry-only preflight."""
+    required = (
+        "job_id", "job_directory", "source_directory", "work_directory",
+        "source_data_id", "staged_geo_sha256", "staged_step_sha256",
+    )
+    if not isinstance(staged_job, dict) or any(
+        not isinstance(staged_job.get(key), str) or not staged_job[key].strip()
+        for key in required
+    ):
+        raise ValueError("Geometry preflight manifest is incomplete")
+
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int):
+        raise ValueError("Geometry preflight timeout must be an integer")
+    if not 1 <= timeout_seconds <= 7200:
+        raise ValueError("Geometry preflight timeout must be between 1 and 7200 seconds")
+
+    if actor_id != owner_id or not all(
+        isinstance(value, str) and value.strip()
+        for value in (approval_id, owner_id, workspace_id, actor_id)
+    ):
+        raise PermissionError("Authenticated owner and one-time approval are required")
+
+    job_root = Path(staged_job["job_directory"])
+    source_dir = Path(staged_job["source_directory"])
+    work_dir = Path(staged_job["work_directory"])
+
+    for directory, label in (
+        (job_root, "job"), (source_dir, "source"), (work_dir, "work"),
+    ):
+        if directory.is_symlink() or not directory.is_dir():
+            raise PermissionError(f"Geometry preflight {label} directory is invalid")
+
+    job_root = job_root.resolve(strict=True)
+    source_dir = source_dir.resolve(strict=True)
+    work_dir = work_dir.resolve(strict=True)
+    if (
+        source_dir.parent != job_root
+        or work_dir.parent != job_root
+        or source_dir == work_dir
+    ):
+        raise ValueError("Geometry preflight directories do not match the job manifest")
+
+    staged_step = source_dir / "source.step"
+    staged_geo = work_dir / "preflight.geo"
+    _verify_staged_geometry_inputs(staged_step, staged_geo, staged_job)
+
+    cid_file = job_root / "container.cid"
+    stdout_path = job_root / "geometry.stdout.log"
+    stderr_path = job_root / "geometry.stderr.log"
+    for path in (cid_file, stdout_path, stderr_path):
+        if path.exists() or path.is_symlink():
+            raise ValueError("Geometry preflight execution artifacts must be absent")
+
+    docker_tool = tool_registry.resolve_tool("docker")
+    docker = Path(docker_tool["executable_path"])
+    if docker.is_symlink() or not docker.is_file():
+        raise PermissionError("Validated Docker executable is no longer a regular file")
+    docker = docker.resolve(strict=True)
+
+    if not _is_immutable_image_ref(image_digest):
+        raise ValueError("CAD sandbox image must use an immutable sha256 image identity")
+
+    if _IMAGE_ID.fullmatch(image_digest):
+        inspect_format = "{{.Id}}"
+        identity_kind = "Image ID"
+    else:
+        inspect_format = "{{json .RepoDigests}}"
+        identity_kind = "RepoDigest"
+
+    inspect = subprocess.run(
+        [str(docker), "image", "inspect", image_digest, "--format", inspect_format],
+        shell=False, check=False, capture_output=True, text=True,
+        timeout=_GMSH_IMAGE_INSPECT_TIMEOUT_SECONDS,
+    )
+    if inspect.returncode != 0:
+        raise RuntimeError("Pinned Gmsh image is not available locally; image pulls are disabled")
+
+    if identity_kind == "Image ID":
+        if inspect.stdout.strip() != image_digest:
+            raise PermissionError("Local Docker image ID does not match the approved image")
+    else:
+        try:
+            repo_digests = json.loads(inspect.stdout)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("Docker returned an invalid local image identity response") from exc
+        if not isinstance(repo_digests, list) or image_digest not in repo_digests:
+            raise PermissionError("Local Docker image RepoDigest does not match the approved image")
+
+    docker_tool = tool_registry.resolve_tool("docker")
+    if Path(docker_tool["executable_path"]).resolve(strict=True) != docker:
+        raise PermissionError("Validated Docker executable path changed during preflight")
+
+    argv = build_gmsh_geometry_preflight_argv(
+        docker_executable=str(docker),
+        image_digest=image_digest,
+        source_directory=source_dir,
+        work_directory=work_dir,
+    )
+    container_name = _GMSH_CONTAINER_NAME_PREFIX + uuid.uuid4().hex
+    argv[3:3] = [
+        "--name=" + container_name,
+        "--cidfile=" + str(cid_file),
+        "--label=eva.gmsh.geometry_preflight=" + staged_job["job_id"],
+    ]
+
+    identity = build_gmsh_geometry_preflight_identity(staged_job, image_digest)
+    consume_execution_approval(
+        approval_id, staged_job["source_data_id"],
+        tool_id="gmsh_geometry_preflight",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        execution_identity=identity,
+    )
+
+    record_governance_event(
+        staged_job["source_data_id"], "gmsh_geometry_preflight_started",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={
+            "job_id": staged_job["job_id"],
+            "image_digest": image_digest,
+            "timeout_seconds": timeout_seconds,
+            "container_name": container_name,
+        },
+    )
+
+    try:
+        # Re-verify the staged inputs immediately before launch to keep the
+        # check-to-use window as small as possible.
+        _verify_staged_geometry_inputs(staged_step, staged_geo, staged_job)
+
+        output_limit_hit = threading.Event()
+        capture_errors: list[BaseException] = []
+        with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
+            process = subprocess.Popen(
+                argv, shell=False, cwd=str(job_root),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+            readers = [
+                threading.Thread(
+                    target=_pump_limited_stream,
+                    args=(stream, handle, _MAX_GMSH_GEOMETRY_LOG_BYTES,
+                          output_limit_hit, capture_errors),
+                    daemon=True,
+                )
+                for stream, handle in (
+                    (process.stdout, stdout_handle),
+                    (process.stderr, stderr_handle),
+                )
+            ]
+            for reader in readers:
+                reader.start()
+
+            timed_out = False
+            deadline = time.monotonic() + timeout_seconds
+            while process.poll() is None:
+                if output_limit_hit.is_set() or capture_errors:
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                output_limit_hit.wait(_GMSH_POLL_SECONDS)
+
+            if timed_out or output_limit_hit.is_set() or capture_errors:
+                _stop_runner_process(process)
+
+            join_deadline = time.monotonic() + _GMSH_STREAM_JOIN_SECONDS
+            for reader in readers:
+                reader.join(timeout=max(0.0, join_deadline - time.monotonic()))
+
+            if timed_out:
+                reason = "timed out"
+            elif output_limit_hit.is_set():
+                reason = "exceeded the output limit"
+            elif capture_errors:
+                reason = "output capture failed"
+            elif any(reader.is_alive() for reader in readers):
+                reason = "left output streams open"
+            else:
+                reason = None
+
+            if reason is not None:
+                _stop_runner_process(process)
+                _remove_gmsh_container(docker, container_name, reason)
+                if timed_out:
+                    raise TimeoutError(
+                        f"Geometry preflight exceeded {timeout_seconds} seconds"
+                    )
+                if output_limit_hit.is_set():
+                    raise ValueError(
+                        "Geometry preflight output exceeded the 10 MiB per-stream log limit"
+                    )
+                if capture_errors:
+                    raise RuntimeError("Geometry preflight output capture failed") from capture_errors[0]
+                raise RuntimeError("Geometry preflight left output streams open")
+
+            return_code = process.returncode
+
+        if return_code != 0:
+            raise RuntimeError(
+                f"Geometry preflight Docker runner exited with code {return_code}"
+            )
+
+        if not cid_file.is_file() or cid_file.is_symlink():
+            raise RuntimeError("Geometry preflight did not produce a valid Docker container ID")
+        container_id = cid_file.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+            raise RuntimeError("Geometry preflight Docker container ID is invalid")
+
+        for path, label in (
+            (stdout_path, "stdout"), (stderr_path, "stderr"),
+        ):
+            if path.is_symlink() or not path.is_file():
+                raise PermissionError(f"Geometry preflight {label} log is not a regular file")
+            if path.stat().st_size > _MAX_GMSH_GEOMETRY_LOG_BYTES:
+                raise ValueError(f"Geometry preflight {label} log exceeds 10 MiB")
+
+        output = stdout_path.read_text(encoding="utf-8", errors="strict")
+        validated = parse_gmsh_geometry_preflight(output)
+        result = {
+            "job_id": staged_job["job_id"],
+            "status": "completed",
+            "execution_performed": True,
+            "mesh_generation_performed": False,
+            "solver_execution_performed": False,
+            "return_code": return_code,
+            "geometry": validated,
+        }
+        record_governance_event(
+            staged_job["source_data_id"], "gmsh_geometry_preflight_completed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "job_id": staged_job["job_id"],
+                "solid_count": validated["solid_count"],
+                "total_volume_mm3": validated["total_volume_mm3"],
+                "bounds_mm": validated["overall_bounding_box_mm"],
+            },
+        )
+        return result
+    except Exception as exc:
+        record_governance_event(
+            staged_job["source_data_id"], "gmsh_geometry_preflight_failed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "job_id": staged_job["job_id"],
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise
+
 _MAX_GMSH_OUTPUT_BYTES = 512 * 1024 * 1024
 
 
@@ -662,6 +1218,100 @@ def _tetra_mean_ratio(points: tuple[tuple[float, float, float], ...]) -> float:
     quality = 12.0 * (3.0 * volume) ** (2.0 / 3.0) / edge_sum
     return min(1.0, max(0.0, quality))
 
+
+_GEOMETRY_COUNT_RE = re.compile(r"^EVA_VOLUME_COUNT=(\d+)$")
+_GEOMETRY_VOLUME_RE = re.compile(
+    r"^EVA_VOLUME tag=(\d+) mass=([^,\s]+) "
+    r"bbox=([^,\s]+),([^,\s]+),([^,\s]+),"
+    r"([^,\s]+),([^,\s]+),([^,\s]+)$"
+)
+
+
+def parse_gmsh_geometry_preflight(output: str) -> dict[str, Any]:
+    """Validate OpenCASCADE solid count, positive volumes and finite bounds."""
+    if not isinstance(output, str):
+        raise ValueError("Gmsh geometry output must be text")
+    if len(output) > 10 * 1024 * 1024:
+        raise ValueError("Gmsh geometry output exceeds the 10 MiB limit")
+
+    count_matches = []
+    solids = []
+    tags: set[int] = set()
+
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        count_match = _GEOMETRY_COUNT_RE.fullmatch(line)
+        if count_match:
+            count_matches.append(int(count_match.group(1)))
+            continue
+
+        volume_match = _GEOMETRY_VOLUME_RE.fullmatch(line)
+        if not volume_match:
+            continue
+
+        tag = int(volume_match.group(1))
+        if tag <= 0 or tag in tags:
+            raise ValueError("Gmsh geometry output contains an invalid or duplicate solid tag")
+        tags.add(tag)
+
+        try:
+            volume = float(volume_match.group(2))
+            bounds = tuple(float(value) for value in volume_match.groups()[2:])
+        except ValueError as exc:
+            raise ValueError("Gmsh geometry output contains non-numeric metrics") from exc
+
+        if not math.isfinite(volume) or volume <= 0:
+            raise ValueError("Gmsh solid volume must be finite and positive")
+        if not all(math.isfinite(value) for value in bounds):
+            raise ValueError("Gmsh solid bounding box contains non-finite values")
+
+        minimum = bounds[:3]
+        maximum = bounds[3:]
+        if any(upper <= lower for lower, upper in zip(minimum, maximum)):
+            raise ValueError("Gmsh solid bounding box has invalid or zero extents")
+
+        solids.append({
+            "tag": tag,
+            "volume_mm3": volume,
+            "bounding_box_mm": {
+                "min": list(minimum),
+                "max": list(maximum),
+            },
+        })
+
+    if len(count_matches) != 1:
+        raise ValueError("Gmsh geometry output must contain exactly one solid count")
+    declared_count = count_matches[0]
+
+    if declared_count <= 0:
+        raise ValueError("OpenCASCADE import produced zero solids")
+    if declared_count != len(solids):
+        raise ValueError("Gmsh solid count does not match the reported solid metrics")
+    if len(tags) != len(solids):
+        raise ValueError("Gmsh solid tags are inconsistent")
+
+    overall_min = [
+        min(s["bounding_box_mm"]["min"][axis] for s in solids)
+        for axis in range(3)
+    ]
+    overall_max = [
+        max(s["bounding_box_mm"]["max"][axis] for s in solids)
+        for axis in range(3)
+    ]
+
+    return {
+        "status": "validated",
+        "validator": "gmsh_opencascade_geometry_preflight",
+        "solid_count": declared_count,
+        "solids": solids,
+        "total_volume_mm3": sum(s["volume_mm3"] for s in solids),
+        "overall_bounding_box_mm": {
+            "min": overall_min,
+            "max": overall_max,
+        },
+        "mesh_generation_performed": False,
+        "solver_execution_performed": False,
+    }
 
 def validate_gmsh_output(
     output_directory: str | os.PathLike[str],
