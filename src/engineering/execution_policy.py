@@ -25,6 +25,14 @@ from .domain_validation import validate_step_file
 
 
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:+-]*@sha256:[0-9a-f]{64}$")
+_IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _is_immutable_image_ref(value: str) -> bool:
+    """Accept only a registry RepoDigest or a local immutable Docker image ID."""
+    return isinstance(value, str) and bool(
+        _IMAGE_DIGEST.fullmatch(value) or _IMAGE_ID.fullmatch(value)
+    )
 _ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _ALLOWED_TOOL_COMMANDS = {
     "gmsh": ("gmsh", "-3"),
@@ -220,8 +228,8 @@ def build_gmsh_sandbox_argv(
     output_filename: str,
 ) -> list[str]:
     """Build a restricted Docker argv for a staged Gmsh job; never invoke a shell."""
-    if not isinstance(image_digest, str) or not _IMAGE_DIGEST.fullmatch(image_digest):
-        raise ValueError("CAD sandbox image must be pinned by an immutable sha256 digest")
+    if not _is_immutable_image_ref(image_digest):
+        raise ValueError("CAD sandbox image must use an immutable sha256 image identity")
     if not isinstance(docker_executable, str) or not docker_executable.strip():
         raise ValueError("docker_executable is required")
     executable = Path(docker_executable).expanduser().resolve(strict=True)
@@ -430,8 +438,8 @@ def build_gmsh_execution_identity(staged_job: dict[str, str], image_digest: str)
         for key in required
     ):
         raise ValueError("A complete governed Gmsh staging manifest is required")
-    if not isinstance(image_digest, str) or not _IMAGE_DIGEST.fullmatch(image_digest):
-        raise ValueError("Gmsh image must be pinned by an immutable sha256 digest")
+    if not _is_immutable_image_ref(image_digest):
+        raise ValueError("Gmsh image must use an immutable sha256 image identity")
     for key in ("staged_geo_sha256", "staged_step_sha256"):
         if not re.fullmatch(r"[0-9a-f]{64}", staged_job[key]):
             raise ValueError("Staged Gmsh input SHA-256 is invalid")
@@ -456,8 +464,8 @@ def run_gmsh_job(
     """Execute one staged Gmsh job in a verified, offline Docker sandbox.
 
     Docker must be registered, SHA-256 validated, and explicitly enabled.
-    The local image must already exist under the exact pinned RepoDigest;
-    this function never pulls images or invokes a shell.
+    The local image must already exist under the exact RepoDigest or immutable
+    local Image ID; this function never pulls images or invokes a shell.
     """
     required = (
         "job_id", "job_directory", "input_directory", "output_directory",
@@ -511,21 +519,34 @@ def run_gmsh_job(
     if docker.is_symlink() or not docker.is_file():
         raise PermissionError("Validated Docker executable is no longer a regular file")
 
-    if not isinstance(image_digest, str) or not _IMAGE_DIGEST.fullmatch(image_digest):
-        raise ValueError("CAD sandbox image must be pinned by an immutable sha256 digest")
+    if not _is_immutable_image_ref(image_digest):
+        raise ValueError("CAD sandbox image must use an immutable sha256 image identity")
+    if _IMAGE_ID.fullmatch(image_digest):
+        inspect_format = "{{.Id}}"
+        expected_identity = image_digest
+        identity_kind = "Image ID"
+    else:
+        inspect_format = "{{json .RepoDigests}}"
+        expected_identity = image_digest
+        identity_kind = "RepoDigest"
     inspect = subprocess.run(
-        [str(docker), "image", "inspect", image_digest, "--format", "{{json .RepoDigests}}"],
+        [str(docker), "image", "inspect", image_digest, "--format", inspect_format],
         shell=False, check=False, capture_output=True, text=True,
         timeout=_GMSH_IMAGE_INSPECT_TIMEOUT_SECONDS,
     )
     if inspect.returncode != 0:
         raise RuntimeError("Pinned Gmsh image is not available locally; image pulls are disabled")
-    try:
-        repo_digests = json.loads(inspect.stdout)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("Docker returned an invalid local image identity response") from exc
-    if not isinstance(repo_digests, list) or image_digest not in repo_digests:
-        raise PermissionError("Local Docker image RepoDigest does not match the approved Gmsh image")
+    if identity_kind == "Image ID":
+        actual_identity = inspect.stdout.strip()
+        if actual_identity != expected_identity:
+            raise PermissionError("Local Docker image ID does not match the approved Gmsh image")
+    else:
+        try:
+            repo_digests = json.loads(inspect.stdout)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("Docker returned an invalid local image identity response") from exc
+        if not isinstance(repo_digests, list) or expected_identity not in repo_digests:
+            raise PermissionError("Local Docker image RepoDigest does not match the approved Gmsh image")
 
     # Re-resolve immediately before approval consumption to catch executable replacement.
     docker_tool = tool_registry.resolve_tool("docker")
