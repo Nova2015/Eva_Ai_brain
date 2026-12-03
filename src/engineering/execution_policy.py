@@ -369,6 +369,9 @@ def stage_gmsh_geometry_preflight(
                 "source_sha256": record["sha256"],
                 "staged_step_sha256": sha256_file(staged_step),
                 "staged_geo_sha256": sha256_file(staged_geo),
+                "source_length_unit": validation["length_unit"],
+                "scale_to_mm": validation["scale_to_mm"],
+                "target_length_unit": validation["target_length_unit"],
             },
         )
         return {
@@ -380,6 +383,9 @@ def stage_gmsh_geometry_preflight(
             "work_directory": str(work_dir),
             "staged_step_sha256": sha256_file(staged_step),
             "staged_geo_sha256": sha256_file(staged_geo),
+            "source_length_unit": validation["length_unit"],
+            "scale_to_mm": validation["scale_to_mm"],
+            "target_length_unit": validation["target_length_unit"],
             "status": "staged_not_executed",
         }
     except Exception:
