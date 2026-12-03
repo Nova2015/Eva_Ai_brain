@@ -267,7 +267,7 @@ def build_calculix_static_deck(
     except Exception:
         deck_path.unlink(missing_ok=True)
         raise
-    digest = hashlib.sha256(deck_text.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(deck_path.read_bytes()).hexdigest()
     manifest = {
         "deck_id": deck_id,
         "deck_path": str(deck_path.resolve()),
