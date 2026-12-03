@@ -20,10 +20,10 @@ def test_step_validator_rejects_file_over_size_limit(tmp_path, monkeypatch):
 def test_step_validator_rejects_excessive_entity_count(tmp_path, monkeypatch):
     step = tmp_path / "many_entities.step"
     step.write_text(
-        "ISO-10303-21;\\nHEADER;\\nENDSEC;\\nDATA;\\n"
-        "#1=CARTESIAN_POINT('',(0.,0.,0.));\\n"
-        "#2=CARTESIAN_POINT('',(1.,0.,0.));\\n"
-        "ENDSEC;\\nEND-ISO-10303-21;\\n",
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        "#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "#2=CARTESIAN_POINT('',(1.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(domain_validation, "_MAX_STEP_ENTITY_COUNT", 1)
@@ -35,16 +35,81 @@ def test_step_validator_rejects_excessive_entity_count(tmp_path, monkeypatch):
     assert result["entity_count"] == 2
 
 
+@pytest.mark.parametrize(
+    ("unit_record", "expected_unit", "expected_scale"),
+    [
+        ("SI_UNIT(.MILLI.,.METRE.)", "millimetre", 1.0),
+        ("SI_UNIT($,.METRE.)", "metre", 1000.0),
+        ("SI_UNIT(.CENTI.,.METRE.)", "centimetre", 10.0),
+        ("CONVERSION_BASED_UNIT('INCH',#99)", "inch", 25.4),
+        ("CONVERSION_BASED_UNIT('FOOT',#99)", "foot", 304.8),
+    ],
+)
+def test_step_validator_detects_supported_length_units(
+    tmp_path, unit_record, expected_unit, expected_scale
+):
+    step = tmp_path / "units.step"
+    step.write_text(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        f"#1=({unit_record});\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is True
+    assert result["length_unit"] == expected_unit
+    assert result["scale_to_mm"] == pytest.approx(expected_scale)
+    assert result["target_length_unit"] == "mm"
+
+
+def test_step_validator_rejects_missing_length_unit(tmp_path):
+    step = tmp_path / "unitless.step"
+    step.write_text(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        "#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is False
+    assert "length unit" in result["issues"][0]
+
+
+def test_step_validator_rejects_conflicting_length_units(tmp_path):
+    step = tmp_path / "conflicting_units.step"
+    step.write_text(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        "#1=(SI_UNIT(.MILLI.,.METRE.) SI_UNIT($,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is False
+    assert "conflicting" in result["issues"][0]
+
+
 def test_step_header_validation_requires_exchange_markers_and_entities(tmp_path):
     valid = tmp_path / "part.step"
     valid.write_text(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('test'),'2;1');\nENDSEC;\n"
-        "DATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n",
+        "DATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
     result = domain_validation.validate_step_file(valid)
     assert result["ok"] is True
-    assert result["entity_count"] == 1
+    assert result["entity_count"] == 2
+    assert result["length_unit"] == "millimetre"
+    assert result["scale_to_mm"] == 1.0
     assert result["geometry_validation"] == "pending_occt_or_cad_kernel"
 
     invalid = tmp_path / "invalid.step"
