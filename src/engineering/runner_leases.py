@@ -120,7 +120,7 @@ def claim_runner_job(
             blocked = [step for step in dependencies if completed.get(step) != "succeeded"]
             if blocked:
                 raise ValueError("Workflow dependencies are not complete: " + ", ".join(blocked))
-        tool = tool_registry.resolve_tool(row["tool_id"])
+        tool = tool_registry.resolve_tool(row["tool_id"], conn=conn)
         if tool["machine_start_allowed"]:
             raise PermissionError("Automatic machine start is prohibited")
 
