@@ -263,3 +263,68 @@ def recover_expired_runner_job(
             "lease_generation": lease["generation"],
         })
     return job_manager.get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)
+
+
+def complete_runner_job(
+    job_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    machine_id: str,
+    runner_id: str,
+    lease_token: str,
+    actor_id: str,
+    output_manifest: dict[str, Any],
+    verify_dir=None,
+) -> dict[str, Any]:
+    """Complete a job only while the exact runner's bearer lease is active."""
+    for value, field in (
+        (machine_id, "machine_id"), (runner_id, "runner_id"),
+        (owner_id, "owner_id"), (workspace_id, "workspace_id"),
+    ):
+        _validate_identity(value, field)
+    job_manager._require_actor(actor_id)
+    supplied_hash = _token_hash(lease_token)
+    output_json = job_manager._validate_output_manifest(output_manifest, verify_dir)
+    now = datetime.now(timezone.utc)
+
+    with job_manager._connect(initialize=False) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _ensure_lease_table(conn)
+        job = conn.execute(
+            """SELECT status, machine_id FROM engineering_jobs
+               WHERE job_id=? AND owner_id=? AND workspace_id=?""",
+            (job_id, owner_id, workspace_id),
+        ).fetchone()
+        if job is None:
+            raise KeyError(f"Engineering job not found: {job_id}")
+        lease = _active_lease(conn, job_id)
+        if job["status"] != "running" or job["machine_id"] != machine_id or lease is None:
+            raise PermissionError("No active runner lease exists for this job")
+        if (
+            lease["runner_id"] != runner_id
+            or not lease["lease_token_hash"]
+            or not hmac.compare_digest(lease["lease_token_hash"], supplied_hash)
+        ):
+            raise PermissionError("Runner lease identity or token is invalid")
+        if _parse_utc(lease["lease_expires_at"]) <= now:
+            raise PermissionError("Runner lease has expired")
+        cursor = conn.execute(
+            """UPDATE engineering_jobs
+               SET status='succeeded', output_manifest_json=?, finished_at=?
+               WHERE job_id=? AND owner_id=? AND workspace_id=? AND status='running'""",
+            (output_json, now.isoformat(), job_id, owner_id, workspace_id),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Job completion was already processed")
+        conn.execute(
+            """UPDATE engineering_runner_leases
+               SET runner_id=NULL, lease_token_hash=NULL, lease_expires_at=NULL,
+                   heartbeat_at=NULL, updated_at=? WHERE job_id=?""",
+            (now.isoformat(), job_id),
+        )
+        job_manager._event(conn, job_id, "job_completed", actor_id, {
+            "output_keys": sorted(output_manifest),
+            "runner_id": runner_id, "lease_generation": lease["generation"],
+        })
+    return job_manager.get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)
