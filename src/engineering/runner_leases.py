@@ -91,9 +91,9 @@ def claim_runner_job(
     now = datetime.now(timezone.utc)
     expires = (now + timedelta(seconds=lease_seconds)).isoformat()
 
-    with job_manager._connect() as conn:
-        _ensure_lease_table(conn)
+    with job_manager._connect(initialize=False) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _ensure_lease_table(conn)
         row = conn.execute(
             """SELECT * FROM engineering_jobs
                WHERE job_id=? AND owner_id=? AND workspace_id=?""",
@@ -180,9 +180,9 @@ def heartbeat_runner_job(
     now = datetime.now(timezone.utc)
     expires = (now + timedelta(seconds=lease_seconds)).isoformat()
 
-    with job_manager._connect() as conn:
-        _ensure_lease_table(conn)
+    with job_manager._connect(initialize=False) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _ensure_lease_table(conn)
         job = conn.execute(
             """SELECT status, machine_id FROM engineering_jobs
                WHERE job_id=? AND owner_id=? AND workspace_id=?""",
@@ -228,9 +228,9 @@ def recover_expired_runner_job(
     _validate_identity(machine_id, "machine_id")
     job_manager._require_actor(actor_id)
     now = datetime.now(timezone.utc)
-    with job_manager._connect() as conn:
-        _ensure_lease_table(conn)
+    with job_manager._connect(initialize=False) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _ensure_lease_table(conn)
         job = conn.execute(
             """SELECT status, machine_id FROM engineering_jobs
                WHERE job_id=? AND owner_id=? AND workspace_id=?""",
