@@ -7,7 +7,7 @@ Configure these values in the server environment (never commit the secret):
 
 ```dotenv
 EVA_ENGINEERING_RUNNER_TOKEN=<high-entropy-secret>
-EVA_ENGINEERING_ARTIFACT_ROOT=D:\\EVA\\EngineeringArtifacts
+EVA_ENGINEERING_ARTIFACT_ROOT=D:/EVA/EngineeringArtifacts
 ```
 
 Generate a secret locally with:
@@ -19,7 +19,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 For each running job, the trusted local runner must create this directory:
 
 ```text
-<EVA_ENGINEERING_ARTIFACT_ROOT>\\<EVA-JOB-ID>\\
+<EVA_ENGINEERING_ARTIFACT_ROOT>/<EVA-JOB-ID>/
 ```
 
 The completion manifest must list each output file at the top level of that job
