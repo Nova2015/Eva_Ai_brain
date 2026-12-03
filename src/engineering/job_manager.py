@@ -115,13 +115,15 @@ def _validate_output_manifest(
     return output_json
 
 
-def _connect() -> sqlite3.Connection:
+def _connect(*, initialize: bool = True) -> sqlite3.Connection:
+    """Open the engineering DB; skip schema DDL for transaction-critical callers."""
     path = _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    _initialize(conn)
+    if initialize:
+        _initialize(conn)
     return conn
 
 
