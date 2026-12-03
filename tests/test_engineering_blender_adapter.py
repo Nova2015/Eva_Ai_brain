@@ -45,7 +45,7 @@ def test_blender_script_generation_is_approved_and_preserves_existing_scene(tmp_
     events = list_audit_events(manifest["script_data_id"])
     assert events[-1]["action"] == "blender_script_prepared"
     assert manifest["created_by"] == "owner-1"
-    assert hashlib.sha256(script_text.encode("utf-8")).hexdigest() == manifest["sha256"]
+    assert hashlib.sha256(script_path.read_bytes()).hexdigest() == manifest["sha256"]
     assert "primitive_cube_add" in script_text
     assert "primitive_cylinder_add" in script_text
     assert "Principled BSDF" in script_text
