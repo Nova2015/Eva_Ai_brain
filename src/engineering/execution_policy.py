@@ -422,7 +422,7 @@ def run_gmsh_job(
     """
     required = (
         "job_id", "job_directory", "input_directory", "output_directory",
-        "input_filename", "output_filename",
+        "input_filename", "output_filename", "staged_geo_sha256", "staged_step_sha256",
     )
     if not isinstance(staged_job, dict) or any(
         not isinstance(staged_job.get(key), str) or not staged_job[key].strip()
@@ -435,13 +435,28 @@ def run_gmsh_job(
         raise ValueError("Governed Gmsh script Data ID is required")
 
     job_root = Path(staged_job["job_directory"]).expanduser()
-    if job_root.is_symlink():
-        raise ValueError("Gmsh job directory must not be a symlink")
+    input_dir = Path(staged_job["input_directory"]).expanduser()
+    output_dir = Path(staged_job["output_directory"]).expanduser()
+    if any(path.is_symlink() for path in (job_root, input_dir, output_dir)):
+        raise ValueError("Gmsh job and mount directories must not be symlinks")
     job_root = job_root.resolve(strict=True)
-    input_dir = Path(staged_job["input_directory"]).resolve(strict=True)
-    output_dir = Path(staged_job["output_directory"]).resolve(strict=True)
-    if input_dir.parent != job_root or output_dir.parent != job_root or input_dir == output_dir:
+    input_dir = input_dir.resolve(strict=True)
+    output_dir = output_dir.resolve(strict=True)
+    if (input_dir.parent != job_root or output_dir.parent != job_root
+            or input_dir == output_dir):
         raise ValueError("Staged Gmsh directories do not match the job manifest")
+    staged_geo = input_dir / staged_job["input_filename"]
+    staged_step = input_dir / "source.step"
+    for path, expected_hash, label in (
+        (staged_geo, staged_job["staged_geo_sha256"], "Gmsh script"),
+        (staged_step, staged_job["staged_step_sha256"], "STEP input"),
+    ):
+        if path.is_symlink() or not path.is_file():
+            raise PermissionError(f"Staged {label} must be a regular non-symlink file")
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+            raise ValueError(f"Staged {label} SHA-256 manifest is invalid")
+        if sha256_file(path) != expected_hash:
+            raise PermissionError(f"Staged {label} changed after staging")
     cid_file = job_root / "container.cid"
     if cid_file.exists() or cid_file.is_symlink():
         raise ValueError("Gmsh Docker container ID file already exists")
@@ -471,6 +486,10 @@ def run_gmsh_job(
     if not isinstance(repo_digests, list) or image_digest not in repo_digests:
         raise PermissionError("Local Docker image RepoDigest does not match the approved Gmsh image")
 
+    # Re-resolve immediately before approval consumption to catch executable replacement.
+    docker_tool = tool_registry.resolve_tool("docker")
+    if Path(docker_tool["executable_path"]).resolve(strict=True) != docker.resolve(strict=True):
+        raise PermissionError("Validated Docker executable path changed during preflight")
     argv = build_gmsh_sandbox_argv(
         docker_executable=str(docker), image_digest=image_digest,
         input_directory=input_dir, output_directory=output_dir,
