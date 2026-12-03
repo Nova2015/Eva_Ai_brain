@@ -41,8 +41,8 @@ def test_step_validator_rejects_excessive_entity_count(tmp_path, monkeypatch):
         ("SI_UNIT(.MILLI.,.METRE.)", "millimetre", 1.0),
         ("SI_UNIT($,.METRE.)", "metre", 1000.0),
         ("SI_UNIT(.CENTI.,.METRE.)", "centimetre", 10.0),
-        ("CONVERSION_BASED_UNIT('INCH',#99)", "inch", 25.4),
-        ("CONVERSION_BASED_UNIT('FOOT',#99)", "foot", 304.8),
+        ("CONVERSION_BASED_UNIT('INCH',#2)", "inch", 25.4),
+        ("CONVERSION_BASED_UNIT('FOOT',#2)", "foot", 304.8),
     ],
 )
 def test_step_validator_detects_supported_length_units(
@@ -430,3 +430,34 @@ def test_step_validator_rejects_invalid_entity_ids_and_instance_bodies(
 
     assert result["ok"] is False
     assert any(expected_issue in issue for issue in result["issues"])
+
+
+
+def test_step_validator_rejects_missing_entity_references(tmp_path):
+    path = tmp_path / "missing-reference.step"
+    _write_step_structure_fixture(
+        path,
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\\n"
+        "#2=CARTESIAN_POINT('',#999);\\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is False
+    assert "missing entity IDs" in result["issues"][0]
+    assert result["missing_entity_references"] == [999]
+
+
+def test_step_validator_accepts_resolved_references_and_ignores_string_contents(tmp_path):
+    path = tmp_path / "resolved-reference.step"
+    _write_step_structure_fixture(
+        path,
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\\n"
+        "#2=CARTESIAN_POINT('literal #999',(0.,0.,0.));\\n"
+        "#3=AXIS1('',#2);\\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is True
+    assert result["entity_count"] == 3
