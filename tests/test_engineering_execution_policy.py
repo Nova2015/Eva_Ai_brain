@@ -224,7 +224,7 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     input_dir.mkdir(parents=True)
     output_dir.mkdir()
     (input_dir / "source.step").write_bytes(b"fixture STEP")
-    (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\\n', encoding="utf-8")
+    (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\n', encoding="utf-8")
     staged = {
         "job_id": "gmsh-test-job", "job_directory": str(job_root),
         "input_directory": str(input_dir), "output_directory": str(output_dir),
@@ -247,9 +247,9 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     )
 
     mesh_text = (
-        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
-        "$Nodes\\n4\\n1 0 0 0\\n2 1 0 0\\n3 0 1 0\\n4 0 0 1\\n$EndNodes\\n"
-        "$Elements\\n1\\n1 4 2 0 1 1 2 3 4\\n$EndElements\\n"
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        "$Nodes\n4\n1 0 0 0\n2 1 0 0\n3 0 1 0\n4 0 0 1\n$EndNodes\n"
+        "$Elements\n1\n1 4 2 0 1 1 2 3 4\n$EndElements\n"
     )
     launch = {}
 
