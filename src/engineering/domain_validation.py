@@ -50,7 +50,7 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
     missing = [token for token in required if token not in upper]
     if missing:
         return _result(False, "step_header", ["Missing STEP exchange markers: " + ", ".join(missing)])
-    entity_count = sum(1 for _ in re.finditer(r"(?m)^\\s*#\\d+\\s*=", text))
+    entity_count = sum(1 for _ in re.finditer(r"(?m)^\s*#\d+\s*=", text))
     if entity_count == 0:
         return _result(False, "step_header", ["STEP DATA section contains no entity instances"])
     if entity_count > _MAX_STEP_ENTITY_COUNT:
@@ -60,12 +60,60 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
             entity_count=entity_count, max_entity_count=_MAX_STEP_ENTITY_COUNT,
             file_size_bytes=file_size,
         )
+
+    si_prefix_scales = {
+        "$": ("metre", 1000.0),
+        ".MILLI.": ("millimetre", 1.0),
+        ".CENTI.": ("centimetre", 10.0),
+        ".DECI.": ("decimetre", 100.0),
+        ".MICRO.": ("micrometre", 0.001),
+        ".KILO.": ("kilometre", 1000000.0),
+    }
+    detected_units = []
+    for match in re.finditer(
+        r"SI_UNIT\s*\(\s*(\$|\.[A-Z]+\.)\s*,\s*\.METRE\.\s*\)", upper
+    ):
+        definition = si_prefix_scales.get(match.group(1))
+        if definition:
+            detected_units.append(definition)
+
+    conversion_units = {
+        "INCH": ("inch", 25.4), "INCHES": ("inch", 25.4),
+        "FOOT": ("foot", 304.8), "FEET": ("foot", 304.8),
+        "MILLIMETRE": ("millimetre", 1.0), "MILLIMETER": ("millimetre", 1.0),
+        "CENTIMETRE": ("centimetre", 10.0), "CENTIMETER": ("centimetre", 10.0),
+        "METRE": ("metre", 1000.0), "METER": ("metre", 1000.0),
+    }
+    for match in re.finditer(
+        r"CONVERSION_BASED_UNIT\s*\(\s*'([^']+)'", upper
+    ):
+        definition = conversion_units.get(match.group(1).strip())
+        if definition:
+            detected_units.append(definition)
+
+    unique_units = set(detected_units)
+    if not unique_units:
+        return _result(
+            False, "step_header",
+            ["STEP length unit is missing or unsupported; explicit mm conversion is required"],
+            entity_count=entity_count, file_size_bytes=file_size,
+        )
+    if len(unique_units) != 1:
+        return _result(
+            False, "step_header",
+            ["STEP contains conflicting or ambiguous length-unit definitions"],
+            entity_count=entity_count, file_size_bytes=file_size,
+        )
+    length_unit, scale_to_mm = next(iter(unique_units))
     return _result(
         True, "step_header", [], entity_count=entity_count,
         file_size_bytes=file_size, max_file_size_bytes=_MAX_STEP_FILE_BYTES,
         max_entity_count=_MAX_STEP_ENTITY_COUNT,
+        length_unit=length_unit, scale_to_mm=scale_to_mm,
+        target_length_unit="mm",
         geometry_validation="pending_occt_or_cad_kernel",
     )
+
 
 def _triangle_area(a: tuple[float, float, float],
                    b: tuple[float, float, float],
