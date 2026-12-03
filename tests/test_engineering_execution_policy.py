@@ -208,6 +208,124 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
 
 
 
+
+def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_output(
+    governed_macro, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="gmsh", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    job_root = tmp_path / "gmsh-job"
+    input_dir, output_dir = job_root / "input", job_root / "output"
+    input_dir.mkdir(parents=True)
+    output_dir.mkdir()
+    (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\\n', encoding="utf-8")
+    staged = {
+        "job_id": "gmsh-test-job", "job_directory": str(job_root),
+        "input_directory": str(input_dir), "output_directory": str(output_dir),
+        "input_filename": "job.geo", "output_filename": "mesh.msh",
+    }
+    docker = tmp_path / "docker"
+    docker.write_text("docker cli placeholder", encoding="utf-8")
+    image = "registry.example/eva-gmsh@sha256:" + "d" * 64
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id: {"executable_path": str(docker.resolve())},
+    )
+    monkeypatch.setattr(
+        execution_policy.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout='["' + image + '"]', stderr=""
+        ),
+    )
+
+    mesh_text = (
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        "$Nodes\\n4\\n1 0 0 0\\n2 1 0 0\\n3 0 1 0\\n4 0 0 1\\n$EndNodes\\n"
+        "$Elements\\n1\\n1 4 2 0 1 1 2 3 4\\n$EndElements\\n"
+    )
+    launch = {}
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            launch["argv"] = argv
+            launch["kwargs"] = kwargs
+            (job_root / "container.cid").write_text("e" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            (output_dir / "mesh.msh").write_text(mesh_text, encoding="ascii")
+            return 0
+
+    monkeypatch.setattr(execution_policy.subprocess, "Popen", FakeProcess)
+    result = execution_policy.run_gmsh_job(
+        staged, image_digest=image, approval_id=approval["approval_id"],
+        script_data_id=record["data_id"], owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+    )
+
+    assert result["status"] == "completed"
+    assert result["execution_performed"] is True
+    assert result["mesh_generation_performed"] is True
+    assert result["mesh"]["status"] == "validated"
+    assert launch["kwargs"]["shell"] is False
+    assert "--network=none" in launch["argv"]
+    assert "--pull=never" in launch["argv"]
+    assert "--cidfile=" + str(job_root / "container.cid") in launch["argv"]
+    with pytest.raises(PermissionError, match="already consumed"):
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="gmsh",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+
+def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
+    governed_macro, tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="gmsh", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    job_root = tmp_path / "gmsh-job"
+    input_dir, output_dir = job_root / "input", job_root / "output"
+    input_dir.mkdir(parents=True)
+    output_dir.mkdir()
+    (input_dir / "job.geo").write_text("", encoding="utf-8")
+    staged = {
+        "job_id": "gmsh-test-job", "job_directory": str(job_root),
+        "input_directory": str(input_dir), "output_directory": str(output_dir),
+        "input_filename": "job.geo", "output_filename": "mesh.msh",
+    }
+    docker = tmp_path / "docker"
+    docker.write_text("docker cli placeholder", encoding="utf-8")
+    image = "registry.example/eva-gmsh@sha256:" + "f" * 64
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id: {"executable_path": str(docker.resolve())},
+    )
+    monkeypatch.setattr(
+        execution_policy.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="[]", stderr=""),
+    )
+    with pytest.raises(PermissionError, match="RepoDigest"):
+        execution_policy.run_gmsh_job(
+            staged, image_digest=image, approval_id=approval["approval_id"],
+            script_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+    consumed = execution_policy.consume_execution_approval(
+        approval["approval_id"], record["data_id"], tool_id="gmsh",
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    assert consumed["status"] == "consumed"
+
+
 def test_gmsh_output_validator_accepts_ascii_msh22_and_returns_hash(tmp_path):
     mesh = tmp_path / "mesh.msh"
     mesh.write_text(
