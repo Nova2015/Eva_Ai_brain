@@ -516,15 +516,7 @@ def stage_gmsh_job(
             # Windows does not expose POSIX mode semantics; ACLs remain controlled
             # by the user-owned staging root and Docker Desktop bind mount.
             pass
-        record_governance_event(
-            script_data_id, "gmsh_job_staged",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={"source_data_id": source_data_id,
-                     "script_sha256": script_record["sha256"],
-                     "source_sha256": source_record["sha256"],
-                     "job_id": job_id},
-        )
-        return {
+        staged_manifest = {
             "job_id": job_id,
             "script_data_id": script_data_id,
             "source_data_id": source_data_id,
@@ -537,6 +529,24 @@ def stage_gmsh_job(
             "staged_step_sha256": sha256_file(staged_step),
             "status": "staged_not_executed",
         }
+        manifest_path = job_root / "staged_job.json"
+        with manifest_path.open("x", encoding="utf-8") as handle:
+            json.dump(staged_manifest, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            manifest_path.chmod(0o400)
+        except OSError:
+            pass
+        record_governance_event(
+            script_data_id, "gmsh_job_staged",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"source_data_id": source_data_id,
+                     "script_sha256": script_record["sha256"],
+                     "source_sha256": source_record["sha256"],
+                     "job_id": job_id},
+        )
+        return staged_manifest
     except Exception:
         shutil.rmtree(job_root, ignore_errors=True)
         raise
