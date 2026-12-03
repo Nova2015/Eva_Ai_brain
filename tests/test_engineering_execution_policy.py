@@ -117,6 +117,8 @@ def test_docker_sandbox_argv_is_hardened_and_shell_free(tmp_path):
     "registry.example/eva-gmsh:latest",
     "registry.example/eva-gmsh",
     "registry.example/eva-gmsh@sha256:short",
+    "sha256:short",
+    "sha256:" + "a" * 63,
 ])
 def test_sandbox_requires_pinned_image_digest(tmp_path, image):
     docker = tmp_path / "docker"
@@ -209,8 +211,12 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
 
 
 
-def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_output(
-    governed_macro, tmp_path, monkeypatch
+@pytest.mark.parametrize("image", [
+    "registry.example/eva-gmsh@sha256:" + "d" * 64,
+    "sha256:" + "d" * 64,
+])
+def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_validates_output(
+    governed_macro, tmp_path, monkeypatch, image
 ):
     from types import SimpleNamespace
 
@@ -244,7 +250,9 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     monkeypatch.setattr(
         execution_policy.subprocess, "run",
         lambda *args, **kwargs: SimpleNamespace(
-            returncode=0, stdout='["' + image + '"]', stderr=""
+            returncode=0,
+            stdout=(image if args[0][-1] == "{{.Id}}" else '["' + image + '"]'),
+            stderr="",
         ),
     )
 
@@ -288,7 +296,7 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
         )
 
 
-def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
+def test_gmsh_runner_rejects_wrong_local_image_identity_before_consuming_approval(
     governed_macro, tmp_path, monkeypatch
 ):
     from types import SimpleNamespace
@@ -322,9 +330,13 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     )
     monkeypatch.setattr(
         execution_policy.subprocess, "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="[]", stderr=""),
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=("sha256:" + "0" * 64 if args[0][-1] == "{{.Id}}" else "[]"),
+            stderr="",
+        ),
     )
-    with pytest.raises(PermissionError, match="RepoDigest"):
+    with pytest.raises(PermissionError, match="does not match"):
         execution_policy.run_gmsh_job(
             staged, image_digest=image, approval_id=approval["approval_id"],
             script_data_id=record["data_id"], owner_id="owner-1",
