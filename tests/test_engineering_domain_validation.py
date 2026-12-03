@@ -5,16 +5,111 @@ import pytest
 from src.engineering import domain_validation
 
 
+def test_step_validator_rejects_file_over_size_limit(tmp_path, monkeypatch):
+    oversized = tmp_path / "oversized.step"
+    oversized.write_bytes(b"x" * 16)
+    monkeypatch.setattr(domain_validation, "_MAX_STEP_FILE_BYTES", 8)
+
+    result = domain_validation.validate_step_file(oversized)
+
+    assert result["ok"] is False
+    assert "size limit" in result["issues"][0]
+    assert result["file_size_bytes"] == 16
+
+
+def test_step_validator_rejects_excessive_entity_count(tmp_path, monkeypatch):
+    step = tmp_path / "many_entities.step"
+    step.write_text(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        "#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "#2=CARTESIAN_POINT('',(1.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(domain_validation, "_MAX_STEP_ENTITY_COUNT", 1)
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is False
+    assert "entity count" in result["issues"][0]
+    assert result["entity_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("unit_record", "expected_unit", "expected_scale"),
+    [
+        ("SI_UNIT(.MILLI.,.METRE.)", "millimetre", 1.0),
+        ("SI_UNIT($,.METRE.)", "metre", 1000.0),
+        ("SI_UNIT(.CENTI.,.METRE.)", "centimetre", 10.0),
+        ("CONVERSION_BASED_UNIT('INCH',#2)", "inch", 25.4),
+        ("CONVERSION_BASED_UNIT('FOOT',#2)", "foot", 304.8),
+    ],
+)
+def test_step_validator_detects_supported_length_units(
+    tmp_path, unit_record, expected_unit, expected_scale
+):
+    step = tmp_path / "units.step"
+    step.write_text(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        f"#1=({unit_record});\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is True
+    assert result["length_unit"] == expected_unit
+    assert result["scale_to_mm"] == pytest.approx(expected_scale)
+    assert result["target_length_unit"] == "mm"
+
+
+def test_step_validator_rejects_missing_length_unit(tmp_path):
+    step = tmp_path / "unitless.step"
+    step.write_text(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        "#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is False
+    assert "length unit" in result["issues"][0]
+
+
+def test_step_validator_rejects_conflicting_length_units(tmp_path):
+    step = tmp_path / "conflicting_units.step"
+    step.write_text(
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+        "#1=(SI_UNIT(.MILLI.,.METRE.) SI_UNIT($,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is False
+    assert "conflicting" in result["issues"][0]
+
+
 def test_step_header_validation_requires_exchange_markers_and_entities(tmp_path):
     valid = tmp_path / "part.step"
     valid.write_text(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('test'),'2;1');\nENDSEC;\n"
-        "DATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n",
+        "DATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
     result = domain_validation.validate_step_file(valid)
     assert result["ok"] is True
-    assert result["entity_count"] == 1
+    assert result["entity_count"] == 2
+    assert result["length_unit"] == "millimetre"
+    assert result["scale_to_mm"] == 1.0
     assert result["geometry_validation"] == "pending_occt_or_cad_kernel"
 
     invalid = tmp_path / "invalid.step"
@@ -231,3 +326,138 @@ def test_gcode_validator_marks_machine_specific_commands_for_operator_review(tmp
     assert result["operator_review_required"] is True
     assert {"G28", "M3", "M6"}.issubset(set(result["operator_review_codes"]))
     assert result["machine_execution_allowed"] is False
+
+
+def _write_step_structure_fixture(path, data_records=None, header="HEADER;\nFILE_DESCRIPTION(('test'),'2;1');\nENDSEC;\n"):
+    records = data_records if data_records is not None else (
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+    )
+    path.write_text(
+        "ISO-10303-21;\n" + header + "DATA;\n" + records
+        + "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    "contents, expected_issue",
+    [
+        (
+            "ISO-10303-21;\nDATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+            "ENDSEC;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n",
+            "out of order",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.));\nENDSEC;\nEND-ISO-10303-21;\n",
+            "exactly one HEADER",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.));\nEND-ISO-10303-21;\n",
+            "two ENDSEC",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+            "DATA section is empty",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.));\n#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            "duplicate entity IDs",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.))\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            "missing its semicolon",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=CARTESIAN_POINT('unterminated,(0.,0.,0.));\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            "unterminated quoted string",
+        ),
+    ],
+)
+def test_step_validator_fails_closed_on_malformed_exchange_structure(
+    tmp_path, contents, expected_issue
+):
+    path = tmp_path / "malformed.step"
+    path.write_text(contents, encoding="utf-8")
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is False
+    assert any(expected_issue in issue for issue in result["issues"])
+
+
+def test_step_validator_accepts_multiline_entity_and_semicolon_inside_string(tmp_path):
+    path = tmp_path / "multiline.step"
+    _write_step_structure_fixture(
+        path,
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('name; with semicolon',\n"
+        " (0.,0.,0.));\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is True
+    assert result["entity_count"] == 2
+
+
+@pytest.mark.parametrize(
+    "entity_record, expected_issue",
+    [
+        ("#0=(SI_UNIT(.MILLI.,.METRE.));\n", "must be positive"),
+        ("#1=;\n", "invalid entity instance body"),
+        ("#1=NOT_AN_ENTITY;\n", "invalid entity instance body"),
+    ],
+)
+def test_step_validator_rejects_invalid_entity_ids_and_instance_bodies(
+    tmp_path, entity_record, expected_issue
+):
+    path = tmp_path / "invalid-entity.step"
+    _write_step_structure_fixture(
+        path,
+        entity_record + "#2=CARTESIAN_POINT('',(0.,0.,0.));\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is False
+    assert any(expected_issue in issue for issue in result["issues"])
+
+
+
+def test_step_validator_rejects_missing_entity_references(tmp_path):
+    path = tmp_path / "missing-reference.step"
+    _write_step_structure_fixture(
+        path,
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',#999);\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is False
+    assert "missing entity IDs" in result["issues"][0]
+    assert result["missing_entity_references"] == [999]
+
+
+def test_step_validator_accepts_resolved_references_and_ignores_string_contents(tmp_path):
+    path = tmp_path / "resolved-reference.step"
+    _write_step_structure_fixture(
+        path,
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('literal #999',(0.,0.,0.));\n"
+        "#3=AXIS1('',#2);\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is True
+    assert result["entity_count"] == 3

@@ -68,7 +68,7 @@ def test_calculix_deck_uses_approved_material_and_passes_structural_validation(t
     assert "*BOUNDARY" in deck
     assert "*CLOAD" in deck
     assert "*END STEP" in deck
-    assert hashlib.sha256(deck.encode("utf-8")).hexdigest() == manifest["sha256"]
+    assert hashlib.sha256(deck_path.read_bytes()).hexdigest() == manifest["sha256"]
 
 
 def test_calculix_deck_rejects_unapproved_material_and_missing_approval(tmp_path, monkeypatch):

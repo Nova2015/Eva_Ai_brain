@@ -4,7 +4,6 @@ Creates a local .geo script only. It does not launch Gmsh or produce a mesh.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -133,7 +132,7 @@ def build_gmsh_mesh_script(
     ])
     with script_path.open("x", encoding="utf-8") as handle:
         handle.write(script)
-    digest_script = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    digest_script = sha256_file(script_path)
     try:
         generated_record = register_import(
             script_path,

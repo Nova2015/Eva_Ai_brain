@@ -23,25 +23,190 @@ def _result(ok: bool, validator: str, issues: list[str], **details: Any) -> dict
     }
 
 
+_MAX_STEP_FILE_BYTES = 100 * 1024 * 1024
+_MAX_STEP_ENTITY_COUNT = 2_000_000
+
+
 def validate_step_file(file_path: str | Path) -> dict[str, Any]:
     path = Path(file_path)
+    try:
+        file_size = path.stat().st_size
+    except OSError as exc:
+        return _result(False, "step_header", [f"Unable to inspect STEP file: {type(exc).__name__}"])
+    if file_size <= 0:
+        return _result(False, "step_header", ["STEP file is empty"])
+    if file_size > _MAX_STEP_FILE_BYTES:
+        return _result(
+            False, "step_header",
+            [f"STEP file exceeds the {_MAX_STEP_FILE_BYTES}-byte size limit"],
+            file_size_bytes=file_size, max_file_size_bytes=_MAX_STEP_FILE_BYTES,
+        )
     try:
         text = path.read_text(encoding="latin-1", errors="strict")
     except OSError as exc:
         return _result(False, "step_header", [f"Unable to read STEP file: {type(exc).__name__}"])
-    upper = text[: min(len(text), 2_000_000)].upper()
-    required = ("ISO-10303-21;", "HEADER;", "DATA;", "ENDSEC;", "END-ISO-10303-21;")
-    missing = [token for token in required if token not in upper]
-    if missing:
-        return _result(False, "step_header", ["Missing STEP exchange markers: " + ", ".join(missing)])
-    entity_count = len(re.findall(r"(?m)^\s*#\d+\s*=", text))
+
+    # STEP exchange structure: one header section, one data section, and exact
+    # section ordering. Markers are checked across the complete bounded file.
+    lines = text.splitlines()
+    marker_positions: dict[str, list[int]] = {
+        marker: [i for i, line in enumerate(lines) if line.strip().upper() == marker]
+        for marker in (
+            "ISO-10303-21;", "HEADER;", "DATA;", "ENDSEC;", "END-ISO-10303-21;"
+        )
+    }
+    if len(marker_positions["ISO-10303-21;"]) != 1:
+        return _result(False, "step_header", ["STEP must contain exactly one ISO-10303-21; start marker"])
+    if len(marker_positions["HEADER;"]) != 1 or len(marker_positions["DATA;"]) != 1:
+        return _result(False, "step_header", ["STEP must contain exactly one HEADER; and one DATA; section"])
+    if len(marker_positions["END-ISO-10303-21;"]) != 1:
+        return _result(False, "step_header", ["STEP must contain exactly one END-ISO-10303-21; end marker"])
+    start_marker = marker_positions["ISO-10303-21;"][0]
+    header_marker = marker_positions["HEADER;"][0]
+    data_marker = marker_positions["DATA;"][0]
+    end_marker = marker_positions["END-ISO-10303-21;"][0]
+    endsec_positions = marker_positions["ENDSEC;"]
+    if not (start_marker < header_marker < data_marker < end_marker):
+        return _result(False, "step_header", ["STEP exchange markers are out of order"])
+    if len(endsec_positions) != 2:
+        return _result(False, "step_header", ["STEP must contain exactly two ENDSEC; section terminators"])
+    if not (header_marker < endsec_positions[0] < data_marker < endsec_positions[1] < end_marker):
+        return _result(False, "step_header", ["STEP HEADER/DATA section boundaries are malformed"])
+    if any(line.strip() for line in lines[:start_marker] + lines[end_marker + 1:]):
+        return _result(False, "step_header", ["Unexpected content outside the STEP exchange structure"])
+    if any(line.strip() for line in lines[header_marker + 1:endsec_positions[0]] if line.strip().upper() in {
+        "ISO-10303-21;", "HEADER;", "DATA;", "ENDSEC;", "END-ISO-10303-21;"
+    }):
+        return _result(False, "step_header", ["Unexpected exchange marker inside STEP HEADER section"])
+
+    data_start = data_marker + 1
+    data_end = endsec_positions[1]
+    data_text = "\n".join(lines[data_start:data_end])
+    if not data_text.strip():
+        return _result(False, "step_header", ["STEP DATA section is empty"])
+
+    # Validate entity assignment records without claiming full ISO 10303 grammar
+    # validation. Entity values may span lines; semicolons inside quoted strings
+    # are not record terminators.
+    entity_matches = list(re.finditer(r"(?m)^\s*#(\d+)\s*=", data_text))
+    entity_count = len(entity_matches)
     if entity_count == 0:
         return _result(False, "step_header", ["STEP DATA section contains no entity instances"])
+    if entity_count > _MAX_STEP_ENTITY_COUNT:
+        return _result(
+            False, "step_header",
+            [f"STEP entity count exceeds the {_MAX_STEP_ENTITY_COUNT}-entity limit"],
+            entity_count=entity_count, max_entity_count=_MAX_STEP_ENTITY_COUNT,
+            file_size_bytes=file_size,
+        )
+    entity_ids = [int(match.group(1)) for match in entity_matches]
+    if any(entity_id <= 0 for entity_id in entity_ids):
+        return _result(False, "step_header", ["STEP entity IDs must be positive integers"], entity_count=entity_count)
+    if len(set(entity_ids)) != len(entity_ids):
+        return _result(False, "step_header", ["STEP DATA section contains duplicate entity IDs"], entity_count=entity_count)
+    if data_text[:entity_matches[0].start()].strip():
+        return _result(False, "step_header", ["Unexpected non-entity content in STEP DATA section"], entity_count=entity_count)
+
+    for index, match in enumerate(entity_matches):
+        record_start = match.end()
+        record_limit = entity_matches[index + 1].start() if index + 1 < entity_count else len(data_text)
+        record = data_text[record_start:record_limit]
+        body = record.lstrip()
+        if not body or not (body.startswith("(") or re.match(r"[A-Z][A-Z0-9_]*\s*\(", body)):
+            return _result(
+                False, "step_header",
+                [f"STEP entity #{entity_ids[index]} has an invalid entity instance body"],
+                entity_count=entity_count,
+            )
+        in_string = False
+        terminated = False
+        cursor = 0
+        while cursor < len(record):
+            char = record[cursor]
+            if char == "'":
+                if in_string and cursor + 1 < len(record) and record[cursor + 1] == "'":
+                    cursor += 2
+                    continue
+                in_string = not in_string
+            elif char == ";" and not in_string:
+                terminated = True
+                if record[cursor + 1:].strip():
+                    return _result(False, "step_header", [f"STEP entity #{entity_ids[index]} has trailing data after its terminator"], entity_count=entity_count)
+                break
+            cursor += 1
+        if in_string:
+            return _result(False, "step_header", [f"STEP entity #{entity_ids[index]} contains an unterminated quoted string"], entity_count=entity_count)
+        if not terminated or not record[:cursor].strip():
+            return _result(False, "step_header", [f"STEP entity #{entity_ids[index]} is malformed or missing its semicolon terminator"], entity_count=entity_count)
+
+    # Every instance reference in DATA must resolve to an entity declared in this file.
+    # Ignore quoted strings (including doubled apostrophe escapes) so text such as '#999'
+    # is not mistaken for a reference.
+    reference_scan_text = re.sub(r"'(?:''|[^'])*'", " ", data_text, flags=re.DOTALL)
+    referenced_ids = {
+        int(match.group(1))
+        for match in re.finditer(r"(?<![A-Za-z0-9_])#(\d+)\b", reference_scan_text)
+    }
+    missing_references = sorted(referenced_ids - set(entity_ids))
+    if missing_references:
+        return _result(
+            False, "step_header",
+            [f"STEP DATA section references missing entity IDs: {missing_references[:20]}"],
+            entity_count=entity_count, missing_entity_references=missing_references[:20],
+        )
+
+    upper = data_text.upper()
+    si_prefix_scales = {
+        "$": ("metre", 1000.0),
+        ".MILLI.": ("millimetre", 1.0),
+        ".CENTI.": ("centimetre", 10.0),
+        ".DECI.": ("decimetre", 100.0),
+        ".MICRO.": ("micrometre", 0.001),
+        ".KILO.": ("kilometre", 1000000.0),
+    }
+    detected_units = []
+    for match in re.finditer(
+        r"SI_UNIT\s*\(\s*(\$|\.[A-Z]+\.)\s*,\s*\.METRE\.\s*\)", upper
+    ):
+        definition = si_prefix_scales.get(match.group(1))
+        if definition:
+            detected_units.append(definition)
+
+    conversion_units = {
+        "INCH": ("inch", 25.4), "INCHES": ("inch", 25.4),
+        "FOOT": ("foot", 304.8), "FEET": ("foot", 304.8),
+        "MILLIMETRE": ("millimetre", 1.0), "MILLIMETER": ("millimetre", 1.0),
+        "CENTIMETRE": ("centimetre", 10.0), "CENTIMETER": ("centimetre", 10.0),
+        "METRE": ("metre", 1000.0), "METER": ("metre", 1000.0),
+    }
+    for match in re.finditer(r"CONVERSION_BASED_UNIT\s*\(\s*'([^']+)'", upper):
+        definition = conversion_units.get(match.group(1).strip())
+        if definition:
+            detected_units.append(definition)
+
+    unique_units = set(detected_units)
+    if not unique_units:
+        return _result(
+            False, "step_header",
+            ["STEP length unit is missing or unsupported; explicit mm conversion is required"],
+            entity_count=entity_count, file_size_bytes=file_size,
+        )
+    if len(unique_units) != 1:
+        return _result(
+            False, "step_header",
+            ["STEP contains conflicting or ambiguous length-unit definitions"],
+            entity_count=entity_count, file_size_bytes=file_size,
+        )
+    length_unit, scale_to_mm = next(iter(unique_units))
     return _result(
         True, "step_header", [], entity_count=entity_count,
+        file_size_bytes=file_size, max_file_size_bytes=_MAX_STEP_FILE_BYTES,
+        max_entity_count=_MAX_STEP_ENTITY_COUNT,
+        length_unit=length_unit, scale_to_mm=scale_to_mm,
+        target_length_unit="mm",
         geometry_validation="pending_occt_or_cad_kernel",
+        structural_validation="step_exchange_sections_and_entity_records",
     )
-
 
 def _triangle_area(a: tuple[float, float, float],
                    b: tuple[float, float, float],

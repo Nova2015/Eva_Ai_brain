@@ -383,7 +383,7 @@ def build_blender_script(
     manifest_path = script_dir / f"{script_id}.json"
     with script_path.open("x", encoding="utf-8") as handle:
         handle.write(script_text)
-    digest = hashlib.sha256(script_text.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(script_path.read_bytes()).hexdigest()
     try:
         generated_record = register_import(
             script_path, source="engineering_generated:blender_script",

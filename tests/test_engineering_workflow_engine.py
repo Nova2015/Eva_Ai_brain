@@ -117,7 +117,10 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
     )
     job_manager.complete_job(
         jobs["first"]["job_id"], owner_id="owner-1", workspace_id="cad",
-        actor_id="worker-1", output_manifest={"result": "ok"},
+        actor_id="worker-1", output_manifest={
+            "artifacts": [{"name": "workflow.out", "sha256": "b" * 64}],
+            "results": {"result": "ok"},
+        },
     )
     claimed = job_manager.claim_job(
         jobs["second"]["job_id"], owner_id="owner-1", workspace_id="cad",

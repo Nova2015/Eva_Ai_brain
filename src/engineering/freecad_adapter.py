@@ -307,7 +307,7 @@ def build_freecad_macro(
     manifest_path = macro_dir / f"{macro_id}.json"
     with macro_path.open("x", encoding="utf-8") as handle:
         handle.write(macro_text)
-    digest = hashlib.sha256(macro_text.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(macro_path.read_bytes()).hexdigest()
     try:
         generated_record = register_import(
             macro_path, source="engineering_generated:freecad_macro",
