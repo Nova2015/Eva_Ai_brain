@@ -100,6 +100,8 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
             file_size_bytes=file_size,
         )
     entity_ids = [int(match.group(1)) for match in entity_matches]
+    if any(entity_id <= 0 for entity_id in entity_ids):
+        return _result(False, "step_header", ["STEP entity IDs must be positive integers"], entity_count=entity_count)
     if len(set(entity_ids)) != len(entity_ids):
         return _result(False, "step_header", ["STEP DATA section contains duplicate entity IDs"], entity_count=entity_count)
     if data_text[:entity_matches[0].start()].strip():
@@ -109,6 +111,13 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
         record_start = match.end()
         record_limit = entity_matches[index + 1].start() if index + 1 < entity_count else len(data_text)
         record = data_text[record_start:record_limit]
+        body = record.lstrip()
+        if not body or not (body.startswith("(") or re.match(r"[A-Z][A-Z0-9_]*\\s*\\(", body)):
+            return _result(
+                False, "step_header",
+                [f"STEP entity #{entity_ids[index]} has an invalid entity instance body"],
+                entity_count=entity_count,
+            )
         in_string = False
         terminated = False
         cursor = 0
