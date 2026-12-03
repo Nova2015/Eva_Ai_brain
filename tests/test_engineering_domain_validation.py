@@ -5,6 +5,36 @@ import pytest
 from src.engineering import domain_validation
 
 
+def test_step_validator_rejects_file_over_size_limit(tmp_path, monkeypatch):
+    oversized = tmp_path / "oversized.step"
+    oversized.write_bytes(b"x" * 16)
+    monkeypatch.setattr(domain_validation, "_MAX_STEP_FILE_BYTES", 8)
+
+    result = domain_validation.validate_step_file(oversized)
+
+    assert result["ok"] is False
+    assert "size limit" in result["issues"][0]
+    assert result["file_size_bytes"] == 16
+
+
+def test_step_validator_rejects_excessive_entity_count(tmp_path, monkeypatch):
+    step = tmp_path / "many_entities.step"
+    step.write_text(
+        "ISO-10303-21;\\nHEADER;\\nENDSEC;\\nDATA;\\n"
+        "#1=CARTESIAN_POINT('',(0.,0.,0.));\\n"
+        "#2=CARTESIAN_POINT('',(1.,0.,0.));\\n"
+        "ENDSEC;\\nEND-ISO-10303-21;\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(domain_validation, "_MAX_STEP_ENTITY_COUNT", 1)
+
+    result = domain_validation.validate_step_file(step)
+
+    assert result["ok"] is False
+    assert "entity count" in result["issues"][0]
+    assert result["entity_count"] == 2
+
+
 def test_step_header_validation_requires_exchange_markers_and_entities(tmp_path):
     valid = tmp_path / "part.step"
     valid.write_text(
