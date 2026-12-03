@@ -409,7 +409,7 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def _init(conn: sqlite3.Connection) -> None:
+def _init(conn: sqlite3.Connection, *, commit: bool = True) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS engineering_tools (
             tool_id TEXT PRIMARY KEY,
@@ -451,7 +451,8 @@ def _init(conn: sqlite3.Connection) -> None:
                 int(bool(spec["machine_start_allowed"])), spec["notes"],
             ),
         )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def _dict(row: Optional[sqlite3.Row]) -> Optional[dict[str, Any]]:
@@ -622,9 +623,24 @@ def set_tool_enabled(
     return get_tool(tool_id)  # type: ignore[return-value]
 
 
-def resolve_tool(tool_id: str) -> dict[str, Any]:
-    """Return only a validated, explicitly enabled tool; never executes it."""
-    tool = get_tool(tool_id)
+def resolve_tool(
+    tool_id: str, *, conn: Optional[sqlite3.Connection] = None
+) -> dict[str, Any]:
+    """Return only a validated, explicitly enabled tool; never executes it.
+
+    When a caller already owns a transaction on the engineering database,
+    reuse that connection so tool validation cannot open a competing writer.
+    """
+    if not isinstance(tool_id, str) or not tool_id.strip():
+        raise ValueError("tool_id is required")
+    if conn is None:
+        tool = get_tool(tool_id)
+    else:
+        _init(conn, commit=False)
+        row = conn.execute(
+            "SELECT * FROM engineering_tools WHERE tool_id=?", (tool_id,)
+        ).fetchone()
+        tool = _dict(row)
     if tool is None:
         raise KeyError(f"Unknown engineering tool: {tool_id}")
     if not tool["enabled"] or tool["validation_status"] != "path_verified":
