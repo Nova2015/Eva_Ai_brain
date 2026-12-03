@@ -59,10 +59,13 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
     assert claimed["status"] == "running"
     completed = job_manager.complete_job(
         job["job_id"], owner_id="owner-1", workspace_id="cad",
-        actor_id="worker-1", output_manifest={"result": "model_updated"},
+        actor_id="worker-1", output_manifest={
+            "artifacts": [{"name": "model.step", "sha256": "a" * 64}],
+            "results": {"result": "model_updated"},
+        },
     )
     assert completed["status"] == "succeeded"
-    assert completed["output_manifest"]["result"] == "model_updated"
+    assert completed["output_manifest"]["results"]["result"] == "model_updated"
 
 
 def test_job_is_bound_to_selected_machine_no_automatic_failover(tmp_path, monkeypatch):
