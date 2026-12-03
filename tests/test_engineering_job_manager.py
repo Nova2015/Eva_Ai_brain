@@ -186,13 +186,13 @@ def test_engineering_job_api_is_authenticated_and_never_executes_tools(tmp_path,
     with pytest.raises(HTTPException) as wrong_machine:
         routes.engineering_claim_job(
             job_id, workspace_id="cad",
-            req=routes.JobClaimRequest(machine_id="machine-a"), user_id="owner-1",
+            req=routes.JobClaimRequest(machine_id="machine-a", runner_id="runner-1"), user_id="owner-1",
         )
     assert wrong_machine.value.status_code == 403
 
     claimed = routes.engineering_claim_job(
         job_id, workspace_id="cad",
-        req=routes.JobClaimRequest(machine_id="machine-b"), user_id="owner-1",
+        req=routes.JobClaimRequest(machine_id="machine-b", runner_id="runner-1"), user_id="owner-1",
     )
     assert claimed["job"]["status"] == "running"
     assert claimed["execution_performed"] is False
