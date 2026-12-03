@@ -221,7 +221,6 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     from types import SimpleNamespace
 
     _, record = governed_macro
-    image = "registry.example/eva-gmsh@sha256:" + "d" * 64
     job_root = tmp_path / "gmsh-job"
     input_dir, output_dir = job_root / "input", job_root / "output"
     input_dir.mkdir(parents=True)
@@ -296,13 +295,16 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
         )
 
 
+@pytest.mark.parametrize("image", [
+    "registry.example/eva-gmsh@sha256:" + "f" * 64,
+    "sha256:" + "f" * 64,
+])
 def test_gmsh_runner_rejects_wrong_local_image_identity_before_consuming_approval(
-    governed_macro, tmp_path, monkeypatch
+    governed_macro, tmp_path, monkeypatch, image
 ):
     from types import SimpleNamespace
 
     _, record = governed_macro
-    image = "registry.example/eva-gmsh@sha256:" + "f" * 64
     job_root = tmp_path / "gmsh-job"
     input_dir, output_dir = job_root / "input", job_root / "output"
     input_dir.mkdir(parents=True)
