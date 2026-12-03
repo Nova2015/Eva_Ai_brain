@@ -215,6 +215,7 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     from types import SimpleNamespace
 
     _, record = governed_macro
+    image = "registry.example/eva-gmsh@sha256:" + "d" * 64
     approval = execution_policy.approve_execution(
         record["data_id"], tool_id="gmsh", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", approved=True,
@@ -235,7 +236,6 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     }
     docker = tmp_path / "docker"
     docker.write_text("docker cli placeholder", encoding="utf-8")
-    image = "registry.example/eva-gmsh@sha256:" + "d" * 64
     monkeypatch.setattr(
         tool_registry, "resolve_tool",
         lambda tool_id: {"executable_path": str(docker.resolve())},
@@ -292,6 +292,7 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     from types import SimpleNamespace
 
     _, record = governed_macro
+    image = "registry.example/eva-gmsh@sha256:" + "f" * 64
     approval = execution_policy.approve_execution(
         record["data_id"], tool_id="gmsh", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", approved=True,
@@ -312,7 +313,6 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     }
     docker = tmp_path / "docker"
     docker.write_text("docker cli placeholder", encoding="utf-8")
-    image = "registry.example/eva-gmsh@sha256:" + "f" * 64
     monkeypatch.setattr(
         tool_registry, "resolve_tool",
         lambda tool_id: {"executable_path": str(docker.resolve())},
@@ -330,6 +330,7 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     consumed = execution_policy.consume_execution_approval(
         approval["approval_id"], record["data_id"], tool_id="gmsh",
         owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        execution_identity=image,
     )
     assert consumed["status"] == "consumed"
 
