@@ -139,6 +139,22 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
         if not terminated or not record[:cursor].strip():
             return _result(False, "step_header", [f"STEP entity #{entity_ids[index]} is malformed or missing its semicolon terminator"], entity_count=entity_count)
 
+    # Every instance reference in DATA must resolve to an entity declared in this file.
+    # Ignore quoted strings (including doubled apostrophe escapes) so text such as '#999'
+    # is not mistaken for a reference.
+    reference_scan_text = re.sub(r"'(?:''|[^'])*'", " ", data_text, flags=re.DOTALL)
+    referenced_ids = {
+        int(match.group(1))
+        for match in re.finditer(r"(?<![A-Za-z0-9_])#(\\d+)\\b", reference_scan_text)
+    }
+    missing_references = sorted(referenced_ids - set(entity_ids))
+    if missing_references:
+        return _result(
+            False, "step_header",
+            [f"STEP DATA section references missing entity IDs: {missing_references[:20]}"],
+            entity_count=entity_count, missing_entity_references=missing_references[:20],
+        )
+
     upper = data_text.upper()
     si_prefix_scales = {
         "$": ("metre", 1000.0),
