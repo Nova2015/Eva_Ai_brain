@@ -412,6 +412,45 @@ def test_gmsh_output_validator_accepts_ascii_msh22_and_returns_hash(tmp_path):
     assert result["element_count"] == 1
     assert result["sha256"] == hashlib.sha256(mesh.read_bytes()).hexdigest()
 
+    assert result["tetra_quality_metric"] == "mean_ratio"
+    assert result["tetra_quality_count"] == 1
+    assert result["tetra_quality_min"] == pytest.approx(0.8399473665965821)
+    assert result["tetra_quality_average"] == pytest.approx(0.8399473665965821)
+    assert result["tetra_quality_below_0_1"] == 0
+    assert result["quality_assessment"] == "report_only"
+
+
+def test_tetra_mean_ratio_returns_zero_for_degenerate_tetrahedron():
+    points = (
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (2.0, 0.0, 0.0),
+        (3.0, 0.0, 0.0),
+    )
+    assert execution_policy._tetra_mean_ratio(points) == 0.0
+
+
+def test_tetra_mean_ratio_is_one_for_regular_tetrahedron():
+    points = (
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.5, 3.0 ** 0.5 / 2.0, 0.0),
+        (0.5, 3.0 ** 0.5 / 6.0, (2.0 / 3.0) ** 0.5),
+    )
+    assert execution_policy._tetra_mean_ratio(points) == pytest.approx(1.0)
+
+
+def test_gmsh_output_validator_rejects_missing_node_reference(tmp_path):
+    mesh = tmp_path / "missing_node.msh"
+    mesh.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        "$Nodes\n3\n1 0 0 0\n2 1 0 0\n3 0 1 0\n$EndNodes\n"
+        "$Elements\n1\n1 4 0 1 2 3 4\n$EndElements\n",
+        encoding="ascii",
+    )
+    with pytest.raises(ValueError, match="missing node"):
+        execution_policy.validate_gmsh_output(tmp_path, "missing_node.msh")
+
 
 @pytest.mark.parametrize("contents", [
     "",

@@ -632,10 +632,41 @@ def run_gmsh_job(
 _MAX_GMSH_OUTPUT_BYTES = 512 * 1024 * 1024
 
 
+def _tetra_mean_ratio(points: tuple[tuple[float, float, float], ...]) -> float:
+    """Return scale-invariant tetrahedron mean-ratio quality in [0, 1]."""
+    if len(points) != 4:
+        raise ValueError("A linear tetrahedron must have exactly four nodes")
+
+    edges = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+    edge_sum = sum(
+        sum((points[a][axis] - points[b][axis]) ** 2 for axis in range(3))
+        for a, b in edges
+    )
+    if edge_sum <= 0.0:
+        return 0.0
+
+    a, b, c, d = points
+    u = tuple(b[i] - a[i] for i in range(3))
+    v = tuple(c[i] - a[i] for i in range(3))
+    w = tuple(d[i] - a[i] for i in range(3))
+    cross = (
+        v[1] * w[2] - v[2] * w[1],
+        v[2] * w[0] - v[0] * w[2],
+        v[0] * w[1] - v[1] * w[0],
+    )
+    determinant = sum(u[i] * cross[i] for i in range(3))
+    volume = abs(determinant) / 6.0
+    if volume == 0.0:
+        return 0.0
+
+    quality = 12.0 * (3.0 * volume) ** (2.0 / 3.0) / edge_sum
+    return min(1.0, max(0.0, quality))
+
+
 def validate_gmsh_output(
     output_directory: str | os.PathLike[str],
     output_filename: str,
-) -> dict[str, int | str]:
+) -> dict[str, Any]:
     """Validate a non-empty ASCII Gmsh 2.2 mesh before it can be accepted."""
     if not isinstance(output_filename, str) or not _ARTIFACT_NAME.fullmatch(output_filename):
         raise ValueError("Gmsh output filename is invalid")
@@ -679,17 +710,21 @@ def validate_gmsh_output(
             raise ValueError("Gmsh output has an invalid node count") from exc
         if node_count <= 0 or node_count > 50_000_000:
             raise ValueError("Gmsh output node count is outside supported limits")
+        node_coordinates: dict[int, tuple[float, float, float]] = {}
         for _ in range(node_count):
             fields = read_ascii_line(stream).split()
             if len(fields) != 4:
                 raise ValueError("Gmsh output contains a malformed node record")
             try:
-                int(fields[0])
-                coordinates = [float(value) for value in fields[1:]]
+                node_id = int(fields[0])
+                coordinates = tuple(float(value) for value in fields[1:])
             except ValueError as exc:
                 raise ValueError("Gmsh output contains a non-numeric node record") from exc
+            if node_id <= 0 or node_id in node_coordinates:
+                raise ValueError("Gmsh output contains an invalid or duplicate node ID")
             if not all(math.isfinite(value) for value in coordinates):
                 raise ValueError("Gmsh output contains non-finite node coordinates")
+            node_coordinates[node_id] = coordinates
         if read_ascii_line(stream) != "$EndNodes":
             raise ValueError("Gmsh output Nodes section is incomplete")
         if read_ascii_line(stream) != "$Elements":
@@ -700,12 +735,14 @@ def validate_gmsh_output(
             raise ValueError("Gmsh output has an invalid element count") from exc
         if element_count <= 0 or element_count > 100_000_000:
             raise ValueError("Gmsh output element count is outside supported limits")
+        element_ids: set[int] = set()
+        tetra_qualities: list[float] = []
         for _ in range(element_count):
             fields = read_ascii_line(stream).split()
             if len(fields) < 5:
                 raise ValueError("Gmsh output contains a malformed element record")
             try:
-                int(fields[0])
+                element_id = int(fields[0])
                 element_type = int(fields[1])
                 tag_count = int(fields[2])
                 if element_type <= 0 or tag_count < 0 or len(fields) < 3 + tag_count + 1:
@@ -713,8 +750,20 @@ def validate_gmsh_output(
                 node_ids = [int(value) for value in fields[3 + tag_count:]]
             except ValueError as exc:
                 raise ValueError("Gmsh output contains an invalid element record") from exc
+            if element_id <= 0 or element_id in element_ids:
+                raise ValueError("Gmsh output contains an invalid or duplicate element ID")
+            element_ids.add(element_id)
             if not node_ids or any(node_id <= 0 for node_id in node_ids):
                 raise ValueError("Gmsh output element has invalid node references")
+            if len(set(node_ids)) != len(node_ids):
+                raise ValueError("Gmsh output element contains duplicate node references")
+            if any(node_id not in node_coordinates for node_id in node_ids):
+                raise ValueError("Gmsh output element references a missing node")
+            if element_type == 4:
+                if len(node_ids) != 4:
+                    raise ValueError("Gmsh linear tetrahedron must reference exactly four nodes")
+                points = tuple(node_coordinates[node_id] for node_id in node_ids)
+                tetra_qualities.append(_tetra_mean_ratio(points))
         if read_ascii_line(stream) != "$EndElements":
             raise ValueError("Gmsh output Elements section is incomplete")
         if any(line.strip() for line in stream):
@@ -727,5 +776,11 @@ def validate_gmsh_output(
         "node_count": node_count,
         "element_count": element_count,
         "format": "msh-2.2-ascii",
+        "tetra_quality_metric": "mean_ratio",
+        "tetra_quality_count": len(tetra_qualities),
+        "tetra_quality_min": min(tetra_qualities) if tetra_qualities else None,
+        "tetra_quality_average": (sum(tetra_qualities) / len(tetra_qualities)) if tetra_qualities else None,
+        "tetra_quality_below_0_1": sum(value < 0.1 for value in tetra_qualities),
+        "quality_assessment": "report_only",
         "status": "validated",
     }
