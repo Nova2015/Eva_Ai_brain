@@ -284,7 +284,7 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
         execution_policy.consume_execution_approval(
             approval["approval_id"], record["data_id"], tool_id="gmsh",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
-            execution_identity=image,
+            execution_identity=execution_policy.build_gmsh_execution_identity(staged, image),
         )
 
 
@@ -302,7 +302,8 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     (input_dir / "source.step").write_bytes(b"fixture STEP")
     (input_dir / "job.geo").write_text("", encoding="utf-8")
     staged = {
-        "job_id": "gmsh-test-job", "job_directory": str(job_root),
+        "job_id": "gmsh-test-job", "script_data_id": record["data_id"],
+        "source_data_id": "governed-step-id", "job_directory": str(job_root),
         "input_directory": str(input_dir), "output_directory": str(output_dir),
         "input_filename": "job.geo", "output_filename": "mesh.msh",
         "staged_geo_sha256": hashlib.sha256((input_dir / "job.geo").read_bytes()).hexdigest(),
@@ -332,7 +333,7 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     consumed = execution_policy.consume_execution_approval(
         approval["approval_id"], record["data_id"], tool_id="gmsh",
         owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
-        execution_identity=image,
+        execution_identity=execution_policy.build_gmsh_execution_identity(staged, image),
     )
     assert consumed["status"] == "consumed"
 
