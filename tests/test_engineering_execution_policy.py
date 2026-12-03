@@ -283,6 +283,7 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
         execution_policy.consume_execution_approval(
             approval["approval_id"], record["data_id"], tool_id="gmsh",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            execution_identity=image,
         )
 
 
