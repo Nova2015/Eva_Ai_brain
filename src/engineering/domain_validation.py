@@ -145,7 +145,7 @@ def validate_step_file(file_path: str | Path) -> dict[str, Any]:
     reference_scan_text = re.sub(r"'(?:''|[^'])*'", " ", data_text, flags=re.DOTALL)
     referenced_ids = {
         int(match.group(1))
-        for match in re.finditer(r"(?<![A-Za-z0-9_])#(\\d+)\\b", reference_scan_text)
+        for match in re.finditer(r"(?<![A-Za-z0-9_])#(\d+)\b", reference_scan_text)
     }
     missing_references = sorted(referenced_ids - set(entity_ids))
     if missing_references:
