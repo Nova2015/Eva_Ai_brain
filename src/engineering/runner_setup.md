@@ -16,6 +16,12 @@ Generate a secret locally with:
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
+Create the configured artifact root before starting the API:
+
+```powershell
+New-Item -ItemType Directory -Force D:\\EVA\\EngineeringArtifacts
+```
+
 For each running job, the trusted local runner must create this directory:
 
 ```text
