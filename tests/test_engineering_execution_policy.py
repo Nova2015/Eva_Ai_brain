@@ -218,6 +218,7 @@ def test_gmsh_runner_verifies_local_digest_consumes_approval_and_validates_outpu
     approval = execution_policy.approve_execution(
         record["data_id"], tool_id="gmsh", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", approved=True,
+        execution_identity=image,
     )
     job_root = tmp_path / "gmsh-job"
     input_dir, output_dir = job_root / "input", job_root / "output"
@@ -294,6 +295,7 @@ def test_gmsh_runner_rejects_wrong_local_image_digest_before_consuming_approval(
     approval = execution_policy.approve_execution(
         record["data_id"], tool_id="gmsh", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", approved=True,
+        execution_identity=image,
     )
     job_root = tmp_path / "gmsh-job"
     input_dir, output_dir = job_root / "input", job_root / "output"
