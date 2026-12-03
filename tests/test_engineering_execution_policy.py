@@ -598,6 +598,9 @@ def test_geometry_preflight_runner_rejects_staged_step_tampering_before_approval
         record["data_id"], owner_id="owner-1", workspace_id="cad",
         actor_id="owner-1", staging_root=tmp_path / "sandbox",
     )
+    assert staged["source_length_unit"] == "millimetre"
+    assert staged["scale_to_mm"] == 1.0
+    assert staged["target_length_unit"] == "mm"
     approval = execution_policy.approve_execution(
         record["data_id"], tool_id="gmsh_geometry_preflight",
         owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
