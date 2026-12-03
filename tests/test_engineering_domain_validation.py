@@ -326,3 +326,84 @@ def test_gcode_validator_marks_machine_specific_commands_for_operator_review(tmp
     assert result["operator_review_required"] is True
     assert {"G28", "M3", "M6"}.issubset(set(result["operator_review_codes"]))
     assert result["machine_execution_allowed"] is False
+
+
+def _write_step_structure_fixture(path, data_records=None, header="HEADER;\nFILE_DESCRIPTION(('test'),'2;1');\nENDSEC;\n"):
+    records = data_records if data_records is not None else (
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+    )
+    path.write_text(
+        "ISO-10303-21;\n" + header + "DATA;\n" + records
+        + "ENDSEC;\nEND-ISO-10303-21;\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    "contents, expected_issue",
+    [
+        (
+            "ISO-10303-21;\nDATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+            "ENDSEC;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n",
+            "out of order",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.));\nENDSEC;\nEND-ISO-10303-21;\n",
+            "exactly one HEADER",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.));\nEND-ISO-10303-21;\n",
+            "two ENDSEC",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+            "DATA section is empty",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.));\n#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            "duplicate entity IDs",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=(SI_UNIT(.MILLI.,.METRE.))\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            "missing its semicolon",
+        ),
+        (
+            "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+            "#1=CARTESIAN_POINT('unterminated,(0.,0.,0.));\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            "unterminated quoted string",
+        ),
+    ],
+)
+def test_step_validator_fails_closed_on_malformed_exchange_structure(
+    tmp_path, contents, expected_issue
+):
+    path = tmp_path / "malformed.step"
+    path.write_text(contents, encoding="utf-8")
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is False
+    assert any(expected_issue in issue for issue in result["issues"])
+
+
+def test_step_validator_accepts_multiline_entity_and_semicolon_inside_string(tmp_path):
+    path = tmp_path / "multiline.step"
+    _write_step_structure_fixture(
+        path,
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('name; with semicolon',\n"
+        " (0.,0.,0.));\n",
+    )
+
+    result = domain_validation.validate_step_file(path)
+
+    assert result["ok"] is True
+    assert result["entity_count"] == 2
