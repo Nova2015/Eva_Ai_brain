@@ -47,6 +47,7 @@ on:
   pull_request:
     branches:
       - main
+      - feat/cad-geometry-kernel-execution
       - feat/engineering-core-foundation
       - feat/deep-learning-worker-crash-recovery
       - feat/deep-learning-secure-filesystem
