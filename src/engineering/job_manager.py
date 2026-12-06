@@ -392,56 +392,7 @@ def claim_job(
     machine_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    if not machine_id or not machine_id.strip():
-        raise ValueError("machine_id is required")
-    _require_actor(actor_id)
-    with _connect() as conn:
-        row = conn.execute(
-            """SELECT * FROM engineering_jobs
-               WHERE job_id=? AND owner_id=? AND workspace_id=?""",
-            (job_id, owner_id, workspace_id),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Engineering job not found: {job_id}")
-        if row["machine_id"] != machine_id:
-            raise PermissionError(
-                "Job is bound to its selected machine; automatic machine failover is disabled"
-            )
-        if row["status"] != "queued":
-            raise ValueError(f"Job cannot be claimed from status {row['status']!r}")
-        dependencies = json.loads(row["depends_on_json"] or "[]")
-        if dependencies:
-            if not row["workflow_id"]:
-                raise ValueError("Dependent jobs must belong to a workflow")
-            completed_steps = {
-                item["step_id"]: item["status"]
-                for item in conn.execute(
-                    """SELECT step_id, status FROM engineering_jobs
-                       WHERE workflow_id=? AND owner_id=? AND workspace_id=?""",
-                    (row["workflow_id"], owner_id, workspace_id),
-                ).fetchall()
-            }
-            blocked = [
-                step_id for step_id in dependencies
-                if completed_steps.get(step_id) != "succeeded"
-            ]
-            if blocked:
-                raise ValueError(
-                    "Workflow dependencies are not complete: " + ", ".join(blocked)
-                )
-        tool = tool_registry.resolve_tool(row["tool_id"])
-        if tool["machine_start_allowed"]:
-            raise PermissionError("Automatic machine start is prohibited")
-        cursor = conn.execute(
-            """UPDATE engineering_jobs SET status='running', started_at=?
-               WHERE job_id=? AND owner_id=? AND workspace_id=? AND status='queued'""",
-            (_now(), job_id, owner_id, workspace_id),
-        )
-        if cursor.rowcount != 1:
-            raise ValueError("Job was already claimed by another worker")
-        _event(conn, job_id, "job_claimed", actor_id, {"machine_id": machine_id})
-    return get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)  # type: ignore[return-value]
-
+    raise PermissionError("Direct job claiming is disabled; use runner_leases.claim_runner_job")
 
 def complete_job(
     job_id: str,
@@ -452,27 +403,7 @@ def complete_job(
     output_manifest: dict[str, Any],
     verify_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
-    _require_actor(actor_id)
-    output_json = _validate_output_manifest(output_manifest, verify_dir)
-    with _connect() as conn:
-        row = conn.execute(
-            """SELECT status FROM engineering_jobs
-               WHERE job_id=? AND owner_id=? AND workspace_id=?""",
-            (job_id, owner_id, workspace_id),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Engineering job not found: {job_id}")
-        if row["status"] != "running":
-            raise ValueError(f"Job cannot complete from status {row['status']!r}")
-        conn.execute(
-            """UPDATE engineering_jobs
-               SET status='succeeded', output_manifest_json=?, finished_at=?
-               WHERE job_id=? AND owner_id=? AND workspace_id=?""",
-            (output_json, _now(), job_id, owner_id, workspace_id),
-        )
-        _event(conn, job_id, "job_completed", actor_id, {"output_keys": sorted(output_manifest)})
-    return get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)  # type: ignore[return-value]
-
+    raise PermissionError("Direct job completion is disabled; use runner_leases.complete_runner_job")
 
 def fail_job(
     job_id: str,

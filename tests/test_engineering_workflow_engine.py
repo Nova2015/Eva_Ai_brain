@@ -1,6 +1,6 @@
 import pytest
 
-from src.engineering import job_manager, tool_registry, workflow_engine
+from src.engineering import job_manager, runner_leases, tool_registry, workflow_engine
 
 
 def _enable_freecad(tmp_path, monkeypatch):
@@ -106,27 +106,45 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
     assert jobs["second"]["depends_on"] == ["first"]
 
     with pytest.raises(ValueError, match="dependencies are not complete"):
-        job_manager.claim_job(
-            jobs["second"]["job_id"], owner_id="owner-1", workspace_id="cad",
-            machine_id="machine-b", actor_id="worker-1",
+        runner_leases.claim_runner_job(
+            jobs["second"]["job_id"],
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-b",
+            runner_id="runner-1",
+            actor_id="worker-1",
         )
 
-    job_manager.claim_job(
-        jobs["first"]["job_id"], owner_id="owner-1", workspace_id="cad",
-        machine_id="machine-b", actor_id="worker-1",
+    first_claimed = runner_leases.claim_runner_job(
+        jobs["first"]["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        actor_id="worker-1",
     )
-    job_manager.complete_job(
-        jobs["first"]["job_id"], owner_id="owner-1", workspace_id="cad",
-        actor_id="worker-1", output_manifest={
+    runner_leases.complete_runner_job(
+        jobs["first"]["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        lease_token=first_claimed["lease_token"],
+        actor_id="worker-1",
+        output_manifest={
             "artifacts": [{"name": "workflow.out", "sha256": "b" * 64}],
             "results": {"result": "ok"},
         },
     )
-    claimed = job_manager.claim_job(
-        jobs["second"]["job_id"], owner_id="owner-1", workspace_id="cad",
-        machine_id="machine-b", actor_id="worker-1",
+    claimed = runner_leases.claim_runner_job(
+        jobs["second"]["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        actor_id="worker-1",
     )
-    assert claimed["status"] == "running"
+    assert claimed["job"]["status"] == "running"
 
 
 def test_workflow_instantiation_requires_explicit_machine_and_no_auto_start(tmp_path, monkeypatch):
