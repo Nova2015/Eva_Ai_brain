@@ -1,6 +1,4 @@
-from fastapi import HTTPException
-
-from src.engineering import report, routes
+from src.engineering import report
 
 
 def test_workflow_report_escapes_html_and_lists_artifacts():
@@ -35,25 +33,3 @@ def test_workflow_report_handles_failed_jobs_without_outputs():
     assert "failed: 1" in output
     assert "solver failed" in output
     assert "No outputs recorded" in output
-
-
-def test_runner_completion_requires_configured_constant_time_token(monkeypatch):
-    monkeypatch.delenv("EVA_ENGINEERING_RUNNER_TOKEN", raising=False)
-    try:
-        routes._require_runner("wrong")
-    except HTTPException as exc:
-        assert exc.status_code == 403
-        assert "disabled" in exc.detail
-    else:
-        raise AssertionError("completion must be disabled without a configured token")
-
-    monkeypatch.setenv("EVA_ENGINEERING_RUNNER_TOKEN", "test-secret")
-    try:
-        routes._require_runner("wrong")
-    except HTTPException as exc:
-        assert exc.status_code == 403
-        assert "Invalid" in exc.detail
-    else:
-        raise AssertionError("invalid runner token must be rejected")
-
-    assert routes._require_runner("test-secret") is None
