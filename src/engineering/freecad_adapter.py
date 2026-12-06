@@ -148,6 +148,8 @@ def build_freecad_macro(
                 raise ValueError(f"{name}.position_mm must contain three coordinates")
             coordinates = []
             for axis, value in zip("xyz", position):
+                if isinstance(value, bool):
+                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
                 try:
                     coordinate = float(value)
                 except (TypeError, ValueError) as exc:

@@ -176,3 +176,22 @@ def test_freecad_macro_rejects_negative_cone_radius_and_boolean_reference_errors
             ],
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
         )
+
+
+def test_freecad_cylinder_rejects_boolean_position_coordinates(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+
+    with pytest.raises(ValueError, match=r"Cyl\.position_mm\.x must be numeric"):
+        freecad_adapter.build_freecad_macro(
+            [{
+                "op": "create_cylinder",
+                "name": "Cyl",
+                "radius_mm": 2,
+                "height_mm": 5,
+                "position_mm": [True, 0, 0],
+            }],
+            owner_id="owner-1",
+            workspace_id="cad",
+            actor_id="owner-1",
+            approved=True,
+        )
