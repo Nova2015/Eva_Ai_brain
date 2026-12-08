@@ -287,6 +287,7 @@ def test_freecad_output_root_ancestor_cannot_be_renamed_while_locked(tmp_path):
     assert ancestor.is_dir()
     assert not moved.exists()
 
+
 @pytest.mark.skipif(__import__("os").name != "nt", reason="Windows file sharing semantics")
 def test_freecad_macro_file_is_readable_but_not_writable_while_handle_is_held(tmp_path):
     import ctypes
@@ -302,11 +303,11 @@ def test_freecad_macro_file_is_readable_but_not_writable_while_handle_is_held(tm
 
     try:
         freecad_adapter._write_exclusive(
-            tmp_path, None, filename, "safe macro content\\n", held_handles
+            tmp_path, None, filename, "safe macro content\n", held_handles
         )
 
         # Governance registration must still be able to read and hash the file.
-        assert path.read_text(encoding="utf-8") == "safe macro content\\n"
+        assert path.read_text(encoding="utf-8") == "safe macro content\n"
 
         # A competing writer must be denied until the original handle is closed.
         with pytest.raises(PermissionError):
