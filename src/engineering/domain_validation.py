@@ -1145,6 +1145,8 @@ def validate_gmsh_msh_file(
                 raise ValueError(f"unsupported Gmsh element type {element_type}")
             if len(node_ids) != expected_count:
                 raise ValueError(f"element {element_id} has an invalid node count")
+            if len(set(node_ids)) != len(node_ids):
+                raise ValueError(f"element {element_id} connectivity contains duplicate node IDs")
             element_ids.add(element_id)
             elements.append((element_id, element_type, node_ids))
     except (ValueError, IndexError) as exc:
