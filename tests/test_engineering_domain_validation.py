@@ -833,15 +833,15 @@ def test_gmsh_hex8_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
 
 
 def _write_gmsh_prism6(path, points, connectivity="1 2 3 4 5 6"):
-    node_rows = "\\n".join(
+    node_rows = "\n".join(
         f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
     )
     path.write_text(
-        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
-        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
-        "$Elements\\n1\\n"
-        f"1 6 2 1 1 {connectivity}\\n"
-        "$EndElements\\n",
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        f"1 6 2 1 1 {connectivity}\n"
+        "$EndElements\n",
         encoding="utf-8",
     )
 
