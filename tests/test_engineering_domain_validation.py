@@ -578,8 +578,11 @@ def test_gmsh_hex_mesh_is_not_marked_quality_pass_without_hex_metrics(tmp_path):
     assert result["ok"] is True
     assert result["quality_gate"] == "WARN"
     assert result["element_type_counts"] == {"5": 1}
-    assert result["quality_assessment"] == "connectivity_only"
-    assert result["quality_metrics_unavailable_element_types"] == [5]
+    assert result["quality_assessment"] == "HEX8_only"
+    assert result["hex8_count"] == 1
+    assert result["min_hex8_jacobian_determinant"] == pytest.approx(0.125, abs=1e-12)
+    assert result["min_hex8_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_metrics_unavailable_element_types"] == []
 
 
 def test_gmsh_tet4_mean_ratio_is_one_for_regular_tetrahedron(tmp_path):
@@ -755,3 +758,72 @@ def test_gmsh_topology_counts_shared_tetra_faces_and_components(tmp_path):
     assert result["tetra_volume_boundary_face_count"] == 6
     assert result["tetra_volume_nonmanifold_face_count"] == 0
     assert result["tetra_volume_connected_component_count"] == 1
+
+
+def _write_gmsh_hex8(path, points, connectivity="1 2 3 4 5 6 7 8"):
+    node_rows = "\n".join(f"{i} {x} {y} {z}" for i, (x, y, z) in enumerate(points, 1))
+    path.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        f"1 5 2 1 1 {connectivity}\n$EndElements\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_hex_points():
+    return [
+        (0,0,0), (1,0,0), (1,1,0), (0,1,0),
+        (0,0,1), (1,0,1), (1,1,1), (0,1,1),
+    ]
+
+
+def test_gmsh_hex8_quality_reports_positive_gauss_jacobian_and_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "unit-hex.msh"
+    _write_gmsh_hex8(mesh, _unit_hex_points())
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["hex8_count"] == 1
+    assert result["min_hex8_jacobian_determinant"] == pytest.approx(0.125, abs=1e-12)
+    assert result["min_hex8_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "HEX8_only"
+
+
+def test_gmsh_hex8_quality_rejects_inverted_node_order(tmp_path):
+    mesh = tmp_path / "inverted-hex.msh"
+    _write_gmsh_hex8(mesh, _unit_hex_points(), connectivity="2 1 3 4 6 5 7 8")
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["inverted_hex8_count"] == 1
+    assert any("negative Jacobian" in issue for issue in result["issues"])
+
+
+def test_gmsh_hex8_quality_rejects_degenerate_mapping(tmp_path):
+    mesh = tmp_path / "flat-hex.msh"
+    points = [(x, y, 0) for x, y, _ in _unit_hex_points()]
+    _write_gmsh_hex8(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_hex8_count"] == 1
+
+
+def test_gmsh_hex8_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "unit-hex-warning.msh"
+    _write_gmsh_hex8(mesh, _unit_hex_points())
+
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 1.0, "reject_below": 0.1}
+    )
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["hex8_elements_below_warning"] == 1
