@@ -2268,6 +2268,72 @@ def test_gmsh_mixed_hex27_prism18_matches_shared_high_order_quad(tmp_path):
     assert result["mixed_volume_connected_component_count"] == 1
 
 
+
+def test_gmsh_high_order_element_rejects_missing_midside_node(tmp_path):
+    mesh = tmp_path / "tet10-missing-midside-node.msh"
+    points = [
+        (0,0,0),(1,0,0),(0,1,0),(0,0,1),
+        (0.5,0,0),(0.5,0.5,0),(0,0.5,0),
+        (0,0,0.5),(0.5,0,0.5),(0,0.5,0.5),
+    ]
+    # Gmsh TET10 requires all ten corner/edge nodes; this row omits one.
+    _write_gmsh_mesh(mesh, points, [(1, 11, "1 2 3 4 5 6 7 8 9")])
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert any("invalid node count" in issue for issue in result["issues"])
+
+
+def test_gmsh_high_order_element_rejects_duplicate_face_node_ids(tmp_path):
+    mesh = tmp_path / "tet10-duplicate-face-node.msh"
+    points = [
+        (0,0,0),(1,0,0),(0,1,0),(0,0,1),
+        (0.5,0,0),(0.5,0.5,0),(0,0.5,0),
+        (0,0,0.5),(0.5,0,0.5),(0,0.5,0.5),
+    ]
+    # Node 5 is repeated in place of the second edge node on the first face.
+    _write_gmsh_mesh(mesh, points, [(1, 11, "1 2 3 4 5 5 7 8 9 10")])
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert any("connectivity contains duplicate node IDs" in issue for issue in result["issues"])
+
+
+def test_gmsh_mixed_linear_and_quadratic_faces_are_not_merged(tmp_path):
+    mesh = tmp_path / "mixed-hex8-prism18-incompatible-order.msh"
+    points = []
+    coordinate_ids = {}
+    hex_corners = [
+        (0,0,0),(1,0,0),(1,1,0),(0,1,0),
+        (0,0,1),(1,0,1),(1,1,1),(0,1,1),
+    ]
+    hex_edges = (
+        (0,1),(1,2),(2,3),(3,0),(4,5),(5,6),
+        (6,7),(7,4),(0,4),(1,5),(2,6),(3,7),
+    )
+    hex_faces = (
+        (0,1,2,3),(4,5,6,7),(0,1,5,4),
+        (1,2,6,5),(2,3,7,6),(0,3,7,4),
+    )
+    hex27 = _append_high_order_element(points, coordinate_ids, 12, hex_corners, hex_edges, hex_faces)
+    prism_corners = [(0,0,0),(0,-1,0),(1,0,0),(0,0,1),(0,-1,1),(1,0,1)]
+    prism_edges = ((0,1),(1,2),(2,0),(3,4),(4,5),(5,3),(0,3),(1,4),(2,5))
+    prism_faces = ((0,1,4,3),(1,2,5,4),(2,0,3,5))
+    prism = _append_high_order_element(points, coordinate_ids, 13, prism_corners, prism_edges, prism_faces)
+    # Use only HEX8 corner connectivity against the quadratic PRISM18 face.
+    hex8_connectivity = " ".join(hex27[1].split()[:8])
+    _write_gmsh_mesh(mesh, points, [(1, 5, hex8_connectivity), (2, prism[0], prism[1])])
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["mixed_volume_boundary_face_count"] == 11
+    assert result["mixed_volume_nonmanifold_face_count"] == 0
+    assert result["mixed_volume_connected_component_count"] == 2
+
+
 def test_gmsh_mixed_volume_topology_keeps_disconnected_families_separate(tmp_path):
     mesh = tmp_path / "mixed-disconnected-tet4-pyramid5.msh"
     points = [
