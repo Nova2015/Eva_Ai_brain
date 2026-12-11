@@ -1618,6 +1618,11 @@ def validate_gmsh_msh_file(
         for element_id, element_type, node_ids in elements
         if element_type in {5, 17, 12} and all(node_id in nodes for node_id in node_ids)
     ]
+    prism_records = [
+        (element_id, [element_type, *node_ids])
+        for element_id, element_type, node_ids in elements
+        if element_type in {6, 13} and all(node_id in nodes for node_id in node_ids)
+    ]
 
     def _surface_edges(payload: list[int]) -> tuple[tuple[int, ...], ...]:
         element_type, *ids = payload
@@ -1701,8 +1706,39 @@ def validate_gmsh_msh_file(
         issues.append(f"Supported surface mesh has {surface_nonmanifold_edges} non-manifold edge(s) shared by more than two elements")
     if tetra_nonmanifold_faces:
         issues.append(f"Supported TET4/TET10/TET20 volume mesh has {tetra_nonmanifold_faces} non-manifold face(s) shared by more than two tetrahedra")
+    def _prism_faces(payload: list[int]) -> tuple[tuple[int, ...], ...]:
+        element_type, *ids = payload
+        # Gmsh PRISM6/PRISM18 corner and edge ordering (0-based).
+        faces = (
+            (0, 2, 1), (3, 4, 5),
+            (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5),
+        )
+        edges = (
+            (0, 1), (1, 2), (2, 0),
+            (3, 4), (4, 5), (5, 3),
+            (0, 3), (1, 4), (2, 5),
+        )
+        face_entities = []
+        for face_index, corners in enumerate(faces):
+            face_set = set(corners)
+            face_nodes = [ids[index] for index in corners]
+            if element_type == 13:
+                for edge_index, (first, second) in enumerate(edges):
+                    if first in face_set and second in face_set:
+                        face_nodes.append(ids[6 + edge_index])
+                # PRISM18 has centres on its three quadrilateral side faces.
+                if face_index >= 2:
+                    face_nodes.append(ids[15 + face_index - 2])
+            face_entities.append(tuple(face_nodes))
+        return tuple(face_entities)
+
+    prism_boundary_faces, prism_nonmanifold_faces, prism_components = _incidence_and_components(
+        prism_records, _prism_faces,
+    )
     if hex_nonmanifold_faces:
         issues.append(f"Supported HEX8/HEX20/HEX27 volume mesh has {hex_nonmanifold_faces} non-manifold face(s) shared by more than two hexahedra")
+    if prism_nonmanifold_faces:
+        issues.append(f"Supported PRISM6/PRISM18 volume mesh has {prism_nonmanifold_faces} non-manifold face(s) shared by more than two prisms")
 
     quality_assessment_types = [
         name for name, values in (
@@ -1912,7 +1948,7 @@ def validate_gmsh_msh_file(
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
         quality_metrics_unavailable_element_types=unsupported_3d_types,
-        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_HEX8_HEX20_HEX27_volume_faces",
+        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_HEX8_HEX20_HEX27_PRISM6_PRISM18_volume_faces",
         surface_topology_element_types=["TRI3", "TRI6", "QUAD4", "QUAD8", "QUAD9"],
         surface_boundary_edge_count=surface_boundary_edges,
         surface_nonmanifold_edge_count=surface_nonmanifold_edges,
@@ -1922,6 +1958,10 @@ def validate_gmsh_msh_file(
         hex_volume_boundary_face_count=hex_boundary_faces,
         hex_volume_nonmanifold_face_count=hex_nonmanifold_faces,
         hex_volume_connected_component_count=hex_components,
+        prism_topology_element_types=["PRISM6", "PRISM18"],
+        prism_volume_boundary_face_count=prism_boundary_faces,
+        prism_volume_nonmanifold_face_count=prism_nonmanifold_faces,
+        prism_volume_connected_component_count=prism_components,
         orphan_node_count=len(orphan_node_ids),
         orphan_node_ids=orphan_node_ids[:100],
         duplicate_element_count=len(duplicate_element_ids),
