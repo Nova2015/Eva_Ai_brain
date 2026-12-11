@@ -1552,3 +1552,99 @@ def test_gmsh_quality_assessment_includes_tet10_in_mixed_volume_mesh(tmp_path):
     assert result["quality_gate"] == "PASS"
     assert result["quality_assessment"] == "TET4_TET10"
     assert result["quality_metrics_unavailable_element_types"] == []
+
+
+# PRISM18 quadratic prism quality validation (Gmsh element type 13).
+def _write_gmsh_prism18(path, points, connectivity=None):
+    node_rows = "\\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    if connectivity is None:
+        connectivity = " ".join(str(index) for index in range(1, 19))
+    path.write_text(
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
+        "$Elements\\n1\\n"
+        f"1 13 2 1 1 {connectivity}\\n"
+        "$EndElements\\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_prism18_points(offset=(0.0, 0.0, 0.0)):
+    base = [
+        (0,0,0),(1,0,0),(0,1,0),(0,0,1),(1,0,1),(0,1,1),
+        (0.5,0,0),(0.5,0.5,0),(0,0.5,0),
+        (0.5,0,1),(0.5,0.5,1),(0,0.5,1),
+        (0,0,0.5),(1,0,0.5),(0,1,0.5),
+        (0.5,0,0.5),(0.5,0.5,0.5),(0,0.5,0.5),
+    ]
+    return [
+        (x+offset[0], y+offset[1], z+offset[2])
+        for x,y,z in base
+    ]
+
+
+def test_gmsh_prism18_quality_reports_quadratic_jacobian_metrics(tmp_path):
+    mesh = tmp_path / "unit-prism18.msh"
+    _write_gmsh_prism18(mesh, _unit_prism18_points())
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["prism18_count"] == 1
+    assert result["min_prism18_jacobian_determinant"] == pytest.approx(0.5, abs=1e-12)
+    assert result["min_prism18_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "PRISM18_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_prism18_quality_rejects_inverted_mapping(tmp_path):
+    mesh = tmp_path / "inverted-prism18.msh"
+    points = [(-x,y,z) for x,y,z in _unit_prism18_points()]
+    _write_gmsh_prism18(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["inverted_prism18_count"] == 1
+    assert result["min_prism18_jacobian_determinant"] < 0.0
+
+
+def test_gmsh_prism18_quality_rejects_degenerate_mapping(tmp_path):
+    mesh = tmp_path / "flat-prism18.msh"
+    points = [(x,y,0.0) for x,y,_ in _unit_prism18_points()]
+    _write_gmsh_prism18(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_prism18_count"] == 1
+
+
+def test_gmsh_prism18_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "warped-prism18-warning.msh"
+    points = _unit_prism18_points()
+    points[6] = (0.5,0.0,0.08)
+    _write_gmsh_prism18(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 1.0, "reject_below": 0.1}
+    )
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["min_prism18_scaled_jacobian"] < 1.0
+    assert result["prism18_elements_below_warning"] == 1
+
+
+def test_gmsh_quality_assessment_includes_prism18_in_mixed_volume_mesh(tmp_path):
+    mesh = tmp_path / "mixed-tet4-prism18.msh"
+    points = [
+        (0,0,0),(1,0,0),(0,1,0),(0,0,1),
+        *_unit_prism18_points(offset=(3.0,0.0,0.0)),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1,4,"1 2 3 4"),(2,13," ".join(str(i) for i in range(5,23)))],
+    )
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quality_assessment"] == "TET4_PRISM18"
+    assert result["quality_metrics_unavailable_element_types"] == []
