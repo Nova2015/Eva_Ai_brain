@@ -1623,6 +1623,11 @@ def validate_gmsh_msh_file(
         for element_id, element_type, node_ids in elements
         if element_type in {6, 13} and all(node_id in nodes for node_id in node_ids)
     ]
+    pyramid_records = [
+        (element_id, [element_type, *node_ids])
+        for element_id, element_type, node_ids in elements
+        if element_type == 7 and all(node_id in nodes for node_id in node_ids)
+    ]
 
     def _surface_edges(payload: list[int]) -> tuple[tuple[int, ...], ...]:
         element_type, *ids = payload
@@ -1739,6 +1744,25 @@ def validate_gmsh_msh_file(
         issues.append(f"Supported HEX8/HEX20/HEX27 volume mesh has {hex_nonmanifold_faces} non-manifold face(s) shared by more than two hexahedra")
     if prism_nonmanifold_faces:
         issues.append(f"Supported PRISM6/PRISM18 volume mesh has {prism_nonmanifold_faces} non-manifold face(s) shared by more than two prisms")
+
+    def _pyramid_faces(payload: list[int]) -> tuple[tuple[int, ...], ...]:
+        element_type, *ids = payload
+        if element_type == 7:
+            # Gmsh PYRAMID5: quadrilateral base followed by four triangular sides.
+            return (
+                (ids[0], ids[1], ids[2], ids[3]),
+                (ids[0], ids[1], ids[4]),
+                (ids[1], ids[2], ids[4]),
+                (ids[2], ids[3], ids[4]),
+                (ids[3], ids[0], ids[4]),
+            )
+        return ()
+
+    pyramid_boundary_faces, pyramid_nonmanifold_faces, pyramid_components = _incidence_and_components(
+        pyramid_records, _pyramid_faces,
+    )
+    if pyramid_nonmanifold_faces:
+        issues.append(f"Supported PYRAMID5 volume mesh has {pyramid_nonmanifold_faces} non-manifold face(s) shared by more than two pyramids")
 
     quality_assessment_types = [
         name for name, values in (
@@ -1948,7 +1972,7 @@ def validate_gmsh_msh_file(
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
         quality_metrics_unavailable_element_types=unsupported_3d_types,
-        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_HEX8_HEX20_HEX27_PRISM6_PRISM18_volume_faces",
+        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_HEX8_HEX20_HEX27_PRISM6_PRISM18_PYRAMID5_volume_faces",
         surface_topology_element_types=["TRI3", "TRI6", "QUAD4", "QUAD8", "QUAD9"],
         surface_boundary_edge_count=surface_boundary_edges,
         surface_nonmanifold_edge_count=surface_nonmanifold_edges,
@@ -1962,6 +1986,10 @@ def validate_gmsh_msh_file(
         prism_volume_boundary_face_count=prism_boundary_faces,
         prism_volume_nonmanifold_face_count=prism_nonmanifold_faces,
         prism_volume_connected_component_count=prism_components,
+        pyramid_topology_element_types=["PYRAMID5"],
+        pyramid_volume_boundary_face_count=pyramid_boundary_faces,
+        pyramid_volume_nonmanifold_face_count=pyramid_nonmanifold_faces,
+        pyramid_volume_connected_component_count=pyramid_components,
         orphan_node_count=len(orphan_node_ids),
         orphan_node_ids=orphan_node_ids[:100],
         duplicate_element_count=len(duplicate_element_ids),
