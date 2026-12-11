@@ -616,6 +616,75 @@ def validate_gmsh_msh_file(
             f"{thresholds['warn_below']}"
         )
 
+    # Topology is evaluated only for linear TRI3 and TET4 elements. Boundary
+    # entities are expected; incidence greater than two is non-manifold.
+    used_node_ids = {node_id for _, _, refs in elements for node_id in refs}
+    orphan_node_ids = sorted(set(nodes) - used_node_ids)
+    if orphan_node_ids:
+        warnings.append(f"Mesh contains {len(orphan_node_ids)} orphan node(s) not referenced by any element")
+
+    seen_connectivity: set[tuple[int, tuple[int, ...]]] = set()
+    duplicate_element_ids: list[int] = []
+    for element_id, element_type, node_ids in elements:
+        key = (element_type, tuple(sorted(node_ids)))
+        if key in seen_connectivity:
+            duplicate_element_ids.append(element_id)
+        else:
+            seen_connectivity.add(key)
+    if duplicate_element_ids:
+        issues.append(f"Mesh contains {len(duplicate_element_ids)} duplicate element(s)")
+
+    def _incidence_and_components(
+        records: list[tuple[int, list[int]]],
+        entity_builder: Any,
+    ) -> tuple[int, int, int]:
+        incidence: dict[tuple[int, ...], list[int]] = {}
+        for element_id, node_ids in records:
+            for entity in entity_builder(node_ids):
+                incidence.setdefault(tuple(sorted(entity)), []).append(element_id)
+        adjacency: dict[int, set[int]] = {element_id: set() for element_id, _ in records}
+        for owners in incidence.values():
+            if len(owners) > 1:
+                for owner in owners:
+                    adjacency[owner].update(other for other in owners if other != owner)
+        remaining = set(adjacency)
+        components = 0
+        while remaining:
+            components += 1
+            stack = [remaining.pop()]
+            while stack:
+                current = stack.pop()
+                neighbours = adjacency[current] & remaining
+                remaining.difference_update(neighbours)
+                stack.extend(neighbours)
+        boundary_count = sum(len(owners) == 1 for owners in incidence.values())
+        nonmanifold_count = sum(len(owners) > 2 for owners in incidence.values())
+        return boundary_count, nonmanifold_count, components
+
+    tri3_records = [
+        (element_id, node_ids) for element_id, element_type, node_ids in elements
+        if element_type == 2 and all(node_id in nodes for node_id in node_ids)
+    ]
+    tet4_records = [
+        (element_id, node_ids) for element_id, element_type, node_ids in elements
+        if element_type == 4 and all(node_id in nodes for node_id in node_ids)
+    ]
+    tri3_boundary_edges, tri3_nonmanifold_edges, tri3_components = _incidence_and_components(
+        tri3_records,
+        lambda ids: ((ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])),
+    )
+    tet4_boundary_faces, tet4_nonmanifold_faces, tet4_components = _incidence_and_components(
+        tet4_records,
+        lambda ids: (
+            (ids[0], ids[1], ids[2]), (ids[0], ids[1], ids[3]),
+            (ids[0], ids[2], ids[3]), (ids[1], ids[2], ids[3]),
+        ),
+    )
+    if tri3_nonmanifold_edges:
+        issues.append(f"TRI3 surface has {tri3_nonmanifold_edges} non-manifold edge(s) shared by more than two triangles")
+    if tet4_nonmanifold_faces:
+        issues.append(f"TET4 volume mesh has {tet4_nonmanifold_faces} non-manifold face(s) shared by more than two tetrahedra")
+
     quality_gate = "REJECT" if issues else ("WARN" if warnings else "PASS")
     return _result(
         quality_gate != "REJECT", "gmsh_msh", issues,
@@ -665,6 +734,17 @@ def validate_gmsh_msh_file(
             "connectivity_only"
         ),
         quality_metrics_unavailable_element_types=unsupported_3d_types,
+        topology_assessment="TRI3_TET4_linear_incidence",
+        orphan_node_count=len(orphan_node_ids),
+        orphan_node_ids=orphan_node_ids[:100],
+        duplicate_element_count=len(duplicate_element_ids),
+        duplicate_element_ids=duplicate_element_ids[:100],
+        triangle_surface_boundary_edge_count=tri3_boundary_edges,
+        triangle_surface_nonmanifold_edge_count=tri3_nonmanifold_edges,
+        triangle_surface_connected_component_count=tri3_components,
+        tetra_volume_boundary_face_count=tet4_boundary_faces,
+        tetra_volume_nonmanifold_face_count=tet4_nonmanifold_faces,
+        tetra_volume_connected_component_count=tet4_components,
         self_intersection="not_checked",
     )
 
