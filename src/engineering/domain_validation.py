@@ -1001,6 +1001,43 @@ def _quad8_surface_jacobian_metrics(
     return min_jacobian, min_scaled, folded
 
 
+
+def _quad9_surface_jacobian_metrics(points: list[tuple[float, float, float]]) -> tuple[float, float, bool]:
+    """Sample the complete quadratic QUAD9 surface mapping at a 3x3 Gauss grid."""
+    g = math.sqrt(3.0 / 5.0)
+    natural_nodes = ((-1,-1),(1,-1),(1,1),(-1,1),(0,-1),(1,0),(0,1),(-1,0),(0,0))
+    minimum = math.inf
+    minimum_scaled = math.inf
+    reference_normal = None
+    folded = False
+    for xi in (-g, 0.0, g):
+        lx = (0.5*xi*(xi-1.0), 1.0-xi*xi, 0.5*xi*(xi+1.0))
+        dx = (xi-0.5, -2.0*xi, xi+0.5)
+        for eta in (-g, 0.0, g):
+            ly = (0.5*eta*(eta-1.0), 1.0-eta*eta, 0.5*eta*(eta+1.0))
+            dy = (eta-0.5, -2.0*eta, eta+0.5)
+            tx = [0.0,0.0,0.0]
+            ty = [0.0,0.0,0.0]
+            for point, (nx, ny) in zip(points, natural_nodes):
+                dxi = dx[nx+1] * ly[ny+1]
+                deta = lx[nx+1] * dy[ny+1]
+                for axis in range(3):
+                    tx[axis] += point[axis] * dxi
+                    ty[axis] += point[axis] * deta
+            normal = (tx[1]*ty[2]-tx[2]*ty[1], tx[2]*ty[0]-tx[0]*ty[2], tx[0]*ty[1]-tx[1]*ty[0])
+            nx = math.sqrt(sum(v*v for v in tx))
+            ny = math.sqrt(sum(v*v for v in ty))
+            jac = math.sqrt(sum(v*v for v in normal))
+            scaled = jac/(nx*ny) if nx*ny > 0.0 else 0.0
+            if reference_normal is None:
+                reference_normal = normal
+            elif sum(reference_normal[i]*normal[i] for i in range(3)) < -1e-10 * max(math.sqrt(sum(v*v for v in reference_normal))*jac, 1e-300):
+                folded = True
+            minimum = min(minimum, jac)
+            minimum_scaled = min(minimum_scaled, scaled)
+    return minimum, minimum_scaled, folded
+
+
 def validate_gmsh_msh_file(
     file_path: str | Path,
     *,
@@ -1155,6 +1192,11 @@ def validate_gmsh_msh_file(
     quad8_edge_lengths: list[float] = []
     folded_quad8_count = 0
     degenerate_quad8_count = 0
+    quad9_scaled_jacobians: list[float] = []
+    quad9_min_jacobians: list[float] = []
+    quad9_edge_lengths: list[float] = []
+    folded_quad9_count = 0
+    degenerate_quad9_count = 0
     hex8_scaled_jacobians: list[float] = []
     hex8_min_jacobians: list[float] = []
     hex8_edge_lengths: list[float] = []
@@ -1221,6 +1263,21 @@ def validate_gmsh_msh_file(
             elif folded:
                 folded_tri6_count += 1
                 issues.append(f"TRI6 element {element_id} has a folded sampled surface mapping (normal reversal)")
+            continue
+        if element_type == 10:
+            min_jacobian, min_scaled_jacobian, folded = _quad9_surface_jacobian_metrics(points)
+            edge_pairs = ((0,4),(4,1),(1,5),(5,2),(2,6),(6,3),(3,7),(7,0))
+            edge_lengths = [math.sqrt(sum((points[i][axis]-points[j][axis])**2 for axis in range(3))) for i,j in edge_pairs]
+            max_edge = max(edge_lengths, default=0.0)
+            quad9_min_jacobians.append(min_jacobian)
+            quad9_scaled_jacobians.append(min_scaled_jacobian)
+            quad9_edge_lengths.extend(edge_lengths)
+            if max_edge <= 0.0 or min_jacobian <= max_edge**2 * 1e-12:
+                degenerate_quad9_count += 1
+                issues.append(f"QUAD9 element {element_id} has a zero or near-zero sampled surface Jacobian")
+            elif folded:
+                folded_quad9_count += 1
+                issues.append(f"QUAD9 element {element_id} has a folded sampled surface mapping (normal reversal)")
             continue
         if element_type == 16:
             min_jacobian, min_scaled_jacobian, folded = _quad8_surface_jacobian_metrics(points)
