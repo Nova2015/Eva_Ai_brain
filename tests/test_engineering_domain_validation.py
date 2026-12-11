@@ -1554,6 +1554,31 @@ def test_gmsh_quality_assessment_includes_tet10_in_mixed_volume_mesh(tmp_path):
     assert result["quality_metrics_unavailable_element_types"] == []
 
 
+# PYRAMID13 remains connectivity-checked but quality-unavailable until its
+# Gmsh reference mapping can be evaluated with verified shape functions.
+def test_gmsh_pyramid13_is_explicitly_reported_as_quality_unsupported(tmp_path):
+    mesh = tmp_path / "pyramid13.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0.5, 0.5, 1),
+        (0.5, 0, 0), (0, 0.5, 0), (0.5, 0.5, 0), (1, 0.5, 0),
+        (0.75, 0.25, 0.5), (0.5, 0.5, 0.5), (0.25, 0.75, 0.5),
+        (0.25, 0.25, 0.5),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 19, " ".join(str(index) for index in range(1, 14)))],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["element_type_counts"][19] == 1
+    assert result["quality_assessment"] == "connectivity_only"
+    assert result["quality_metrics_unavailable_element_types"] == [19]
+    assert any("not quality-assessed" in warning for warning in result["warnings"])
+
+
 # PRISM18 quadratic prism quality validation (Gmsh element type 13).
 def _write_gmsh_prism18(path, points, connectivity=None):
     node_rows = "\n".join(
