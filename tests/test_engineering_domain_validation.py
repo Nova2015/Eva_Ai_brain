@@ -1084,3 +1084,99 @@ def test_gmsh_quality_assessment_includes_quad4_in_mixed_surface_mesh(tmp_path):
     assert result["quality_gate"] == "PASS"
     assert result["quality_assessment"] == "TRI3_QUAD4"
     assert result["quality_metrics_unavailable_element_types"] == []
+
+
+# QUAD8 quadratic surface quality validation (Gmsh element type 16).
+def _write_gmsh_quad8(path, points, connectivity="1 2 3 4 5 6 7 8"):
+    node_rows = "\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    path.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        f"1 16 2 1 1 {connectivity}\n"
+        "$EndElements\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_quad8_points():
+    return [
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+        (0.5, 0, 0), (1, 0.5, 0), (0.5, 1, 0), (0, 0.5, 0),
+    ]
+
+
+def test_gmsh_quad8_quality_reports_quadratic_surface_jacobian(tmp_path):
+    mesh = tmp_path / "unit-quad8.msh"
+    _write_gmsh_quad8(mesh, _unit_quad8_points())
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quad8_count"] == 1
+    assert result["min_quad8_surface_jacobian"] == pytest.approx(0.25, abs=1e-12)
+    assert result["min_quad8_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "QUAD8_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_quad8_quality_rejects_degenerate_surface_mapping(tmp_path):
+    mesh = tmp_path / "degenerate-quad8.msh"
+    points = [(float(i), 0.0, 0.0) for i in range(8)]
+    _write_gmsh_quad8(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_quad8_count"] == 1
+
+
+def test_gmsh_quad8_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "skewed-quad8.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (2, 0.1, 0), (1, 0.1, 0),
+        (0.5, 0, 0), (1.5, 0.05, 0), (1.5, 0.1, 0), (0.5, 0.05, 0),
+    ]
+    _write_gmsh_quad8(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 0.2, "reject_below": 0.01}
+    )
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["min_quad8_scaled_jacobian"] < 0.2
+    assert result["quad8_elements_below_warning"] == 1
+
+
+def test_gmsh_quad8_quality_rejects_folded_surface_mapping(tmp_path):
+    mesh = tmp_path / "folded-quad8.msh"
+    corners = [(0, 0, 0), (-1, 1, 2), (2, 1, 1), (-2, 0, -1)]
+    mids = [
+        tuple((corners[0][i] + corners[1][i]) / 2 for i in range(3)),
+        tuple((corners[1][i] + corners[2][i]) / 2 for i in range(3)),
+        tuple((corners[2][i] + corners[3][i]) / 2 for i in range(3)),
+        tuple((corners[3][i] + corners[0][i]) / 2 for i in range(3)),
+    ]
+    _write_gmsh_quad8(mesh, corners + mids)
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["folded_quad8_count"] == 1
+    assert any("folded sampled surface mapping" in issue for issue in result["issues"])
+
+
+def test_gmsh_quality_assessment_includes_quad8_in_mixed_surface_mesh(tmp_path):
+    mesh = tmp_path / "mixed-tri-quad8.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0),
+        (3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0),
+        (3.5, 0, 0), (4, 0.5, 0), (3.5, 1, 0), (3, 0.5, 0),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 2, "1 2 3"), (2, 16, "4 5 6 7 8 9 10 11")],
+    )
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quality_assessment"] == "TRI3_QUAD8"
+    assert result["quality_metrics_unavailable_element_types"] == []
