@@ -1065,7 +1065,7 @@ def test_gmsh_quad4_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
 
 def test_gmsh_quad4_quality_rejects_folded_bilinear_mapping(tmp_path):
     mesh = tmp_path / "folded-quad.msh"
-    _write_gmsh_quad4(mesh, [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)])
+    _write_gmsh_quad4(mesh, [(0, 0, 0), (-1, 1, 2), (2, 1, 1), (-2, 0, -1)])
     result = domain_validation.validate_gmsh_msh_file(mesh)
     assert result["ok"] is False
     assert result["quality_gate"] == "REJECT"
