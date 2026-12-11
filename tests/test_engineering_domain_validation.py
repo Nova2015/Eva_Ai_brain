@@ -908,3 +908,103 @@ def test_gmsh_prism6_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
     assert result["quality_gate"] == "WARN"
     assert result["min_prism6_scaled_jacobian"] < 1.0
     assert result["prism6_elements_below_warning"] == 1
+
+def _write_gmsh_pyramid5(path, points, connectivity="1 2 3 4 5"):
+    node_rows = "\\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    path.write_text(
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
+        "$Elements\\n1\\n"
+        f"1 7 2 1 1 {connectivity}\\n"
+        "$EndElements\\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_pyramid_points():
+    return [
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+        (0.5, 0.5, 1),
+    ]
+
+
+def test_gmsh_pyramid5_quality_reports_corner_tetra_metrics(tmp_path):
+    mesh = tmp_path / "unit-pyramid.msh"
+    _write_gmsh_pyramid5(mesh, _unit_pyramid_points())
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["pyramid5_count"] == 1
+    assert result["min_pyramid5_corner_tetra_determinant"] == pytest.approx(1.0, abs=1e-12)
+    assert result["min_pyramid5_scaled_jacobian"] == pytest.approx(
+        math.sqrt(2.0 / 3.0), abs=1e-12
+    )
+    assert result["quality_assessment"] == "PYRAMID5_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_pyramid5_quality_rejects_inverted_base_orientation(tmp_path):
+    mesh = tmp_path / "inverted-pyramid.msh"
+    _write_gmsh_pyramid5(
+        mesh, _unit_pyramid_points(), connectivity="1 4 3 2 5"
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["inverted_pyramid5_count"] == 1
+    assert any("negative corner-tetra determinant" in issue for issue in result["issues"])
+
+
+def test_gmsh_pyramid5_quality_rejects_degenerate_apex_mapping(tmp_path):
+    mesh = tmp_path / "flat-pyramid.msh"
+    points = _unit_pyramid_points()
+    points[4] = (0.5, 0.5, 0.0)
+    _write_gmsh_pyramid5(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_pyramid5_count"] == 1
+
+
+def test_gmsh_pyramid5_quality_gate_warns_on_low_corner_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "warped-pyramid-warning.msh"
+    points = _unit_pyramid_points()
+    points[4] = (0.9, 0.5, 1.0)
+    _write_gmsh_pyramid5(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 0.7, "reject_below": 0.1}
+    )
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["min_pyramid5_scaled_jacobian"] < 0.7
+    assert result["pyramid5_elements_below_warning"] == 1
+
+
+def test_gmsh_quality_assessment_includes_pyramid5_in_mixed_mesh(tmp_path):
+    mesh = tmp_path / "mixed-tet-pyramid.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1),
+        (3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0), (3.5, 0.5, 1),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 4, "1 2 3 4"), (2, 7, "5 6 7 8 9")],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quality_assessment"] == "TET4_PYRAMID5"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
