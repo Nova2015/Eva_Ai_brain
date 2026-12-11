@@ -784,7 +784,7 @@ def validate_gmsh_msh_file(
 
     Quality metrics cover TRI3, QUAD4, QUAD8, TET4, TET10, HEX8, HEX20, PRISM6, and PYRAMID5.
     QUAD4 and QUAD8 use sampled surface Jacobians and unsigned tangent metrics;
-    QUAD8 uses a 3x3 grid. TET10 uses four degree-2 tetrahedral quadrature samples. HEX20 uses 3x3x3 Gauss-Legendre sample points.
+    QUAD8 uses a 3x3 grid. TET10 uses four degree-2 tetrahedral quadrature samples; sampled positivity is not a full-domain proof. HEX20 uses 3x3x3 Gauss-Legendre sample points.
     PYRAMID5 uses four signed corner-tetra quality samples. Other recognized
     element types remain connectivity-checked and are explicitly reported as
     not quality-assessed; sampled metrics are not full mesh certification.
