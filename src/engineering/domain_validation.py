@@ -1613,6 +1613,11 @@ def validate_gmsh_msh_file(
         for element_id, element_type, node_ids in elements
         if element_type in {4, 11, 29} and all(node_id in nodes for node_id in node_ids)
     ]
+    hex_records = [
+        (element_id, [element_type, *node_ids])
+        for element_id, element_type, node_ids in elements
+        if element_type in {5, 17, 12} and all(node_id in nodes for node_id in node_ids)
+    ]
 
     def _surface_edges(payload: list[int]) -> tuple[tuple[int, ...], ...]:
         element_type, *ids = payload
@@ -1661,10 +1666,43 @@ def validate_gmsh_msh_file(
     tetra_boundary_faces, tetra_nonmanifold_faces, tetra_components = _incidence_and_components(
         tetra_records, _tetra_faces,
     )
+    def _hex_faces(payload: list[int]) -> tuple[tuple[int, ...], ...]:
+        element_type, *ids = payload
+        # Gmsh HEX corner, edge, and face-node ordering (0-based).
+        faces = (
+            (0, 1, 2, 3), (4, 5, 6, 7),
+            (0, 1, 5, 4), (1, 2, 6, 5),
+            (2, 3, 7, 6), (0, 3, 7, 4),
+        )
+        edges = (
+            (0, 1), (1, 2), (2, 3), (3, 0),
+            (4, 5), (5, 6), (6, 7), (7, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7),
+        )
+        has_edge_nodes = element_type in {17, 12}
+        face_entities = []
+        for face_index, corners in enumerate(faces):
+            face_set = set(corners)
+            face_nodes = [ids[index] for index in corners]
+            if has_edge_nodes:
+                for edge_index, (first, second) in enumerate(edges):
+                    if first in face_set and second in face_set:
+                        face_nodes.append(ids[8 + edge_index])
+            if element_type == 12:
+                # Gmsh HEX27 stores six face centres after the 12 edge nodes.
+                face_nodes.append(ids[20 + face_index])
+            face_entities.append(tuple(face_nodes))
+        return tuple(face_entities)
+
+    hex_boundary_faces, hex_nonmanifold_faces, hex_components = _incidence_and_components(
+        hex_records, _hex_faces,
+    )
     if surface_nonmanifold_edges:
         issues.append(f"Supported surface mesh has {surface_nonmanifold_edges} non-manifold edge(s) shared by more than two elements")
     if tetra_nonmanifold_faces:
         issues.append(f"Supported TET4/TET10/TET20 volume mesh has {tetra_nonmanifold_faces} non-manifold face(s) shared by more than two tetrahedra")
+    if hex_nonmanifold_faces:
+        issues.append(f"Supported HEX8/HEX20/HEX27 volume mesh has {hex_nonmanifold_faces} non-manifold face(s) shared by more than two hexahedra")
 
     quality_assessment_types = [
         name for name, values in (
@@ -1874,12 +1912,16 @@ def validate_gmsh_msh_file(
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
         quality_metrics_unavailable_element_types=unsupported_3d_types,
-        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_volume_faces",
+        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_HEX8_HEX20_HEX27_volume_faces",
         surface_topology_element_types=["TRI3", "TRI6", "QUAD4", "QUAD8", "QUAD9"],
         surface_boundary_edge_count=surface_boundary_edges,
         surface_nonmanifold_edge_count=surface_nonmanifold_edges,
         surface_connected_component_count=surface_components,
         tetra_topology_element_types=["TET4", "TET10", "TET20"],
+        hex_topology_element_types=["HEX8", "HEX20", "HEX27"],
+        hex_volume_boundary_face_count=hex_boundary_faces,
+        hex_volume_nonmanifold_face_count=hex_nonmanifold_faces,
+        hex_volume_connected_component_count=hex_components,
         orphan_node_count=len(orphan_node_ids),
         orphan_node_ids=orphan_node_ids[:100],
         duplicate_element_count=len(duplicate_element_ids),
