@@ -1761,6 +1761,31 @@ def validate_gmsh_msh_file(
     pyramid_boundary_faces, pyramid_nonmanifold_faces, pyramid_components = _incidence_and_components(
         pyramid_records, _pyramid_faces,
     )
+
+    # Unified volume topology intentionally combines element families. A shared
+    # face is matched by its complete node identity, including high-order nodes.
+    volume_records = tetra_records + hex_records + prism_records + pyramid_records
+
+    def _volume_faces(payload: list[int]) -> tuple[tuple[int, ...], ...]:
+        element_type = payload[0]
+        if element_type in {4, 11, 29}:
+            return _tetra_faces(payload)
+        if element_type in {5, 17, 12}:
+            return _hex_faces(payload)
+        if element_type in {6, 13}:
+            return _prism_faces(payload)
+        if element_type == 7:
+            return _pyramid_faces(payload)
+        return ()
+
+    mixed_volume_boundary_faces, mixed_volume_nonmanifold_faces, mixed_volume_components = (
+        _incidence_and_components(volume_records, _volume_faces)
+    )
+    if mixed_volume_nonmanifold_faces:
+        issues.append(
+            f"Combined supported volume mesh has {mixed_volume_nonmanifold_faces} "
+            "non-manifold face(s) shared by more than two volume elements"
+        )
     if pyramid_nonmanifold_faces:
         issues.append(f"Supported PYRAMID5 volume mesh has {pyramid_nonmanifold_faces} non-manifold face(s) shared by more than two pyramids")
 
@@ -1972,7 +1997,7 @@ def validate_gmsh_msh_file(
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
         quality_metrics_unavailable_element_types=unsupported_3d_types,
-        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_HEX8_HEX20_HEX27_PRISM6_PRISM18_PYRAMID5_volume_faces",
+        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_HEX8_HEX20_HEX27_PRISM6_PRISM18_PYRAMID5_volume_faces_MIXED_VOLUME_FACES",
         surface_topology_element_types=["TRI3", "TRI6", "QUAD4", "QUAD8", "QUAD9"],
         surface_boundary_edge_count=surface_boundary_edges,
         surface_nonmanifold_edge_count=surface_nonmanifold_edges,
@@ -1990,6 +2015,10 @@ def validate_gmsh_msh_file(
         pyramid_volume_boundary_face_count=pyramid_boundary_faces,
         pyramid_volume_nonmanifold_face_count=pyramid_nonmanifold_faces,
         pyramid_volume_connected_component_count=pyramid_components,
+        mixed_volume_topology_element_types=["TET4", "TET10", "TET20", "HEX8", "HEX20", "HEX27", "PRISM6", "PRISM18", "PYRAMID5"],
+        mixed_volume_boundary_face_count=mixed_volume_boundary_faces,
+        mixed_volume_nonmanifold_face_count=mixed_volume_nonmanifold_faces,
+        mixed_volume_connected_component_count=mixed_volume_components,
         orphan_node_count=len(orphan_node_ids),
         orphan_node_ids=orphan_node_ids[:100],
         duplicate_element_count=len(duplicate_element_ids),
