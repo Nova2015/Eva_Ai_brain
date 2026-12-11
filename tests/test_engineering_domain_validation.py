@@ -2037,3 +2037,71 @@ def test_gmsh_high_order_hex_topology_does_not_merge_faces_with_different_high_o
     assert result["hex_volume_boundary_face_count"] == 12
     assert result["hex_volume_nonmanifold_face_count"] == 0
     assert result["hex_volume_connected_component_count"] == 2
+
+
+# PRISM6/PRISM18 volume topology: adjacent wedges share one quadrilateral side.
+def _write_adjacent_prisms(path, element_type, *, split_shared_face_nodes=False):
+    points = []
+    point_ids = {}
+    elements = []
+    local_points = (
+        _unit_prism_points()
+        if element_type == 6
+        else _unit_prism18_points()
+    )
+    shared_face_local_indices = {8, 12, 14, 17}
+    for element_index in range(2):
+        connectivity = []
+        for local_index, (x, y, z) in enumerate(local_points):
+            if element_index == 0:
+                mapped = (x, y, z)
+            else:
+                # Adjacent triangle: (1,0), (1,1), (0,1), sharing edge 1-2.
+                mapped = (1.0 - y, x + y, z)
+            key = tuple(round(value, 9) for value in mapped)
+            split_node = (
+                split_shared_face_nodes
+                and element_index == 1
+                and local_index in shared_face_local_indices
+            )
+            if key not in point_ids or split_node:
+                point_ids[key] = len(points) + 1
+                points.append(mapped)
+            connectivity.append(point_ids[key])
+        elements.append((
+            element_index + 1,
+            element_type,
+            " ".join(str(node_id) for node_id in connectivity),
+        ))
+    _write_gmsh_mesh(path, points, elements)
+
+
+@pytest.mark.parametrize(
+    ("element_type", "expected_type"),
+    [(6, "PRISM6"), (13, "PRISM18")],
+)
+def test_gmsh_prism_topology_matches_shared_quad_face_including_high_order_nodes(
+    tmp_path, element_type, expected_type
+):
+    mesh = tmp_path / f"adjacent-{expected_type.lower()}.msh"
+    _write_adjacent_prisms(mesh, element_type)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["prism_volume_boundary_face_count"] == 8
+    assert result["prism_volume_nonmanifold_face_count"] == 0
+    assert result["prism_volume_connected_component_count"] == 1
+    assert result["prism_topology_element_types"] == ["PRISM6", "PRISM18"]
+
+
+def test_gmsh_prism18_topology_does_not_merge_quad_face_with_different_high_order_nodes(
+    tmp_path,
+):
+    mesh = tmp_path / "split-prism18-shared-face.msh"
+    _write_adjacent_prisms(mesh, 13, split_shared_face_nodes=True)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["prism_volume_boundary_face_count"] == 10
+    assert result["prism_volume_nonmanifold_face_count"] == 0
+    assert result["prism_volume_connected_component_count"] == 2
