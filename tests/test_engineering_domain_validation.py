@@ -1963,3 +1963,77 @@ def test_gmsh_tet20_topology_matches_shared_face_including_edge_and_face_nodes(t
     assert result["tetra_volume_nonmanifold_face_count"] == 0
     assert result["tetra_volume_connected_component_count"] == 1
 
+
+
+# HEX20/HEX27 volume topology must match shared faces by corner, edge, and face nodes.
+def _write_adjacent_high_order_hexes(path, element_type, points_factory, *, split_shared_face_nodes=False):
+    points = []
+    point_ids = {}
+    elements = []
+    shared_face_edge_local_indices = {11, 15, 16, 19}
+    if element_type == 12:
+        shared_face_edge_local_indices.add(25)
+
+    for element_index, offset in enumerate(((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))):
+        connectivity = []
+        for local_index, (x, y, z) in enumerate(points_factory(offset=offset)):
+            key = (round(x, 9), round(y, 9), round(z, 9))
+            split_node = (
+                split_shared_face_nodes
+                and element_index == 1
+                and local_index in shared_face_edge_local_indices
+            )
+            if key not in point_ids or split_node:
+                point_ids[key] = len(points) + 1
+                points.append((x, y, z))
+            connectivity.append(point_ids[key])
+        elements.append((
+            element_index + 1,
+            element_type,
+            " ".join(str(node_id) for node_id in connectivity),
+        ))
+
+    _write_gmsh_mesh(path, points, elements)
+
+
+@pytest.mark.parametrize(
+    ("element_type", "points_factory", "expected_type"),
+    [
+        (17, _unit_hex20_points, "HEX20"),
+        (12, _unit_hex27_points, "HEX27"),
+    ],
+)
+def test_gmsh_high_order_hex_topology_matches_shared_face_including_all_face_nodes(
+    tmp_path, element_type, points_factory, expected_type
+):
+    mesh = tmp_path / f"adjacent-{expected_type.lower()}.msh"
+    _write_adjacent_high_order_hexes(mesh, element_type, points_factory)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["hex_volume_boundary_face_count"] == 10
+    assert result["hex_volume_nonmanifold_face_count"] == 0
+    assert result["hex_volume_connected_component_count"] == 1
+    assert result["hex_topology_element_types"] == ["HEX8", "HEX20", "HEX27"]
+
+
+@pytest.mark.parametrize(
+    ("element_type", "points_factory"),
+    [
+        (17, _unit_hex20_points),
+        (12, _unit_hex27_points),
+    ],
+)
+def test_gmsh_high_order_hex_topology_does_not_merge_faces_with_different_high_order_nodes(
+    tmp_path, element_type, points_factory
+):
+    mesh = tmp_path / f"split-face-{element_type}.msh"
+    _write_adjacent_high_order_hexes(
+        mesh, element_type, points_factory, split_shared_face_nodes=True
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["hex_volume_boundary_face_count"] == 12
+    assert result["hex_volume_nonmanifold_face_count"] == 0
+    assert result["hex_volume_connected_component_count"] == 2
