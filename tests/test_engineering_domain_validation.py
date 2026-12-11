@@ -830,3 +830,81 @@ def test_gmsh_hex8_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
     assert result["quality_gate"] == "WARN"
     assert result["min_hex8_scaled_jacobian"] < 1.0
     assert result["hex8_elements_below_warning"] == 1
+
+
+def _write_gmsh_prism6(path, points, connectivity="1 2 3 4 5 6"):
+    node_rows = "\\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    path.write_text(
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
+        "$Elements\\n1\\n"
+        f"1 6 2 1 1 {connectivity}\\n"
+        "$EndElements\\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_prism_points():
+    return [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0),
+        (0, 0, 1), (1, 0, 1), (0, 1, 1),
+    ]
+
+
+def test_gmsh_prism6_quality_reports_positive_jacobian_and_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "unit-prism.msh"
+    _write_gmsh_prism6(mesh, _unit_prism_points())
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["prism6_count"] == 1
+    assert result["min_prism6_jacobian_determinant"] == pytest.approx(0.5, abs=1e-12)
+    assert result["min_prism6_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "PRISM6_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_prism6_quality_rejects_inverted_node_order(tmp_path):
+    mesh = tmp_path / "inverted-prism.msh"
+    _write_gmsh_prism6(
+        mesh, _unit_prism_points(), connectivity="1 3 2 4 6 5"
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["inverted_prism6_count"] == 1
+    assert any("negative Jacobian" in issue for issue in result["issues"])
+
+
+def test_gmsh_prism6_quality_rejects_degenerate_mapping(tmp_path):
+    mesh = tmp_path / "flat-prism.msh"
+    points = [(x, y, 0) for x, y, _ in _unit_prism_points()]
+    _write_gmsh_prism6(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_prism6_count"] == 1
+
+
+def test_gmsh_prism6_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "warped-prism-warning.msh"
+    points = _unit_prism_points()
+    points[4] = (1.2, 0, 1)
+    _write_gmsh_prism6(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 1.0, "reject_below": 0.1}
+    )
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["min_prism6_scaled_jacobian"] < 1.0
+    assert result["prism6_elements_below_warning"] == 1
