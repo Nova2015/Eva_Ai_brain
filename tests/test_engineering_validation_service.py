@@ -10,7 +10,7 @@ def _register_file(tmp_path, monkeypatch, suffix=".step"):
     if suffix == ".step":
         source.write_text(
             "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('fixture'),'2;1');\nENDSEC;\n"
-            "DATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n",
+            "DATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\nENDSEC;\nEND-ISO-10303-21;\n",
             encoding="utf-8",
         )
     else:

@@ -19,8 +19,6 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
         {"op": "create_cylinder", "name": "Boss", "radius_mm": 5, "height_mm": 10,
          "position_mm": [10, 10, 2.5]},
         {"op": "boolean_cut", "name": "CutResult", "base": "Base", "tool": "Boss"},
-        {"op": "export_step", "objects": ["CutResult"], "filename": "door_trim.step"},
-        {"op": "save_document", "filename": "door_trim.FCStd"},
     ]
 
     with pytest.raises(PermissionError, match="Explicit approval"):
@@ -37,7 +35,7 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
     assert manifest["execution_performed"] is False
     assert manifest["machine_start_allowed"] is False
     assert manifest["created_by"] == "owner-1"
-    assert hashlib.sha256(macro_text.encode("utf-8")).hexdigest() == manifest["sha256"]
+    assert hashlib.sha256(macro_path.read_bytes()).hexdigest() == manifest["sha256"]
     governed_macro = get_record(manifest["macro_data_id"])
     assert governed_macro["owner_id"] == "owner-1"
     assert governed_macro["workspace_id"] == "cad"
@@ -47,8 +45,9 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
     assert "Part.makeBox" in macro_text
     assert "Part.makeCylinder" in macro_text
     assert "Part::Cut" in macro_text
-    assert "Import.export" in macro_text
-    assert "doc.saveAs" in macro_text
+    assert "Import.export" not in macro_text
+    assert "doc.saveAs" not in macro_text
+    assert "import Import" not in macro_text
     assert "os.system" not in macro_text
     assert "subprocess" not in macro_text
     assert not (tmp_path / "engineering" / "exports" / "door_trim.step").exists()
@@ -176,3 +175,144 @@ def test_freecad_macro_rejects_negative_cone_radius_and_boolean_reference_errors
             ],
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
         )
+
+
+def test_freecad_cylinder_rejects_boolean_position_coordinates(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+
+    with pytest.raises(ValueError, match=r"Cyl\.position_mm\.x must be numeric"):
+        freecad_adapter.build_freecad_macro(
+            [{
+                "op": "create_cylinder",
+                "name": "Cyl",
+                "radius_mm": 2,
+                "height_mm": 5,
+                "position_mm": [True, 0, 0],
+            }],
+            owner_id="owner-1",
+            workspace_id="cad",
+            actor_id="owner-1",
+            approved=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {"op": "export_step", "objects": ["Box"], "filename": "part.step"},
+        {"op": "save_document", "filename": "part.FCStd"},
+    ],
+)
+def test_freecad_macro_temporarily_disables_path_based_exports(
+    tmp_path, monkeypatch, operation
+):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    with pytest.raises(ValueError, match="temporarily disabled"):
+        freecad_adapter.build_freecad_macro(
+            [operation], owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1", approved=True,
+        )
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows reparse-point protection")
+def test_freecad_macro_directory_rejects_junction(tmp_path, monkeypatch):
+    import subprocess
+
+    root = tmp_path / "engineering"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    junction = root / "macros"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"Could not create Windows junction: {result.stderr}")
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(root))
+    with pytest.raises(ValueError, match="Reparse-point"):
+        freecad_adapter.build_freecad_macro(
+            [{"op": "create_box", "name": "Box", "length_mm": 1,
+              "width_mm": 1, "height_mm": 1}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows directory handle semantics")
+def test_freecad_macro_directory_cannot_be_renamed_while_locked(tmp_path):
+    root = tmp_path / "engineering"
+    macro_dir = root / "macros"
+    macro_dir.mkdir(parents=True)
+    with freecad_adapter._locked_macro_directory(root):
+        with pytest.raises(OSError):
+            macro_dir.rename(root / "macros_moved")
+    assert macro_dir.is_dir()
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows ancestor reparse-point protection")
+def test_freecad_macro_rejects_ancestor_junction(tmp_path, monkeypatch):
+    import subprocess
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    junction = tmp_path / "redirect"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"Could not create Windows junction: {result.stderr}")
+
+    root = junction / "engineering"
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(root))
+    with pytest.raises(ValueError, match="Reparse-point"):
+        freecad_adapter.build_freecad_macro(
+            [{"op": "create_box", "name": "Box", "length_mm": 1,
+              "width_mm": 1, "height_mm": 1}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+    assert not (outside / "engineering").exists()
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows directory handle semantics")
+def test_freecad_output_root_ancestor_cannot_be_renamed_while_locked(tmp_path):
+    root = tmp_path / "engineering" / "nested"
+    ancestor = tmp_path
+    moved = tmp_path.with_name(tmp_path.name + "_moved")
+
+    with freecad_adapter._locked_macro_directory(root):
+        with pytest.raises(OSError):
+            ancestor.rename(moved)
+
+    assert ancestor.is_dir()
+    assert not moved.exists()
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows file sharing semantics")
+def test_freecad_macro_file_is_readable_but_not_writable_while_handle_is_held(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+
+    filename = "locked.FCMacro"
+    path = tmp_path / filename
+    held_handles = []
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+
+    try:
+        freecad_adapter._write_exclusive(
+            tmp_path, None, filename, "safe macro content\n", held_handles
+        )
+
+        # Governance registration must still be able to read and hash the file.
+        assert path.read_text(encoding="utf-8") == "safe macro content\n"
+
+        # A competing writer must be denied until the original handle is closed.
+        with pytest.raises(PermissionError):
+            with path.open("ab") as competing_writer:
+                competing_writer.write(b"tampered")
+    finally:
+        for handle in reversed(held_handles):
+            close_handle(wintypes.HANDLE(handle))

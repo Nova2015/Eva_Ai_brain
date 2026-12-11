@@ -152,7 +152,12 @@ class DeepLearningRegistry:
 
     def _assert_database_identity_and_permissions(self, *, phase: str) -> None:
         """Revalidate the pinned database file and its private access policy."""
-        identity = self._storage.validate_private_file(self.db_path.name)
+        try:
+            identity = self._storage.validate_private_file(self.db_path.name)
+        except FileNotFoundError as exc:
+            raise SecureFilesystemError(
+                f"Registry database is missing {phase}."
+            ) from exc
         if identity != self._db_identity:
             raise SecureFilesystemError(
                 f"Registry database identity or permissions changed {phase}."

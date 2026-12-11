@@ -11,17 +11,17 @@ import math
 import os
 import re
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from ..data_governance import record_governance_event, register_import
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
-_SAFE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$")
 _ALLOWED_OPERATIONS = {
     "create_box", "create_cylinder", "create_sphere", "create_cone",
-    "boolean_cut", "boolean_fuse", "boolean_common", "export_step", "save_document",
+    "boolean_cut", "boolean_fuse", "boolean_common",
 }
 
 
@@ -48,24 +48,181 @@ def _output_root() -> Path:
     root = Path(configured).expanduser() if configured else (
         Path(__file__).resolve().parents[2] / "data" / "engineering"
     )
-    return root.resolve()
+    # Normalize lexically without following configured symlinks/junctions; the
+    # Windows secure traversal below must inspect every component itself.
+    return Path(os.path.abspath(root))
 
 
-def _safe_output_path(root: Path, filename: str, extension: str) -> Path:
-    if not isinstance(filename, str) or not _SAFE_FILENAME.fullmatch(filename):
-        raise ValueError("Output filename contains unsafe characters")
-    if Path(filename).name != filename or ".." in filename:
-        raise ValueError("Output filename must not contain a path")
-    if Path(filename).suffix.lower() != extension.lower():
-        raise ValueError(f"Output filename must use the {extension} extension")
-    destination = (root / "exports" / filename).resolve()
-    try:
-        destination.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("Output path must remain inside the engineering output directory") from exc
-    if destination.exists():
-        raise FileExistsError("Output file already exists; EVA will not overwrite it")
-    return destination
+@contextmanager
+def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list[Any]]]:
+    """Hold every output-path directory against replacement while writing.
+
+    Windows opens the volume root and then each path component in order, keeping
+    handles that omit FILE_SHARE_DELETE. Each component is checked through its
+    handle with FILE_FLAG_OPEN_REPARSE_POINT before the next component is used.
+    POSIX uses directory-relative O_NOFOLLOW opens for the output root and macros.
+    """
+    root = Path(os.path.abspath(root))
+    macro_dir = root / "macros"
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        # UNC/device paths need a different root traversal contract. Reject them
+        # rather than silently falling back to path-based checks.
+        if not root.is_absolute() or not root.drive or root.drive.startswith("\\"):
+            raise ValueError("Secure FreeCAD output must use an absolute local drive path")
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        create_file.restype = wintypes.HANDLE
+        get_info = kernel32.GetFileInformationByHandle
+        get_info.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+        get_info.restype = wintypes.BOOL
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+
+        class BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("dwFileAttributes", wintypes.DWORD),
+                ("ftCreationTime", wintypes.FILETIME),
+                ("ftLastAccessTime", wintypes.FILETIME),
+                ("ftLastWriteTime", wintypes.FILETIME),
+                ("dwVolumeSerialNumber", wintypes.DWORD),
+                ("nFileSizeHigh", wintypes.DWORD),
+                ("nFileSizeLow", wintypes.DWORD),
+                ("nNumberOfLinks", wintypes.DWORD),
+                ("nFileIndexHigh", wintypes.DWORD),
+                ("nFileIndexLow", wintypes.DWORD),
+            ]
+
+        GENERIC_READ = 0x80000000
+        FILE_SHARE_READ = 0x00000001
+        FILE_SHARE_WRITE = 0x00000002
+        OPEN_EXISTING = 3
+        FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+        FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+        FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+        FILE_ATTRIBUTE_DIRECTORY = 0x0010
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        handles: list[Any] = []
+
+        def open_directory(path: Path):
+            handle = create_file(
+                str(path), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+            if handle == INVALID_HANDLE_VALUE:
+                raise OSError(ctypes.get_last_error(), f"Cannot securely open directory: {path}")
+            info = BY_HANDLE_FILE_INFORMATION()
+            if not get_info(handle, ctypes.byref(info)):
+                error = ctypes.get_last_error()
+                close_handle(handle)
+                raise OSError(error, f"Cannot inspect directory handle: {path}")
+            if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                close_handle(handle)
+                raise ValueError(f"Reparse-point output directory is not allowed: {path}")
+            if not info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY:
+                close_handle(handle)
+                raise ValueError(f"Output path component is not a directory: {path}")
+            return handle
+
+        try:
+            # Start at the volume root, then create/open each component only
+            # while its parent handle is held without FILE_SHARE_DELETE.
+            current = Path(root.anchor)
+            handles.append(open_directory(current))
+            for component in root.parts[1:]:
+                child = current / component
+                try:
+                    os.mkdir(child)
+                except FileExistsError:
+                    pass
+                handles.append(open_directory(child))
+                current = child
+
+            try:
+                os.mkdir(macro_dir)
+            except FileExistsError:
+                pass
+            handles.append(open_directory(macro_dir))
+            yield macro_dir, None, handles
+        finally:
+            for handle in reversed(handles):
+                close_handle(handle)
+    else:
+        root.mkdir(parents=True, exist_ok=True)
+        if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+            raise RuntimeError("Secure directory-relative writes are unsupported on this platform")
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            try:
+                os.mkdir("macros", mode=0o700, dir_fd=root_fd)
+            except FileExistsError:
+                pass
+            macro_fd = os.open(
+                "macros", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=root_fd,
+            )
+            try:
+                yield macro_dir, macro_fd, [root_fd, macro_fd]
+            finally:
+                os.close(macro_fd)
+        finally:
+            os.close(root_fd)
+
+
+def _write_exclusive(
+    directory: Path, directory_fd: int | None, filename: str, content: str,
+    held_handles: list[Any],
+) -> None:
+    encoded = content.encode("utf-8")
+    if directory_fd is not None:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(filename, flags, 0o600, dir_fd=directory_fd)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+        return
+
+    # Keep a Windows file handle open without FILE_SHARE_DELETE until the
+    # registration operation has consumed the file by path.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    create_file.restype = wintypes.HANDLE
+    write_file = kernel32.WriteFile
+    write_file.argtypes = [
+        wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+    ]
+    write_file.restype = wintypes.BOOL
+    invalid = ctypes.c_void_p(-1).value
+    handle = create_file(
+        str(directory / filename), 0x40000000, 0x00000001,
+        None, 1, 0x00000080, None,
+    )
+    if handle == invalid:
+        raise OSError(ctypes.get_last_error(), f"Cannot exclusively create output file: {filename}")
+    held_handles.append(handle)
+    buffer = ctypes.create_string_buffer(encoded)
+    written = wintypes.DWORD()
+    if not write_file(handle, buffer, len(encoded), ctypes.byref(written), None):
+        raise OSError(ctypes.get_last_error(), f"Cannot write output file: {filename}")
+    if written.value != len(encoded):
+        raise OSError(f"Short write while creating output file: {filename}")
 
 
 def build_freecad_macro(
@@ -93,20 +250,11 @@ def build_freecad_macro(
         raise ValueError("A macro may contain at most 100 operations")
 
     root = _output_root()
-    macro_dir = (root / "macros").resolve()
-    exports_dir = (root / "exports").resolve()
-    for directory in (macro_dir, exports_dir):
-        try:
-            directory.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("Engineering output directories must remain inside the configured root") from exc
-        directory.mkdir(parents=True, exist_ok=True)
 
     lines = [
         "# Generated by EVA FreeCAD Adapter. Review before running.",
         "import FreeCAD as App",
         "import Part",
-        "import Import",
         f"doc = App.newDocument({json.dumps(document_name)})",
     ]
     known_objects: set[str] = set()
@@ -116,7 +264,14 @@ def build_freecad_macro(
         if not isinstance(operation, dict):
             raise ValueError(f"Operation {index} must be an object")
         op = operation.get("op")
-        if not isinstance(op, str) or op not in _ALLOWED_OPERATIONS:
+        if not isinstance(op, str):
+            raise ValueError(f"Operation {index} is not allowlisted: {op!r}")
+        if op in {"export_step", "save_document"}:
+            raise ValueError(
+                f"{op} is temporarily disabled until FreeCAD export writes can be protected "
+                "against directory replacement"
+            )
+        if op not in _ALLOWED_OPERATIONS:
             raise ValueError(f"Operation {index} is not allowlisted: {op!r}")
 
         if op == "create_box":
@@ -148,6 +303,8 @@ def build_freecad_macro(
                 raise ValueError(f"{name}.position_mm must contain three coordinates")
             coordinates = []
             for axis, value in zip("xyz", position):
+                if isinstance(value, bool):
+                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
                 try:
                     coordinate = float(value)
                 except (TypeError, ValueError) as exc:
@@ -274,71 +431,46 @@ def build_freecad_macro(
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
 
-        elif op == "export_step":
-            object_names = operation.get("objects")
-            if not isinstance(object_names, list) or not object_names:
-                raise ValueError("export_step.objects must be a non-empty list")
-            safe_names = [_identifier(value, "export_step.objects[]") for value in object_names]
-            if any(name not in known_objects for name in safe_names):
-                raise ValueError("STEP export references an unknown CAD object")
-            filename = operation.get("filename")
-            destination = _safe_output_path(root, filename, ".step")
-            lines.extend([
-                f"Import.export([doc.getObject({json.dumps(name)}) for name in {json.dumps(safe_names)}], {json.dumps(str(destination))})",
-            ])
-            manifest_operations.append({
-                "op": op, "objects": safe_names,
-                "output_file": str(destination),
-            })
-
-        elif op == "save_document":
-            filename = operation.get("filename")
-            destination = _safe_output_path(root, filename, ".FCStd")
-            lines.extend([
-                "doc.recompute()",
-                f"doc.saveAs({json.dumps(str(destination))})",
-            ])
-            manifest_operations.append({"op": op, "output_file": str(destination)})
-
     lines.extend(["doc.recompute()", "# End of generated macro. No machine or controller commands are present."])
     macro_text = "\n".join(lines) + "\n"
     macro_id = "EVA-FCAD-" + uuid.uuid4().hex.upper()
-    macro_path = macro_dir / f"{macro_id}.FCMacro"
-    manifest_path = macro_dir / f"{macro_id}.json"
-    with macro_path.open("x", encoding="utf-8") as handle:
-        handle.write(macro_text)
-    digest = hashlib.sha256(macro_text.encode("utf-8")).hexdigest()
-    try:
-        generated_record = register_import(
-            macro_path, source="engineering_generated:freecad_macro",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            classification="confidential",
+    macro_path = root / "macros" / f"{macro_id}.FCMacro"
+    manifest_path = root / "macros" / f"{macro_id}.json"
+    with _locked_macro_directory(root) as (macro_dir, directory_fd, _directory_handles):
+        _write_exclusive(macro_dir, directory_fd, macro_path.name, macro_text, _directory_handles)
+        digest = hashlib.sha256(macro_text.encode("utf-8")).hexdigest()
+        try:
+            generated_record = register_import(
+                macro_path, source="engineering_generated:freecad_macro",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                classification="confidential",
+            )
+        except Exception:
+            if directory_fd is not None:
+                os.unlink(macro_path.name, dir_fd=directory_fd)
+            else:
+                macro_path.unlink(missing_ok=True)
+            raise
+        manifest = {
+            "macro_id": macro_id,
+            "macro_data_id": generated_record["data_id"],
+            "macro_path": str(macro_path),
+            "sha256": digest,
+            "document_name": document_name,
+            "created_by": actor_id,
+            "approved_by": actor_id,
+            "operations": manifest_operations,
+            "status": "prepared_for_review",
+            "execution_performed": False,
+            "machine_start_allowed": False,
+        }
+        _write_exclusive(
+            macro_dir, directory_fd, manifest_path.name,
+            json.dumps(manifest, indent=2, sort_keys=True), _directory_handles,
         )
-    except Exception:
-        macro_path.unlink(missing_ok=True)
-        raise
-    manifest = {
-        "macro_id": macro_id,
-        "macro_data_id": generated_record["data_id"],
-        "macro_path": str(macro_path.resolve()),
-        "sha256": digest,
-        "document_name": document_name,
-        "created_by": actor_id,
-        "approved_by": actor_id,
-        "operations": manifest_operations,
-        "status": "prepared_for_review",
-        "execution_performed": False,
-        "machine_start_allowed": False,
-    }
-    try:
-        with manifest_path.open("x", encoding="utf-8") as handle:
-            handle.write(json.dumps(manifest, indent=2, sort_keys=True))
         record_governance_event(
             generated_record["data_id"], "freecad_macro_prepared",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"macro_id": macro_id, "sha256": digest},
         )
-    except Exception:
-        # Keep the registered macro intact so its Data ID never points to a deleted file.
-        raise
     return manifest

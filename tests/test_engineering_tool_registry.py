@@ -10,7 +10,7 @@ def test_registry_seeds_approved_engineering_candidates_disabled_by_default(tmp_
     tools = tool_registry.list_tools()
     by_id = {item["tool_id"]: item for item in tools}
 
-    for tool_id in ("freecad", "blender", "gmsh", "calculix", "openfoam",
+    for tool_id in ("freecad", "blender", "gmsh", "docker", "calculix", "openfoam",
                     "linuxcnc", "freecad_mcp", "blender_mcp", "autodesk_moldflow", "python_reporting", "gcode_validator"):
         assert tool_id in by_id
         assert by_id[tool_id]["enabled"] is False
@@ -71,6 +71,36 @@ def test_commercial_tool_requires_explicit_license_confirmation(tmp_path, monkey
     )
     assert enabled["enabled"] is True
     assert enabled["license_confirmed"] is True
+
+
+def test_tool_resolution_rejects_executable_modified_after_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    executable = tmp_path / "gmsh-stub.exe"
+    executable.write_text("trusted executable", encoding="utf-8")
+    tool_registry.validate_tool_installation(
+        "gmsh", executable_path=str(executable), actor_id="owner-1"
+    )
+    tool_registry.set_tool_enabled("gmsh", enabled=True, actor_id="owner-1", approved=True)
+    executable.write_text("replaced executable", encoding="utf-8")
+    with pytest.raises(PermissionError, match="identity changed"):
+        tool_registry.resolve_tool("gmsh")
+
+
+def test_tool_validation_rejects_symlink_executable(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    target = tmp_path / "real-gmsh.exe"
+    target.write_text("trusted executable", encoding="utf-8")
+    link = tmp_path / "gmsh-link.exe"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is not permitted on this platform")
+    with pytest.raises(ValueError, match="must not be a symlink"):
+        tool_registry.validate_tool_installation(
+            "gmsh", executable_path=str(link), actor_id="owner-1"
+        )
 
 
 def test_tool_resolution_fails_if_executable_disappears(tmp_path, monkeypatch):

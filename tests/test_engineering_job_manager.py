@@ -1,8 +1,9 @@
 from pathlib import Path
+import hashlib
 
 import pytest
 
-from src.engineering import job_manager, tool_registry
+from src.engineering import job_manager, runner_leases, tool_registry
 
 
 def _enable_tool(tmp_path, monkeypatch, tool_id="freecad"):
@@ -40,9 +41,13 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
     assert job["approval_required"] is True
 
     with pytest.raises(ValueError, match="cannot be claimed"):
-        job_manager.claim_job(
-            job["job_id"], owner_id="owner-1", workspace_id="cad",
-            machine_id="machine-b", actor_id="worker-1",
+        runner_leases.claim_runner_job(
+            job["job_id"],
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-b",
+            runner_id="runner-1",
+            actor_id="worker-1",
         )
 
     approved = job_manager.approve_job(
@@ -52,17 +57,30 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
     assert approved["status"] == "queued"
     assert approved["approved_by"] == "reviewer-1"
 
-    claimed = job_manager.claim_job(
-        job["job_id"], owner_id="owner-1", workspace_id="cad",
-        machine_id="machine-b", actor_id="worker-1",
+    claimed = runner_leases.claim_runner_job(
+        job["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        actor_id="worker-1",
     )
-    assert claimed["status"] == "running"
-    completed = job_manager.complete_job(
-        job["job_id"], owner_id="owner-1", workspace_id="cad",
-        actor_id="worker-1", output_manifest={"result": "model_updated"},
+    assert claimed["job"]["status"] == "running"
+    completed = runner_leases.complete_runner_job(
+        job["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        lease_token=claimed["lease_token"],
+        actor_id="worker-1",
+        output_manifest={
+            "artifacts": [{"name": "model.step", "sha256": "a" * 64}],
+            "results": {"result": "model_updated"},
+        },
     )
     assert completed["status"] == "succeeded"
-    assert completed["output_manifest"]["result"] == "model_updated"
+    assert completed["output_manifest"]["results"]["result"] == "model_updated"
 
 
 def test_job_is_bound_to_selected_machine_no_automatic_failover(tmp_path, monkeypatch):
@@ -73,9 +91,13 @@ def test_job_is_bound_to_selected_machine_no_automatic_failover(tmp_path, monkey
         input_manifest={"model": "bracket.step"}, requires_approval=False,
     )
     with pytest.raises(PermissionError, match="automatic machine failover is disabled"):
-        job_manager.claim_job(
-            job["job_id"], owner_id="owner-1", workspace_id="cad",
-            machine_id="machine-b", actor_id="worker-1",
+        runner_leases.claim_runner_job(
+            job["job_id"],
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-b",
+            runner_id="runner-1",
+            actor_id="worker-1",
         )
     assert job_manager.get_job(
         job["job_id"], owner_id="owner-1", workspace_id="cad"
@@ -182,13 +204,13 @@ def test_engineering_job_api_is_authenticated_and_never_executes_tools(tmp_path,
     with pytest.raises(HTTPException) as wrong_machine:
         routes.engineering_claim_job(
             job_id, workspace_id="cad",
-            req=routes.JobClaimRequest(machine_id="machine-a"), user_id="owner-1",
+            req=routes.JobClaimRequest(machine_id="machine-a", runner_id="runner-1"), user_id="owner-1",
         )
     assert wrong_machine.value.status_code == 403
 
     claimed = routes.engineering_claim_job(
         job_id, workspace_id="cad",
-        req=routes.JobClaimRequest(machine_id="machine-b"), user_id="owner-1",
+        req=routes.JobClaimRequest(machine_id="machine-b", runner_id="runner-1"), user_id="owner-1",
     )
     assert claimed["job"]["status"] == "running"
     assert claimed["execution_performed"] is False
@@ -294,3 +316,133 @@ def test_engineering_job_cannot_downgrade_governed_source_classification(tmp_pat
         job_manager.create_job(**base, classification="private")
     allowed = job_manager.create_job(**base, classification="restricted")
     assert allowed["classification"] == "restricted"
+
+def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkeypatch):
+    _enable_tool(tmp_path, monkeypatch)
+    job = job_manager.create_job(
+        job_type="analysis", tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
+        input_manifest={"operation": "mesh_validation"}, requires_approval=False,
+    )
+    claimed = runner_leases.claim_runner_job(
+        job["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        actor_id="worker-1",
+    )
+
+    with pytest.raises(ValueError, match="non-empty list"):
+        runner_leases.complete_runner_job(
+            job["job_id"],
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-b",
+            runner_id="runner-1",
+            lease_token=claimed["lease_token"],
+            actor_id="worker-1",
+            output_manifest={},
+        )
+
+    artifact = tmp_path / "mesh.msh"
+    artifact.write_bytes(b"verified mesh bytes")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    manifest = {"artifacts": [{"name": "mesh.msh", "sha256": digest}]}
+
+    with pytest.raises(ValueError, match="hash mismatch"):
+        runner_leases.complete_runner_job(
+            job["job_id"],
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-b",
+            runner_id="runner-1",
+            lease_token=claimed["lease_token"],
+            actor_id="worker-1",
+            output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": "a" * 64}]},
+            verify_dir=tmp_path,
+        )
+
+    completed = runner_leases.complete_runner_job(
+        job["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        lease_token=claimed["lease_token"],
+        actor_id="worker-1",
+        output_manifest=manifest,
+        verify_dir=tmp_path,
+    )
+    assert completed["status"] == "succeeded"
+
+
+def test_job_completion_rejects_unsafe_artifact_names(tmp_path, monkeypatch):
+    _enable_tool(tmp_path, monkeypatch)
+    job = job_manager.create_job(
+        job_type="analysis", tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
+        input_manifest={}, requires_approval=False,
+    )
+    claimed = runner_leases.claim_runner_job(
+        job["job_id"],
+        owner_id="owner-1",
+        workspace_id="cad",
+        machine_id="machine-b",
+        runner_id="runner-1",
+        actor_id="worker-1",
+    )
+    with pytest.raises(ValueError, match="unsafe"):
+        runner_leases.complete_runner_job(
+            job["job_id"],
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-b",
+            runner_id="runner-1",
+            lease_token=claimed["lease_token"],
+            actor_id="worker-1",
+            output_manifest={
+                "artifacts": [{"name": "../escape.msh", "sha256": "a" * 64}]
+            },
+        )
+
+
+def test_resolve_job_artifact_dir_is_scoped_and_server_configured(tmp_path, monkeypatch):
+    _enable_tool(tmp_path, monkeypatch)
+    job = job_manager.create_job(
+        job_type="analysis", tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
+        input_manifest={}, requires_approval=False,
+    )
+    root = tmp_path / "artifacts"
+    artifact_dir = root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(root))
+    assert job_manager.resolve_job_artifact_dir(
+        job["job_id"], owner_id="owner-1", workspace_id="cad"
+    ) == artifact_dir.resolve()
+    with pytest.raises(KeyError):
+        job_manager.resolve_job_artifact_dir(
+            job["job_id"], owner_id="other-user", workspace_id="cad"
+        )
+
+
+
+def test_legacy_job_claim_and_completion_are_disabled():
+    with pytest.raises(PermissionError, match="Direct job claiming is disabled"):
+        job_manager.claim_job(
+            "job-1",
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-a",
+            actor_id="runner-a",
+        )
+
+    with pytest.raises(PermissionError, match="Direct job completion is disabled"):
+        job_manager.complete_job(
+            "job-1",
+            owner_id="owner-1",
+            workspace_id="cad",
+            actor_id="runner-a",
+            output_manifest={"artifacts": []},
+        )

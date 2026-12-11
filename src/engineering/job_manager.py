@@ -5,8 +5,11 @@ start CNC machines, or fail over to another machine.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
+import stat
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -45,13 +48,82 @@ def _require_actor(actor_id: str) -> None:
         raise ValueError("actor_id is required")
 
 
-def _connect() -> sqlite3.Connection:
+_SAFE_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+_JOB_ID = re.compile(r"^EVA-JOB-[A-F0-9]{32}$")
+_MAX_MANIFEST_BYTES = 64 * 1024
+
+
+def _hash_regular_file(path: Path) -> str:
+    """Hash a regular, non-symlink artifact without following a final symlink."""
+    if path.is_symlink():
+        raise ValueError(f"artifact file not found: {path.name}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(str(path), flags)
+    except OSError as exc:
+        raise ValueError(f"artifact file not found: {path.name}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError(f"artifact is not a regular file: {path.name}")
+        digest = hashlib.sha256()
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(descriptor)
+
+
+def _validate_output_manifest(
+    output_manifest: dict[str, Any], verify_dir: Optional[Path] = None
+) -> str:
+    """Validate artifact metadata and, when configured, verify on-disk SHA-256."""
+    if not isinstance(output_manifest, dict):
+        raise ValueError("output_manifest must be a dictionary")
+    try:
+        output_json = json.dumps(output_manifest, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("output_manifest must be JSON serializable") from exc
+    if len(output_json.encode("utf-8")) > _MAX_MANIFEST_BYTES:
+        raise ValueError("output_manifest is too large")
+    artifacts = output_manifest.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        raise ValueError("output_manifest.artifacts must be a non-empty list")
+    seen: set[str] = set()
+    directory: Optional[Path] = None
+    if verify_dir is not None:
+        directory = Path(verify_dir)
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError("artifact verification directory is missing or unsafe")
+        directory = directory.resolve(strict=True)
+    for item in artifacts:
+        if not isinstance(item, dict):
+            raise ValueError("each artifact must be an object")
+        name, digest = item.get("name"), item.get("sha256")
+        if not isinstance(name, str) or not _SAFE_ARTIFACT_NAME.fullmatch(name):
+            raise ValueError("artifact name is missing or unsafe")
+        if not isinstance(digest, str) or not _SHA256_HEX.fullmatch(digest):
+            raise ValueError("artifact sha256 must be 64 lowercase hex characters")
+        if name in seen:
+            raise ValueError(f"duplicate artifact name: {name}")
+        seen.add(name)
+        if directory is not None:
+            actual = _hash_regular_file(directory / name)
+            if actual != digest:
+                raise ValueError(f"artifact hash mismatch: {name}")
+    return output_json
+
+
+def _connect(*, initialize: bool = True) -> sqlite3.Connection:
+    """Open the engineering DB; skip schema DDL for transaction-critical callers."""
     path = _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    _initialize(conn)
+    if initialize:
+        _initialize(conn)
     return conn
 
 
@@ -320,56 +392,7 @@ def claim_job(
     machine_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    if not machine_id or not machine_id.strip():
-        raise ValueError("machine_id is required")
-    _require_actor(actor_id)
-    with _connect() as conn:
-        row = conn.execute(
-            """SELECT * FROM engineering_jobs
-               WHERE job_id=? AND owner_id=? AND workspace_id=?""",
-            (job_id, owner_id, workspace_id),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Engineering job not found: {job_id}")
-        if row["machine_id"] != machine_id:
-            raise PermissionError(
-                "Job is bound to its selected machine; automatic machine failover is disabled"
-            )
-        if row["status"] != "queued":
-            raise ValueError(f"Job cannot be claimed from status {row['status']!r}")
-        dependencies = json.loads(row["depends_on_json"] or "[]")
-        if dependencies:
-            if not row["workflow_id"]:
-                raise ValueError("Dependent jobs must belong to a workflow")
-            completed_steps = {
-                item["step_id"]: item["status"]
-                for item in conn.execute(
-                    """SELECT step_id, status FROM engineering_jobs
-                       WHERE workflow_id=? AND owner_id=? AND workspace_id=?""",
-                    (row["workflow_id"], owner_id, workspace_id),
-                ).fetchall()
-            }
-            blocked = [
-                step_id for step_id in dependencies
-                if completed_steps.get(step_id) != "succeeded"
-            ]
-            if blocked:
-                raise ValueError(
-                    "Workflow dependencies are not complete: " + ", ".join(blocked)
-                )
-        tool = tool_registry.resolve_tool(row["tool_id"])
-        if tool["machine_start_allowed"]:
-            raise PermissionError("Automatic machine start is prohibited")
-        cursor = conn.execute(
-            """UPDATE engineering_jobs SET status='running', started_at=?
-               WHERE job_id=? AND owner_id=? AND workspace_id=? AND status='queued'""",
-            (_now(), job_id, owner_id, workspace_id),
-        )
-        if cursor.rowcount != 1:
-            raise ValueError("Job was already claimed by another worker")
-        _event(conn, job_id, "job_claimed", actor_id, {"machine_id": machine_id})
-    return get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)  # type: ignore[return-value]
-
+    raise PermissionError("Direct job claiming is disabled; use runner_leases.claim_runner_job")
 
 def complete_job(
     job_id: str,
@@ -378,33 +401,9 @@ def complete_job(
     workspace_id: str,
     actor_id: str,
     output_manifest: dict[str, Any],
+    verify_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
-    _require_actor(actor_id)
-    if not isinstance(output_manifest, dict):
-        raise ValueError("output_manifest must be a dictionary")
-    try:
-        output_json = json.dumps(output_manifest, sort_keys=True)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("output_manifest must be JSON serializable") from exc
-    with _connect() as conn:
-        row = conn.execute(
-            """SELECT status FROM engineering_jobs
-               WHERE job_id=? AND owner_id=? AND workspace_id=?""",
-            (job_id, owner_id, workspace_id),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Engineering job not found: {job_id}")
-        if row["status"] != "running":
-            raise ValueError(f"Job cannot complete from status {row['status']!r}")
-        conn.execute(
-            """UPDATE engineering_jobs
-               SET status='succeeded', output_manifest_json=?, finished_at=?
-               WHERE job_id=? AND owner_id=? AND workspace_id=?""",
-            (output_json, _now(), job_id, owner_id, workspace_id),
-        )
-        _event(conn, job_id, "job_completed", actor_id, {"output_keys": sorted(output_manifest)})
-    return get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)  # type: ignore[return-value]
-
+    raise PermissionError("Direct job completion is disabled; use runner_leases.complete_runner_job")
 
 def fail_job(
     job_id: str,
@@ -434,6 +433,39 @@ def fail_job(
         )
         _event(conn, job_id, "job_failed", actor_id, {"error": error[:1000]})
     return get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)  # type: ignore[return-value]
+
+
+def resolve_job_artifact_dir(
+    job_id: str, *, owner_id: str, workspace_id: str
+) -> Path:
+    """Resolve the trusted runner output folder for an owned job.
+
+    Layout: EVA_ENGINEERING_ARTIFACT_ROOT/<job_id>. The root is configured by
+    the server operator; clients cannot submit filesystem paths.
+    """
+    if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
+        raise ValueError("invalid engineering job ID")
+    if get_job(job_id, owner_id=owner_id, workspace_id=workspace_id) is None:
+        raise KeyError(f"Engineering job not found: {job_id}")
+    configured_root = os.getenv("EVA_ENGINEERING_ARTIFACT_ROOT", "").strip()
+    if not configured_root:
+        raise ValueError("EVA_ENGINEERING_ARTIFACT_ROOT is not configured")
+    root = Path(configured_root).expanduser()
+    if root.is_symlink():
+        raise PermissionError("Engineering artifact root cannot be a symlink")
+    try:
+        root = root.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("Engineering artifact root does not exist") from exc
+    if not root.is_dir():
+        raise ValueError("Engineering artifact root must be a directory")
+    artifact_dir = root / job_id
+    if artifact_dir.is_symlink() or not artifact_dir.is_dir():
+        raise ValueError("Trusted job artifact directory is missing or unsafe")
+    resolved = artifact_dir.resolve(strict=True)
+    if resolved.parent != root:
+        raise PermissionError("Job artifact directory escapes the configured root")
+    return resolved
 
 
 def get_job(
