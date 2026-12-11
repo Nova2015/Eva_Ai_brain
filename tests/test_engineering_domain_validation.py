@@ -2173,6 +2173,95 @@ def test_gmsh_mixed_tetrahedron_pyramid_shared_triangular_face(tmp_path):
     assert result["pyramid_volume_connected_component_count"] == 1
 
 
+
+def _append_high_order_element(points, coordinate_ids, element_type, corners, edges, face_centres=()):
+    def node_id(point):
+        key = tuple(round(value, 9) for value in point)
+        if key not in coordinate_ids:
+            coordinate_ids[key] = len(points) + 1
+            points.append(point)
+        return coordinate_ids[key]
+
+    connectivity = [node_id(point) for point in corners]
+    for first, second in edges:
+        connectivity.append(node_id(tuple(
+            (corners[first][axis] + corners[second][axis]) / 2.0
+            for axis in range(3)
+        )))
+    for face in face_centres:
+        connectivity.append(node_id(tuple(
+            sum(corners[index][axis] for index in face) / len(face)
+            for axis in range(3)
+        )))
+    return (element_type, " ".join(str(value) for value in connectivity))
+
+
+def _write_mixed_high_order_tet10_prism18(path):
+    points = []
+    coordinate_ids = {}
+    tet_corners = [(0,0,0), (0,1,0), (1,0,0), (0,0,-1)]
+    tet_edges = ((0,1),(1,2),(2,0),(3,0),(3,2),(3,1))
+    tet = _append_high_order_element(points, coordinate_ids, 11, tet_corners, tet_edges)
+
+    prism_corners = [(0,0,0),(1,0,0),(0,1,0),(0,0,1),(1,0,1),(0,1,1)]
+    prism_edges = ((0,1),(1,2),(2,0),(3,4),(4,5),(5,3),(0,3),(1,4),(2,5))
+    prism_faces = ((0,1,4,3),(1,2,5,4),(2,0,3,5))
+    prism = _append_high_order_element(points, coordinate_ids, 13, prism_corners, prism_edges, prism_faces)
+    _write_gmsh_mesh(path, points, [(1, tet[0], tet[1]), (2, prism[0], prism[1])])
+
+
+def _write_mixed_high_order_hex27_prism18(path):
+    points = []
+    coordinate_ids = {}
+    hex_corners = [
+        (0,0,0),(1,0,0),(1,-1,0),(0,-1,0),
+        (0,0,1),(1,0,1),(1,-1,1),(0,-1,1),
+    ]
+    hex_edges = (
+        (0,1),(1,2),(2,3),(3,0),(4,5),(5,6),
+        (6,7),(7,4),(0,4),(1,5),(2,6),(3,7),
+    )
+    hex_faces = (
+        (0,1,2,3),(4,5,6,7),(0,1,5,4),
+        (1,2,6,5),(2,3,7,6),(0,3,7,4),
+    )
+    hexahedron = _append_high_order_element(points, coordinate_ids, 12, hex_corners, hex_edges, hex_faces)
+
+    prism_corners = [(0,0,0),(1,0,0),(0,1,0),(0,0,1),(1,0,1),(0,1,1)]
+    prism_edges = ((0,1),(1,2),(2,0),(3,4),(4,5),(5,3),(0,3),(1,4),(2,5))
+    prism_faces = ((0,1,4,3),(1,2,5,4),(2,0,3,5))
+    prism = _append_high_order_element(points, coordinate_ids, 13, prism_corners, prism_edges, prism_faces)
+    # Gmsh HEX27 has one volume-centre node after its six face centres.
+    centre = tuple(sum(point[axis] for point in hex_corners) / 8.0 for axis in range(3))
+    if tuple(round(value, 9) for value in centre) not in coordinate_ids:
+        coordinate_ids[tuple(round(value, 9) for value in centre)] = len(points) + 1
+        points.append(centre)
+    hex_connectivity = hexahedron[1] + " " + str(coordinate_ids[tuple(round(value, 9) for value in centre)])
+    _write_gmsh_mesh(path, points, [(1, hexahedron[0], hex_connectivity), (2, prism[0], prism[1])])
+
+
+def test_gmsh_mixed_tet10_prism18_matches_shared_high_order_triangle(tmp_path):
+    mesh = tmp_path / "mixed-tet10-prism18-shared-triangle.msh"
+    _write_mixed_high_order_tet10_prism18(mesh)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["mixed_volume_boundary_face_count"] == 7
+    assert result["mixed_volume_nonmanifold_face_count"] == 0
+    assert result["mixed_volume_connected_component_count"] == 1
+
+
+def test_gmsh_mixed_hex27_prism18_matches_shared_high_order_quad(tmp_path):
+    mesh = tmp_path / "mixed-hex27-prism18-shared-quad.msh"
+    _write_mixed_high_order_hex27_prism18(mesh)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["mixed_volume_boundary_face_count"] == 9
+    assert result["mixed_volume_nonmanifold_face_count"] == 0
+    assert result["mixed_volume_connected_component_count"] == 1
+
+
 def test_gmsh_mixed_volume_topology_keeps_disconnected_families_separate(tmp_path):
     mesh = tmp_path / "mixed-disconnected-tet4-pyramid5.msh"
     points = [
