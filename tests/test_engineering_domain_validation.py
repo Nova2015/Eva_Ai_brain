@@ -1788,3 +1788,66 @@ def test_gmsh_quality_assessment_includes_prism18_in_mixed_volume_mesh(tmp_path)
     assert result["quality_gate"] == "PASS"
     assert result["quality_assessment"] == "TET4_PRISM18"
     assert result["quality_metrics_unavailable_element_types"] == []
+
+
+# QUAD9 complete quadratic surface quality validation (Gmsh element type 10).
+def _write_gmsh_quad9(path, points):
+    node_rows = "\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    path.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        "1 10 2 1 1 1 2 3 4 5 6 7 8 9\n"
+        "$EndElements\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_quad9_points():
+    return [
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+        (0.5, 0, 0), (1, 0.5, 0), (0.5, 1, 0), (0, 0.5, 0),
+        (0.5, 0.5, 0),
+    ]
+
+
+def test_gmsh_quad9_quality_reports_complete_quadratic_surface_jacobian(tmp_path):
+    mesh = tmp_path / "unit-quad9.msh"
+    _write_gmsh_quad9(mesh, _unit_quad9_points())
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quad9_count"] == 1
+    assert result["min_quad9_surface_jacobian"] == pytest.approx(0.25, abs=1e-12)
+    assert result["min_quad9_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "QUAD9_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_quad9_quality_rejects_degenerate_surface_mapping(tmp_path):
+    mesh = tmp_path / "degenerate-quad9.msh"
+    _write_gmsh_quad9(mesh, [(float(i), 0.0, 0.0) for i in range(9)])
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_quad9_count"] == 1
+
+
+def test_gmsh_quad9_quality_rejects_sampled_normal_reversal(tmp_path):
+    mesh = tmp_path / "folded-quad9.msh"
+    corners = [(0, 0, 0), (-1, 1, 2), (2, 1, 1), (-2, 0, -1)]
+    mids = [
+        tuple((corners[0][i] + corners[1][i]) / 2 for i in range(3)),
+        tuple((corners[1][i] + corners[2][i]) / 2 for i in range(3)),
+        tuple((corners[2][i] + corners[3][i]) / 2 for i in range(3)),
+        tuple((corners[3][i] + corners[0][i]) / 2 for i in range(3)),
+    ]
+    center = tuple(sum(point[i] for point in corners) / 4 for i in range(3))
+    _write_gmsh_quad9(mesh, corners + mids + [center])
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["folded_quad9_count"] == 1
+    assert any("folded sampled surface mapping" in issue for issue in result["issues"])
