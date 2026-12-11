@@ -1554,8 +1554,8 @@ def validate_gmsh_msh_file(
     elif below_warn or triangle_below_warn or tri6_below_warn or quad4_below_warn or quad8_below_warn or quad9_below_warn or hex8_below_warn or hex20_below_warn or hex27_below_warn or tet10_below_warn or tet20_below_warn or prism6_below_warn or prism18_below_warn or pyramid5_below_warn:
         warnings.append(f"{below_warn + triangle_below_warn + tri6_below_warn + quad4_below_warn + quad8_below_warn + quad9_below_warn + hex8_below_warn + hex20_below_warn + hex27_below_warn + tet10_below_warn + tet20_below_warn + prism6_below_warn + prism18_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/QUAD9/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
 
-    # Topology is evaluated only for linear TRI3 and TET4 elements. Boundary
-    # entities are expected; incidence greater than two is non-manifold.
+    # Surface topology uses complete edge identity, including midside nodes for
+    # quadratic elements. Mixed supported surface element types can share edges.
     used_node_ids = {node_id for _, _, refs in elements for node_id in refs}
     orphan_node_ids = sorted(set(nodes) - used_node_ids)
     if orphan_node_ids:
@@ -1603,10 +1603,34 @@ def validate_gmsh_msh_file(
         (element_id, node_ids) for element_id, element_type, node_ids in elements
         if element_type == 2 and all(node_id in nodes for node_id in node_ids)
     ]
+    surface_records = [
+        (element_id, [element_type, *node_ids])
+        for element_id, element_type, node_ids in elements
+        if element_type in {2, 9, 3, 16, 10} and all(node_id in nodes for node_id in node_ids)
+    ]
     tet4_records = [
         (element_id, node_ids) for element_id, element_type, node_ids in elements
         if element_type == 4 and all(node_id in nodes for node_id in node_ids)
     ]
+
+    def _surface_edges(payload: list[int]) -> tuple[tuple[int, ...], ...]:
+        element_type, *ids = payload
+        if element_type == 2:  # TRI3
+            return ((ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0]))
+        if element_type == 9:  # TRI6: corner nodes followed by edge midsides
+            return ((ids[0], ids[1], ids[3]), (ids[1], ids[2], ids[4]), (ids[2], ids[0], ids[5]))
+        if element_type == 3:  # QUAD4
+            return ((ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[3]), (ids[3], ids[0]))
+        if element_type in {16, 10}:  # QUAD8 / QUAD9, same edge-node ordering
+            return (
+                (ids[0], ids[1], ids[4]), (ids[1], ids[2], ids[5]),
+                (ids[2], ids[3], ids[6]), (ids[3], ids[0], ids[7]),
+            )
+        return ()
+
+    surface_boundary_edges, surface_nonmanifold_edges, surface_components = _incidence_and_components(
+        surface_records, _surface_edges,
+    )
     tri3_boundary_edges, tri3_nonmanifold_edges, tri3_components = _incidence_and_components(
         tri3_records,
         lambda ids: ((ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])),
@@ -1618,8 +1642,8 @@ def validate_gmsh_msh_file(
             (ids[0], ids[2], ids[3]), (ids[1], ids[2], ids[3]),
         ),
     )
-    if tri3_nonmanifold_edges:
-        issues.append(f"TRI3 surface has {tri3_nonmanifold_edges} non-manifold edge(s) shared by more than two triangles")
+    if surface_nonmanifold_edges:
+        issues.append(f"Supported surface mesh has {surface_nonmanifold_edges} non-manifold edge(s) shared by more than two elements")
     if tet4_nonmanifold_faces:
         issues.append(f"TET4 volume mesh has {tet4_nonmanifold_faces} non-manifold face(s) shared by more than two tetrahedra")
 
