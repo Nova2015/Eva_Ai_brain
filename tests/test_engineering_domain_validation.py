@@ -461,3 +461,95 @@ def test_step_validator_accepts_resolved_references_and_ignores_string_contents(
 
     assert result["ok"] is True
     assert result["entity_count"] == 3
+
+
+def _write_gmsh_tet4(path, points, connectivity="1 2 3 4"):
+    node_rows = "\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    path.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        f"1 4 2 1 1 {connectivity}\n"
+        "$EndElements\n",
+        encoding="utf-8",
+    )
+
+
+def test_gmsh_tet4_quality_gate_reports_metrics_and_sha256(tmp_path):
+    mesh = tmp_path / "regular-tet.msh"
+    _write_gmsh_tet4(
+        mesh,
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["tetra4_count"] == 1
+    assert result["min_tetra_mean_ratio"] is not None
+    assert 0.0 < result["min_tetra_mean_ratio"] <= 1.0
+    assert len(result["sha256"]) == 64
+    assert result["quality_assessment"] == "TET4_only"
+
+
+def test_gmsh_tet4_quality_gate_rejects_inverted_orientation(tmp_path):
+    mesh = tmp_path / "inverted-tet.msh"
+    _write_gmsh_tet4(
+        mesh,
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+        connectivity="1 3 2 4",
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["inverted_tetra_count"] == 1
+    assert any("inverted" in issue for issue in result["issues"])
+
+
+def test_gmsh_tet4_quality_gate_rejects_degenerate_element(tmp_path):
+    mesh = tmp_path / "flat-tet.msh"
+    _write_gmsh_tet4(
+        mesh,
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_tetra_count"] == 1
+
+
+def test_gmsh_tet4_quality_gate_supports_configurable_warning_threshold(tmp_path):
+    mesh = tmp_path / "warning-tet.msh"
+    _write_gmsh_tet4(
+        mesh,
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 1.0, "reject_below": 0.1}
+    )
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["status"] == "warning"
+    assert result["tetra_elements_below_warning"] == 1
+
+
+def test_gmsh_quality_thresholds_reject_invalid_configuration(tmp_path):
+    mesh = tmp_path / "valid-tet.msh"
+    _write_gmsh_tet4(
+        mesh,
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+    )
+
+    with pytest.raises(ValueError, match="lower than"):
+        domain_validation.validate_gmsh_msh_file(
+            mesh, quality_thresholds={"warn_below": 0.1, "reject_below": 0.2}
+        )
