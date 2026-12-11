@@ -451,12 +451,11 @@ def validate_gmsh_msh_file(
     *,
     quality_thresholds: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Validate ASCII MSH2 structure and apply a conservative TET4 quality gate.
+    """Validate ASCII MSH2 structure and selected linear-element quality metrics.
 
-    Quality metrics are computed only for first-order tetrahedra (Gmsh type 4).
-    Other recognized element types remain connectivity-checked and are explicitly
-    reported as not quality-assessed; this validator does not claim full mesh
-    certification or self-intersection detection.
+    Quality metrics currently cover TRI3, TET4, and HEX8. Other recognized
+    element types remain connectivity-checked and are explicitly reported as
+    not quality-assessed; this is not full mesh certification.
     """
     thresholds = {"warn_below": 0.2, "reject_below": 0.1}
     if quality_thresholds is not None:
@@ -578,6 +577,7 @@ def validate_gmsh_msh_file(
     triangle_qualities: list[float] = []
     hex8_scaled_jacobians: list[float] = []
     hex8_min_jacobians: list[float] = []
+    hex8_edge_lengths: list[float] = []
     inverted_hex8_count = 0
     degenerate_hex8_count = 0
     inverted_tetra_count = 0
@@ -606,6 +606,9 @@ def validate_gmsh_msh_file(
             edge_pairs = ((0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7))
             edge_lengths = [math.sqrt(sum((points[i][axis]-points[j][axis])**2 for axis in range(3))) for i,j in edge_pairs]
             max_edge = max(edge_lengths, default=0.0)
+            hex8_min_jacobians.append(min_jacobian)
+            hex8_scaled_jacobians.append(min_scaled_jacobian)
+            hex8_edge_lengths.extend(edge_lengths)
             if max_edge <= 0.0 or min_jacobian <= max_edge**3 * 1e-12:
                 if min_jacobian < -max_edge**3 * 1e-12:
                     inverted_hex8_count += 1
@@ -614,9 +617,7 @@ def validate_gmsh_msh_file(
                     degenerate_hex8_count += 1
                     issues.append(f"HEX8 element {element_id} has a zero or near-zero Jacobian determinant")
                 continue
-            hex8_min_jacobians.append(min_jacobian)
-            hex8_scaled_jacobians.append(min_scaled_jacobian)
-            tetra_edge_lengths.extend(edge_lengths)
+            continue
             continue
         if element_type != 4:
             continue
@@ -776,8 +777,10 @@ def validate_gmsh_msh_file(
         degenerate_tetra_count=degenerate_tetra_count,
         min_tetra_edge_length=min(tetra_edge_lengths) if tetra_edge_lengths else None,
         max_tetra_edge_length=max(tetra_edge_lengths) if tetra_edge_lengths else None,
-        min_element_edge_length=min(tetra_edge_lengths + triangle_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths else None,
-        max_element_edge_length=max(tetra_edge_lengths + triangle_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths else None,
+        min_hex8_edge_length=min(hex8_edge_lengths) if hex8_edge_lengths else None,
+        max_hex8_edge_length=max(hex8_edge_lengths) if hex8_edge_lengths else None,
+        min_element_edge_length=min(tetra_edge_lengths + triangle_edge_lengths + hex8_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths or hex8_edge_lengths else None,
+        max_element_edge_length=max(tetra_edge_lengths + triangle_edge_lengths + hex8_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths or hex8_edge_lengths else None,
         quality_thresholds=thresholds,
         quality_assessment=(
             "TRI3_TET4_HEX8" if tetra_qualities and triangle_qualities and hex8_scaled_jacobians else
