@@ -1783,6 +1783,81 @@ def validate_gmsh_msh_file(
     mixed_volume_boundary_faces, mixed_volume_nonmanifold_faces, mixed_volume_components = (
         _incidence_and_components(volume_records, _volume_faces)
     )
+
+    # Compare high-order node ownership on a face independently of the sorted
+    # face-node key. This catches a shared node set whose midside nodes have
+    # been assigned to different geometric edges, without assuming straight
+    # edges or midpoint coordinates (curved elements remain valid).
+    def _volume_face_associations(payload: list[int]) -> list[tuple[tuple[int, ...], tuple[Any, ...], tuple[int, ...]]]:
+        element_type, *ids = payload
+        if element_type in {4, 11, 29}:
+            faces = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (3, 1, 2))
+            edges = ((0, 1), (1, 2), (2, 0), (3, 0), (3, 2), (3, 1))
+            edge_count = 1 if element_type == 11 else (2 if element_type == 29 else 0)
+            edge_start = 4
+            face_centres = element_type == 29
+        elif element_type in {5, 17, 12}:
+            faces = ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4),
+                     (1, 2, 6, 5), (2, 3, 7, 6), (0, 3, 7, 4))
+            edges = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6),
+                     (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
+            edge_count = 1 if element_type in {17, 12} else 0
+            edge_start = 8
+            face_centres = element_type == 12
+        elif element_type in {6, 13}:
+            faces = ((0, 2, 1), (3, 4, 5), (0, 1, 4, 3),
+                     (1, 2, 5, 4), (2, 0, 3, 5))
+            edges = ((0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3),
+                     (0, 3), (1, 4), (2, 5))
+            edge_count = 1 if element_type == 13 else 0
+            edge_start = 6
+            face_centres = element_type == 13
+        else:
+            return []
+
+        result = []
+        for face_index, corners in enumerate(faces):
+            corner_ids = tuple(sorted(ids[index] for index in corners))
+            corner_set = set(corners)
+            edge_associations = []
+            for edge_index, (first, second) in enumerate(edges):
+                if first in corner_set and second in corner_set and edge_count:
+                    node_ids = tuple(sorted(ids[edge_start + edge_index * edge_count:
+                                                edge_start + (edge_index + 1) * edge_count]))
+                    edge_associations.append((tuple(sorted((ids[first], ids[second]))), node_ids))
+            interior = ()
+            if element_type == 29:
+                interior = (ids[16 + face_index],)
+            elif element_type == 12:
+                interior = (ids[20 + face_index],)
+            elif element_type == 13 and face_index >= 2:
+                interior = (ids[15 + face_index - 2],)
+            result.append((corner_ids, tuple(sorted(edge_associations)), tuple(sorted(interior))))
+        return result
+
+    face_association_owners: dict[tuple[int, ...], list[tuple[tuple[Any, ...], int]]] = {}
+    for element_id, payload in volume_records:
+        for corner_key, edge_map, interior_nodes in _volume_face_associations(payload):
+            face_association_owners.setdefault(corner_key, []).append(
+                ((edge_map, interior_nodes), element_id)
+            )
+    high_order_face_conformity_errors = 0
+    for owners in face_association_owners.values():
+        for index, (signature, _) in enumerate(owners):
+            for other_signature, _ in owners[index + 1:]:
+                # Linear/high-order interfaces are intentionally kept separate
+                # by the complete-node incidence key above.
+                if signature != other_signature and (
+                    len(signature[0]) == len(other_signature[0])
+                    and len(signature[1]) == len(other_signature[1])
+                ):
+                    high_order_face_conformity_errors += 1
+                    break
+    if high_order_face_conformity_errors:
+        issues.append(
+            f"Combined supported volume mesh has {high_order_face_conformity_errors} "
+            "high-order face(s) with inconsistent edge/face node associations"
+        )
     if mixed_volume_nonmanifold_faces:
         issues.append(
             f"Combined supported volume mesh has {mixed_volume_nonmanifold_faces} "
@@ -2021,6 +2096,7 @@ def validate_gmsh_msh_file(
         mixed_volume_boundary_face_count=mixed_volume_boundary_faces,
         mixed_volume_nonmanifold_face_count=mixed_volume_nonmanifold_faces,
         mixed_volume_connected_component_count=mixed_volume_components,
+        high_order_face_conformity_error_count=high_order_face_conformity_errors,
         orphan_node_count=len(orphan_node_ids),
         orphan_node_ids=orphan_node_ids[:100],
         duplicate_element_count=len(duplicate_element_ids),
