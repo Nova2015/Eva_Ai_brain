@@ -1579,9 +1579,7 @@ def test_gmsh_pyramid13_is_explicitly_reported_as_quality_unsupported(tmp_path):
     assert any("not quality-assessed" in warning for warning in result["warnings"])
 
 
-# TRI6 is connectivity-checked but quality-unavailable until its curved
-# surface mapping and sampled normal-reversal checks are implemented.
-def test_gmsh_tri6_is_explicitly_reported_as_quality_unsupported(tmp_path):
+def test_gmsh_tri6_quadratic_surface_jacobian_is_assessed(tmp_path):
     mesh = tmp_path / "tri6.msh"
     points = [
         (0, 0, 0), (1, 0, 0), (0, 1, 0),
@@ -1595,11 +1593,54 @@ def test_gmsh_tri6_is_explicitly_reported_as_quality_unsupported(tmp_path):
     result = domain_validation.validate_gmsh_msh_file(mesh)
 
     assert result["ok"] is True
-    assert result["quality_gate"] == "WARN"
-    assert result["element_type_counts"]["9"] == 1
-    assert result["quality_assessment"] == "connectivity_only"
-    assert result["quality_metrics_unavailable_element_types"] == [9]
-    assert any("not quality-assessed" in warning for warning in result["warnings"])
+    assert result["quality_gate"] == "PASS"
+    assert result["quality_assessment"] == "TRI6_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+    assert result["tri6_count"] == 1
+    assert result["min_tri6_surface_jacobian"] == pytest.approx(1.0)
+    assert result["min_tri6_scaled_jacobian"] == pytest.approx(1.0)
+    assert result["folded_tri6_count"] == 0
+    assert result["degenerate_tri6_count"] == 0
+
+
+def test_gmsh_tri6_degenerate_surface_is_rejected(tmp_path):
+    mesh = tmp_path / "tri6_degenerate.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (2, 0, 0),
+        (0.5, 0, 0), (1.5, 0, 0), (1, 0, 0),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 9, " ".join(str(index) for index in range(1, 7)))],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_tri6_count"] == 1
+    assert any("TRI6 element 1" in issue and "near-zero" in issue for issue in result["issues"])
+
+
+def test_gmsh_tri6_sampled_normal_reversal_is_rejected(tmp_path):
+    mesh = tmp_path / "tri6_folded.msh"
+    # Move the (0-1) midside node across the reference edge enough to make
+    # the quadratic mapping's signed normal change sign over the sample set.
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0),
+        (0.5, 1.0, 0), (0.5, 0.5, 0), (0, 0.5, 0),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 9, " ".join(str(index) for index in range(1, 7)))],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["folded_tri6_count"] == 1
+    assert any("normal reversal" in issue for issue in result["issues"])
 
 
 # PRISM15 is connectivity-checked but quality-unavailable until its
