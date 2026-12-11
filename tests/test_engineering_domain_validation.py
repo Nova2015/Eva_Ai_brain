@@ -1579,6 +1579,32 @@ def test_gmsh_pyramid13_is_explicitly_reported_as_quality_unsupported(tmp_path):
     assert any("not quality-assessed" in warning for warning in result["warnings"])
 
 
+# PRISM15 is connectivity-checked but quality-unavailable until its
+# Gmsh serendipity-prism mapping is independently verified.
+def test_gmsh_prism15_is_explicitly_reported_as_quality_unsupported(tmp_path):
+    mesh = tmp_path / "prism15.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0),
+        (0, 0, 1), (1, 0, 1), (0, 1, 1),
+        (0.5, 0, 0), (0, 0, 0.5), (0, 0.5, 0),
+        (0.5, 0.5, 0), (1, 0, 0.5), (0, 1, 0.5),
+        (0.5, 0, 1), (0, 0.5, 1), (0.5, 0.5, 1),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 18, " ".join(str(index) for index in range(1, 16)))],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["element_type_counts"]["18"] == 1
+    assert result["quality_assessment"] == "connectivity_only"
+    assert result["quality_metrics_unavailable_element_types"] == [18]
+    assert any("not quality-assessed" in warning for warning in result["warnings"])
+
+
 # PYRAMID14 includes the quadrilateral base-face center; quality remains
 # unsupported until its Gmsh reference mapping is independently verified.
 def test_gmsh_pyramid14_is_explicitly_reported_as_quality_unsupported(tmp_path):
