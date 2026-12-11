@@ -660,3 +660,98 @@ def test_gmsh_quadrilateral_surface_is_not_marked_quality_pass(tmp_path):
     assert result["quality_gate"] == "WARN"
     assert result["quality_metrics_unavailable_element_types"] == [3]
     assert result["quality_assessment"] == "connectivity_only"
+
+
+def _write_gmsh_mesh(path, points, elements):
+    node_rows = "\\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    element_rows = "\\n".join(
+        f"{element_id} {element_type} 2 1 1 {connectivity}"
+        for element_id, element_type, connectivity in elements
+    )
+    path.write_text(
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
+        f"$Elements\\n{len(elements)}\\n{element_rows}\\n$EndElements\\n",
+        encoding="utf-8",
+    )
+
+
+def test_gmsh_topology_reports_surface_boundaries_components_and_orphan_nodes(tmp_path):
+    mesh = tmp_path / "surface-topology.msh"
+    _write_gmsh_mesh(
+        mesh,
+        [
+            (0, 0, 0), (1, 0, 0), (0, 1, 0),
+            (3, 0, 0), (4, 0, 0), (3, 1, 0),
+            (8, 8, 8),
+        ],
+        [(1, 2, "1 2 3"), (2, 2, "4 5 6")],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["orphan_node_count"] == 1
+    assert result["orphan_node_ids"] == [7]
+    assert result["triangle_surface_boundary_edge_count"] == 6
+    assert result["triangle_surface_connected_component_count"] == 2
+
+
+def test_gmsh_topology_rejects_duplicate_surface_elements(tmp_path):
+    mesh = tmp_path / "duplicate-triangles.msh"
+    _write_gmsh_mesh(
+        mesh,
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0)],
+        [(1, 2, "1 2 3"), (2, 2, "3 2 1")],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["duplicate_element_count"] == 1
+    assert result["duplicate_element_ids"] == [2]
+
+
+def test_gmsh_topology_rejects_nonmanifold_triangle_edge(tmp_path):
+    mesh = tmp_path / "nonmanifold-surface.msh"
+    _write_gmsh_mesh(
+        mesh,
+        [
+            (0, 0, 0), (1, 0, 0), (0, 1, 0),
+            (0, -1, 0), (0, 0, 1),
+        ],
+        [
+            (1, 2, "1 2 3"),
+            (2, 2, "2 1 4"),
+            (3, 2, "1 2 5"),
+        ],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["triangle_surface_nonmanifold_edge_count"] == 1
+    assert result["triangle_surface_connected_component_count"] == 1
+
+
+def test_gmsh_topology_counts_shared_tetra_faces_and_components(tmp_path):
+    mesh = tmp_path / "two-tetrahedra.msh"
+    _write_gmsh_mesh(
+        mesh,
+        [
+            (0, 0, 0), (1, 0, 0), (0, 1, 0),
+            (0, 0, 1), (0, 0, -1),
+        ],
+        [(1, 4, "1 2 3 4"), (2, 4, "1 3 2 5")],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["tetra_volume_boundary_face_count"] == 6
+    assert result["tetra_volume_nonmanifold_face_count"] == 0
+    assert result["tetra_volume_connected_component_count"] == 1
