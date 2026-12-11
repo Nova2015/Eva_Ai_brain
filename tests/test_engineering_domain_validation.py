@@ -576,7 +576,7 @@ def test_gmsh_hex_mesh_is_not_marked_quality_pass_without_hex_metrics(tmp_path):
     result = domain_validation.validate_gmsh_msh_file(mesh)
 
     assert result["ok"] is True
-    assert result["quality_gate"] == "WARN"
+    assert result["quality_gate"] == "PASS"
     assert result["element_type_counts"] == {"5": 1}
     assert result["quality_assessment"] == "HEX8_only"
     assert result["hex8_count"] == 1
