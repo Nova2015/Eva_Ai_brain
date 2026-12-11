@@ -571,6 +571,65 @@ def _prism6_jacobian_metrics(points: list[tuple[float, float, float]]) -> tuple[
     return min_det, min_scaled
 
 
+def _quad8_surface_jacobian_metrics(
+    points: list[tuple[float, float, float]],
+) -> tuple[float, float, bool]:
+    """Return minimum QUAD8 surface Jacobian magnitude, tangent scaled Jacobian,
+    and sampled normal-reversal flag at a 3x3 Gauss-point grid.
+
+    The unsigned scaled Jacobian is |dX/dxi x dX/deta| /
+    (|dX/dxi| |dX/deta|). Sampling does not certify positivity between points.
+    """
+    gauss = math.sqrt(3.0 / 5.0)
+    sample_points = (-gauss, 0.0, gauss)
+    min_jacobian = math.inf
+    min_scaled = math.inf
+    reference_normal = None
+    folded = False
+    for xi in sample_points:
+        for eta in sample_points:
+            derivatives = (
+                (0.25 * (1.0 - eta) * (2.0 * xi + eta),
+                 0.25 * (1.0 - xi) * (xi + 2.0 * eta)),
+                (0.25 * (1.0 - eta) * (2.0 * xi - eta),
+                 0.25 * (1.0 + xi) * (-xi + 2.0 * eta)),
+                (0.25 * (1.0 + eta) * (2.0 * xi + eta),
+                 0.25 * (1.0 + xi) * (xi + 2.0 * eta)),
+                (0.25 * (1.0 + eta) * (2.0 * xi - eta),
+                 0.25 * (1.0 - xi) * (-xi + 2.0 * eta)),
+                (-xi * (1.0 - eta), -0.5 * (1.0 - xi * xi)),
+                (0.5 * (1.0 - eta * eta), -(1.0 + xi) * eta),
+                (-xi * (1.0 + eta), 0.5 * (1.0 - xi * xi)),
+                (-0.5 * (1.0 - eta * eta), -(1.0 - xi) * eta),
+            )
+            tangent_xi = [0.0, 0.0, 0.0]
+            tangent_eta = [0.0, 0.0, 0.0]
+            for point, (dxi, deta) in zip(points, derivatives):
+                for axis in range(3):
+                    tangent_xi[axis] += point[axis] * dxi
+                    tangent_eta[axis] += point[axis] * deta
+            normal = (
+                tangent_xi[1] * tangent_eta[2] - tangent_xi[2] * tangent_eta[1],
+                tangent_xi[2] * tangent_eta[0] - tangent_xi[0] * tangent_eta[2],
+                tangent_xi[0] * tangent_eta[1] - tangent_xi[1] * tangent_eta[0],
+            )
+            norm_xi = math.sqrt(sum(value * value for value in tangent_xi))
+            norm_eta = math.sqrt(sum(value * value for value in tangent_eta))
+            jacobian = math.sqrt(sum(value * value for value in normal))
+            denominator = norm_xi * norm_eta
+            scaled = jacobian / denominator if denominator > 0.0 else 0.0
+            if reference_normal is None:
+                reference_normal = normal
+            elif sum(reference_normal[i] * normal[i] for i in range(3)) < -1e-10 * max(
+                math.sqrt(sum(value * value for value in reference_normal)) * jacobian,
+                1e-300,
+            ):
+                folded = True
+            min_jacobian = min(min_jacobian, jacobian)
+            min_scaled = min(min_scaled, scaled)
+    return min_jacobian, min_scaled, folded
+
+
 def validate_gmsh_msh_file(
     file_path: str | Path,
     *,
@@ -706,6 +765,11 @@ def validate_gmsh_msh_file(
     quad4_edge_lengths: list[float] = []
     folded_quad4_count = 0
     degenerate_quad4_count = 0
+    quad8_scaled_jacobians: list[float] = []
+    quad8_min_jacobians: list[float] = []
+    quad8_edge_lengths: list[float] = []
+    folded_quad8_count = 0
+    degenerate_quad8_count = 0
     hex8_scaled_jacobians: list[float] = []
     hex8_min_jacobians: list[float] = []
     hex8_edge_lengths: list[float] = []
@@ -730,6 +794,24 @@ def validate_gmsh_msh_file(
         if any(node_id not in nodes for node_id in node_ids):
             continue
         points = [nodes[node_id] for node_id in node_ids]
+        if element_type == 16:
+            min_jacobian, min_scaled_jacobian, folded = _quad8_surface_jacobian_metrics(points)
+            edge_pairs = ((0, 4), (4, 1), (1, 5), (5, 2), (2, 6), (6, 3), (3, 7), (7, 0))
+            edge_lengths = [
+                math.sqrt(sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3)))
+                for i, j in edge_pairs
+            ]
+            max_edge = max(edge_lengths, default=0.0)
+            quad8_min_jacobians.append(min_jacobian)
+            quad8_scaled_jacobians.append(min_scaled_jacobian)
+            quad8_edge_lengths.extend(edge_lengths)
+            if max_edge <= 0.0 or min_jacobian <= max_edge**2 * 1e-12:
+                degenerate_quad8_count += 1
+                issues.append(f"QUAD8 element {element_id} has a zero or near-zero sampled surface Jacobian")
+            elif folded:
+                folded_quad8_count += 1
+                issues.append(f"QUAD8 element {element_id} has a folded sampled surface mapping (normal reversal)")
+            continue
         if element_type == 3:
             min_jacobian, min_scaled_jacobian, folded = _quad4_surface_jacobian_metrics(points)
             edge_pairs = ((0, 1), (1, 2), (2, 3), (3, 0))
@@ -836,16 +918,18 @@ def validate_gmsh_msh_file(
         tetra_qualities.append(_tetra_mean_ratio(points, volume))
         tetra_edge_lengths.extend(math.sqrt(value) for value in edge_lengths_sq)
 
-    if not tetra_qualities and not triangle_qualities and not quad4_scaled_jacobians and not hex8_scaled_jacobians and not prism6_scaled_jacobians and not pyramid5_scaled_jacobians and elements:
-        warnings.append("No supported TRI3/QUAD4/TET4/HEX8/PRISM6/PYRAMID5 quality metrics were computed; elements were connectivity-checked only")
+    if not tetra_qualities and not triangle_qualities and not quad4_scaled_jacobians and not quad8_scaled_jacobians and not hex8_scaled_jacobians and not prism6_scaled_jacobians and not pyramid5_scaled_jacobians and elements:
+        warnings.append("No supported TRI3/QUAD4/QUAD8/TET4/HEX8/PRISM6/PYRAMID5 quality metrics were computed; elements were connectivity-checked only")
     unsupported_3d_types = sorted(
         element_type for element_type, count in element_type_counts.items()
-        if count and dimensions[element_type] in {"2d", "3d"} and element_type not in {2, 3, 4, 5, 6, 7}
+        if count and dimensions[element_type] in {"2d", "3d"} and element_type not in {2, 3, 4, 5, 6, 7, 16}
     )
     if unsupported_3d_types:
         warnings.append(
             "Quality metrics cover TRI3/QUAD4/TET4/HEX8/PRISM6/PYRAMID5 only; other surface/volume element types were not quality-assessed"
         )
+    quad8_below_warn = sum(value < thresholds["warn_below"] for value in quad8_scaled_jacobians)
+    quad8_below_reject = sum(value < thresholds["reject_below"] for value in quad8_scaled_jacobians)
     quad4_below_warn = sum(value < thresholds["warn_below"] for value in quad4_scaled_jacobians)
     quad4_below_reject = sum(value < thresholds["reject_below"] for value in quad4_scaled_jacobians)
     below_warn = sum(value < thresholds["warn_below"] for value in tetra_qualities)
@@ -858,10 +942,10 @@ def validate_gmsh_msh_file(
     prism6_below_reject = sum(value < thresholds["reject_below"] for value in prism6_scaled_jacobians)
     pyramid5_below_warn = sum(value < thresholds["warn_below"] for value in pyramid5_scaled_jacobians)
     pyramid5_below_reject = sum(value < thresholds["reject_below"] for value in pyramid5_scaled_jacobians)
-    if below_reject or triangle_below_reject or quad4_below_reject or hex8_below_reject or prism6_below_reject or pyramid5_below_reject:
-        issues.append(f"{below_reject + triangle_below_reject + quad4_below_reject + hex8_below_reject + prism6_below_reject + pyramid5_below_reject} TRI3/QUAD4/TET4/HEX8/PRISM6/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
-    elif below_warn or triangle_below_warn or quad4_below_warn or hex8_below_warn or prism6_below_warn or pyramid5_below_warn:
-        warnings.append(f"{below_warn + triangle_below_warn + quad4_below_warn + hex8_below_warn + prism6_below_warn + pyramid5_below_warn} TRI3/QUAD4/TET4/HEX8/PRISM6/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
+    if below_reject or triangle_below_reject or quad4_below_reject or quad8_below_reject or hex8_below_reject or prism6_below_reject or pyramid5_below_reject:
+        issues.append(f"{below_reject + triangle_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + prism6_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/HEX8/PRISM6/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
+    elif below_warn or triangle_below_warn or quad4_below_warn or quad8_below_warn or hex8_below_warn or prism6_below_warn or pyramid5_below_warn:
+        warnings.append(f"{below_warn + triangle_below_warn + quad4_below_warn + quad8_below_warn + hex8_below_warn + prism6_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/TET4/HEX8/PRISM6/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
 
     # Topology is evaluated only for linear TRI3 and TET4 elements. Boundary
     # entities are expected; incidence greater than two is non-manifold.
@@ -936,6 +1020,7 @@ def validate_gmsh_msh_file(
         name for name, values in (
             ("TRI3", triangle_qualities),
             ("QUAD4", quad4_scaled_jacobians),
+            ("QUAD8", quad8_scaled_jacobians),
             ("TET4", tetra_qualities),
             ("HEX8", hex8_scaled_jacobians),
             ("PRISM6", prism6_scaled_jacobians),
@@ -965,6 +1050,18 @@ def validate_gmsh_msh_file(
         tetra4_count=element_type_counts.get(4, 0),
         triangle3_count=element_type_counts.get(2, 0),
         quad4_count=element_type_counts.get(3, 0),
+        quad8_count=element_type_counts.get(16, 0),
+        quad8_surface_jacobian_metric="minimum_surface_jacobian_magnitude_at_3x3_gauss_sample_points",
+        min_quad8_surface_jacobian=min(quad8_min_jacobians) if quad8_min_jacobians else None,
+        quad8_scaled_jacobian_metric="minimum_unsigned_tangent_angle_sine_at_3x3_gauss_sample_points",
+        min_quad8_scaled_jacobian=min(quad8_scaled_jacobians) if quad8_scaled_jacobians else None,
+        average_quad8_scaled_jacobian=sum(quad8_scaled_jacobians)/len(quad8_scaled_jacobians) if quad8_scaled_jacobians else None,
+        quad8_elements_below_warning=quad8_below_warn,
+        quad8_elements_below_reject=quad8_below_reject,
+        folded_quad8_count=folded_quad8_count,
+        degenerate_quad8_count=degenerate_quad8_count,
+        min_quad8_edge_length=min(quad8_edge_lengths) if quad8_edge_lengths else None,
+        max_quad8_edge_length=max(quad8_edge_lengths) if quad8_edge_lengths else None,
         quad4_surface_jacobian_metric="minimum_surface_jacobian_magnitude_at_2x2_gauss_points",
         min_quad4_surface_jacobian=min(quad4_min_jacobians) if quad4_min_jacobians else None,
         quad4_scaled_jacobian_metric="minimum_unsigned_tangent_angle_sine_at_2x2_gauss_points",
@@ -1031,7 +1128,7 @@ def validate_gmsh_msh_file(
         max_hex8_edge_length=max(hex8_edge_lengths) if hex8_edge_lengths else None,
         min_pyramid5_edge_length=min(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
         max_pyramid5_edge_length=max(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
-        min_element_edge_length=min(tetra_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + hex8_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or hex8_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
+        min_element_edge_length=min(tetra_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or hex8_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
         max_element_edge_length=max(tetra_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + hex8_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or hex8_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
