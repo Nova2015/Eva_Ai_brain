@@ -1292,17 +1292,17 @@ def test_gmsh_quality_assessment_includes_hex20_in_mixed_volume_mesh(tmp_path):
 
 # TET20 cubic tetrahedral quality validation (Gmsh element type 29).
 def _write_gmsh_tet20(path, points, connectivity=None):
-    node_rows = "\\n".join(
+    node_rows = "\n".join(
         f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
     )
     if connectivity is None:
         connectivity = " ".join(str(index) for index in range(1, 21))
     path.write_text(
-        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
-        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
-        "$Elements\\n1\\n"
-        f"1 29 2 1 1 {connectivity}\\n"
-        "$EndElements\\n",
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        f"1 29 2 1 1 {connectivity}\n"
+        "$EndElements\n",
         encoding="utf-8",
     )
 
