@@ -598,3 +598,65 @@ def test_gmsh_tet4_mean_ratio_is_one_for_regular_tetrahedron(tmp_path):
 
     assert result["quality_gate"] == "PASS"
     assert result["min_tetra_mean_ratio"] == pytest.approx(1.0, abs=1e-12)
+
+
+def _write_gmsh_tri3(path, points, connectivity="1 2 3"):
+    node_rows = "\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    path.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        f"1 2 2 1 1 {connectivity}\n"
+        "$EndElements\n",
+        encoding="utf-8",
+    )
+
+
+def test_gmsh_tri3_quality_gate_reports_surface_metrics(tmp_path):
+    mesh = tmp_path / "equilateral-triangle.msh"
+    _write_gmsh_tri3(
+        mesh,
+        [(0, 0, 0), (1, 0, 0), (0.5, math.sqrt(3.0) / 2.0, 0)],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["triangle3_count"] == 1
+    assert result["min_triangle_mean_ratio"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "TRI3_only"
+
+
+def test_gmsh_tri3_quality_gate_rejects_degenerate_surface_triangle(tmp_path):
+    mesh = tmp_path / "flat-line-triangle.msh"
+    _write_gmsh_tri3(mesh, [(0, 0, 0), (1, 0, 0), (2, 0, 0)])
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_triangle_count"] == 1
+
+
+def test_gmsh_quadrilateral_surface_is_not_marked_quality_pass(tmp_path):
+    mesh = tmp_path / "quad-surface.msh"
+    points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    node_rows = "\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    mesh.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n4\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n1 3 2 1 1 1 2 3 4\n$EndElements\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["quality_metrics_unavailable_element_types"] == [3]
+    assert result["quality_assessment"] == "connectivity_only"
