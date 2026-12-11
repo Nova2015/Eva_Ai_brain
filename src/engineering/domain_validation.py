@@ -528,6 +528,88 @@ def _tet10_jacobian_metrics(
     return min_det, min_scaled
 
 
+
+def _tet20_jacobian_metrics(
+    points: list[tuple[float, float, float]],
+) -> tuple[float, float]:
+    """Return sampled minimum TET20 determinant and signed scaled Jacobian.
+
+    Uses cubic Lagrange tetrahedral shape functions and a barycentric
+    degree-4 lattice of sample points. Sampling is diagnostic and does not
+    certify Jacobian positivity between sample locations.
+    """
+    # Gmsh TET20: corners; two nodes per edge in directed edge order;
+    # then one interior node on each face in Gmsh face order.
+    edge_specs = (
+        (0, 1), (1, 2), (2, 0), (3, 0), (3, 2), (3, 1),
+    )
+    face_specs = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (3, 1, 2))
+    d_lambda = ((-1.0, -1.0, -1.0), (1.0, 0.0, 0.0),
+                (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    samples = []
+    for i in range(5):
+        for j in range(5 - i):
+            for k in range(5 - i - j):
+                l = 4 - i - j - k
+                samples.append((i / 4.0, j / 4.0, k / 4.0, l / 4.0))
+    min_det = math.inf
+    min_scaled = math.inf
+    for lam in samples:
+        derivs = []
+        # Four cubic corner functions: 0.5*l*(3*l-1)*(3*l-2).
+        for index, value in enumerate(lam):
+            factor = 13.5 * value * value - 9.0 * value + 1.0
+            derivs.append(tuple(factor * d_lambda[index][axis] for axis in range(3)))
+        # Two cubic nodes on each directed edge, at 1/3 and 2/3.
+        for first, second in edge_specs:
+            li, lj = lam[first], lam[second]
+            # First node is 2/3 from first corner; second is 2/3 from second.
+            deriv_first = [0.0, 0.0, 0.0]
+            deriv_second = [0.0, 0.0, 0.0]
+            for axis in range(3):
+                deriv_first[axis] = 4.5 * (
+                    d_lambda[first][axis] * lj * (6.0 * li - 1.0)
+                    + d_lambda[second][axis] * li * (3.0 * li - 1.0)
+                )
+                deriv_second[axis] = 4.5 * (
+                    d_lambda[second][axis] * li * (6.0 * lj - 1.0)
+                    + d_lambda[first][axis] * lj * (3.0 * lj - 1.0)
+                )
+            derivs.extend((tuple(deriv_first), tuple(deriv_second)))
+        # Cubic face-interior functions: 27*l_i*l_j*l_k.
+        for first, second, third in face_specs:
+            derivs.append(tuple(
+                27.0 * (
+                    d_lambda[first][axis] * lam[second] * lam[third]
+                    + lam[first] * d_lambda[second][axis] * lam[third]
+                    + lam[first] * lam[second] * d_lambda[third][axis]
+                )
+                for axis in range(3)
+            ))
+        columns = [[0.0, 0.0, 0.0] for _ in range(3)]
+        for node_index, deriv in enumerate(derivs):
+            for param_axis in range(3):
+                for coord_axis in range(3):
+                    columns[param_axis][coord_axis] += (
+                        points[node_index][coord_axis] * deriv[param_axis]
+                    )
+        first, second, third = columns
+        cross = (
+            second[1] * third[2] - second[2] * third[1],
+            second[2] * third[0] - second[0] * third[2],
+            second[0] * third[1] - second[1] * third[0],
+        )
+        determinant = sum(first[axis] * cross[axis] for axis in range(3))
+        denominator = math.prod(
+            math.sqrt(sum(value * value for value in column))
+            for column in columns
+        )
+        scaled = determinant / denominator if denominator > 0.0 else 0.0
+        min_det = min(min_det, determinant)
+        min_scaled = min(min_scaled, scaled)
+    return min_det, min_scaled
+
+
 def _hex8_jacobian_metrics(points: list[tuple[float, float, float]]) -> tuple[float, float]:
     """Return minimum 2x2x2 Gauss-point Jacobian determinant and scaled Jacobian."""
     signs = ((-1.,-1.,-1.),(1.,-1.,-1.),(1.,1.,-1.),(-1.,1.,-1.),
@@ -857,7 +939,7 @@ def validate_gmsh_msh_file(
             raise ValueError("element section is shorter than its declared count")
         element_node_counts = {
             1: 2, 2: 3, 3: 4, 4: 4, 5: 8, 6: 6, 7: 5, 8: 3,
-            9: 6, 10: 9, 11: 10, 12: 27, 13: 18, 14: 14, 15: 1,
+            9: 6, 10: 9, 11: 10, 12: 27, 29: 20, 13: 18, 14: 14, 15: 1,
             16: 8, 17: 20, 18: 15, 19: 13,
         }
         for raw in element_rows:
@@ -897,7 +979,7 @@ def validate_gmsh_msh_file(
     dimensions = {
         1: "1d", 8: "1d",
         2: "2d", 3: "2d", 9: "2d", 10: "2d", 16: "2d",
-        4: "3d", 5: "3d", 6: "3d", 7: "3d", 11: "3d",
+        4: "3d", 5: "3d", 6: "3d", 7: "3d", 11: "3d", 29: "3d",
         12: "3d", 13: "3d", 14: "3d", 17: "3d", 18: "3d", 19: "3d",
         15: "0d",
     }
@@ -928,6 +1010,11 @@ def validate_gmsh_msh_file(
     tet10_edge_lengths: list[float] = []
     inverted_tet10_count = 0
     degenerate_tet10_count = 0
+    tet20_scaled_jacobians: list[float] = []
+    tet20_min_jacobians: list[float] = []
+    tet20_edge_lengths: list[float] = []
+    inverted_tet20_count = 0
+    degenerate_tet20_count = 0
     inverted_hex20_count = 0
     degenerate_hex20_count = 0
     prism6_scaled_jacobians: list[float] = []
@@ -1061,6 +1148,31 @@ def validate_gmsh_msh_file(
                     degenerate_tet10_count += 1
                     issues.append(f"TET10 element {element_id} has a zero or near-zero sampled Jacobian determinant")
             continue
+
+        if element_type == 29:
+            min_jacobian, min_scaled_jacobian = _tet20_jacobian_metrics(points)
+            edge_specs = ((0,1),(1,2),(2,0),(3,0),(3,2),(3,1))
+            edge_pairs = []
+            for first, second in edge_specs:
+                edge_pairs.extend(((first, 4 + 2 * edge_specs.index((first, second))),
+                                   (4 + 2 * edge_specs.index((first, second)), 5 + 2 * edge_specs.index((first, second))),
+                                   (5 + 2 * edge_specs.index((first, second)), second)))
+            edge_lengths = [
+                math.sqrt(sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3)))
+                for i, j in edge_pairs
+            ]
+            max_edge = max(edge_lengths, default=0.0)
+            tet20_min_jacobians.append(min_jacobian)
+            tet20_scaled_jacobians.append(min_scaled_jacobian)
+            tet20_edge_lengths.extend(edge_lengths)
+            if max_edge <= 0.0 or min_jacobian <= max_edge**3 * 1e-12:
+                if min_jacobian < -max_edge**3 * 1e-12:
+                    inverted_tet20_count += 1
+                    issues.append(f"TET20 element {element_id} has a negative sampled Jacobian determinant")
+                else:
+                    degenerate_tet20_count += 1
+                    issues.append(f"TET20 element {element_id} has a zero or near-zero sampled Jacobian determinant")
+            continue
         if element_type == 17:
             min_jacobian, min_scaled_jacobian = _hex20_jacobian_metrics(points)
             edge_pairs = (
@@ -1145,14 +1257,16 @@ def validate_gmsh_msh_file(
     hex20_below_reject = sum(value < thresholds["reject_below"] for value in hex20_scaled_jacobians)
     tet10_below_warn = sum(value < thresholds["warn_below"] for value in tet10_scaled_jacobians)
     tet10_below_reject = sum(value < thresholds["reject_below"] for value in tet10_scaled_jacobians)
+    tet20_below_warn = sum(value < thresholds["warn_below"] for value in tet20_scaled_jacobians)
+    tet20_below_reject = sum(value < thresholds["reject_below"] for value in tet20_scaled_jacobians)
     prism6_below_warn = sum(value < thresholds["warn_below"] for value in prism6_scaled_jacobians)
     prism6_below_reject = sum(value < thresholds["reject_below"] for value in prism6_scaled_jacobians)
     pyramid5_below_warn = sum(value < thresholds["warn_below"] for value in pyramid5_scaled_jacobians)
     pyramid5_below_reject = sum(value < thresholds["reject_below"] for value in pyramid5_scaled_jacobians)
-    if below_reject or triangle_below_reject or quad4_below_reject or quad8_below_reject or hex8_below_reject or hex20_below_reject or tet10_below_reject or prism6_below_reject or pyramid5_below_reject:
-        issues.append(f"{below_reject + triangle_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + tet10_below_reject + prism6_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/TET10/HEX8/HEX20/PRISM6/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
-    elif below_warn or triangle_below_warn or quad4_below_warn or quad8_below_warn or hex8_below_warn or hex20_below_warn or tet10_below_warn or prism6_below_warn or pyramid5_below_warn:
-        warnings.append(f"{below_warn + triangle_below_warn + quad4_below_warn + quad8_below_warn + hex8_below_warn + hex20_below_warn + tet10_below_warn + prism6_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/TET4/HEX8/HEX20/PRISM6/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
+    if below_reject or triangle_below_reject or quad4_below_reject or quad8_below_reject or hex8_below_reject or hex20_below_reject or tet10_below_reject or tet20_below_reject or prism6_below_reject or pyramid5_below_reject:
+        issues.append(f"{below_reject + triangle_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + tet10_below_reject + tet20_below_reject + prism6_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/TET10/HEX8/HEX20/PRISM6/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
+    elif below_warn or triangle_below_warn or quad4_below_warn or quad8_below_warn or hex8_below_warn or hex20_below_warn or tet10_below_warn or tet20_below_warn or prism6_below_warn or pyramid5_below_warn:
+        warnings.append(f"{below_warn + triangle_below_warn + quad4_below_warn + quad8_below_warn + hex8_below_warn + hex20_below_warn + tet10_below_warn + tet20_below_warn + prism6_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/TET4/HEX8/HEX20/PRISM6/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
 
     # Topology is evaluated only for linear TRI3 and TET4 elements. Boundary
     # entities are expected; incidence greater than two is non-manifold.
@@ -1230,6 +1344,7 @@ def validate_gmsh_msh_file(
             ("QUAD8", quad8_scaled_jacobians),
             ("TET4", tetra_qualities),
             ("TET10", tet10_scaled_jacobians),
+            ("TET20", tet20_scaled_jacobians),
             ("HEX8", hex8_scaled_jacobians),
             ("HEX20", hex20_scaled_jacobians),
             ("PRISM6", prism6_scaled_jacobians),
@@ -1336,6 +1451,18 @@ def validate_gmsh_msh_file(
         max_triangle_edge_length=max(triangle_edge_lengths) if triangle_edge_lengths else None,
         tetra_quality_metric="mean_ratio_0_to_1",
         tet10_count=element_type_counts.get(11, 0),
+        tet20_count=element_type_counts.get(29, 0),
+        tet20_jacobian_metric="minimum_determinant_at_degree4_barycentric_lattice_sample_points",
+        min_tet20_jacobian_determinant=min(tet20_min_jacobians) if tet20_min_jacobians else None,
+        tet20_scaled_jacobian_metric="minimum_signed_scaled_jacobian_at_degree4_barycentric_lattice_sample_points",
+        min_tet20_scaled_jacobian=min(tet20_scaled_jacobians) if tet20_scaled_jacobians else None,
+        average_tet20_scaled_jacobian=sum(tet20_scaled_jacobians) / len(tet20_scaled_jacobians) if tet20_scaled_jacobians else None,
+        tet20_elements_below_warning=tet20_below_warn,
+        tet20_elements_below_reject=tet20_below_reject,
+        inverted_tet20_count=inverted_tet20_count,
+        degenerate_tet20_count=degenerate_tet20_count,
+        min_tet20_edge_length=min(tet20_edge_lengths) if tet20_edge_lengths else None,
+        max_tet20_edge_length=max(tet20_edge_lengths) if tet20_edge_lengths else None,
         tet10_jacobian_metric="minimum_determinant_at_four_degree2_tetra_quadrature_samples",
         min_tet10_jacobian_determinant=min(tet10_min_jacobians) if tet10_min_jacobians else None,
         tet10_scaled_jacobian_metric="minimum_signed_scaled_jacobian_at_four_degree2_tetra_quadrature_samples",
@@ -1361,7 +1488,7 @@ def validate_gmsh_msh_file(
         max_hex8_edge_length=max(hex8_edge_lengths) if hex8_edge_lengths else None,
         min_pyramid5_edge_length=min(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
         max_pyramid5_edge_length=max(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
-        min_element_edge_length=min(tetra_edge_lengths + tet10_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
+        min_element_edge_length=min(tetra_edge_lengths + tet10_edge_lengths + tet20_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or tet20_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
         max_element_edge_length=max(tetra_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
