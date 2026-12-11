@@ -1008,3 +1008,77 @@ def test_gmsh_quality_assessment_includes_pyramid5_in_mixed_mesh(tmp_path):
     assert result["quality_assessment"] == "TET4_PYRAMID5"
     assert result["quality_metrics_unavailable_element_types"] == []
 
+
+
+# QUAD4 surface quality validation (Gmsh element type 3).
+def _write_gmsh_quad4(path, points, connectivity="1 2 3 4"):
+    node_rows = "\\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    path.write_text(
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
+        "$Elements\\n1\\n"
+        f"1 3 2 1 1 {connectivity}\\n"
+        "$EndElements\\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_quad4_points():
+    return [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+
+
+def test_gmsh_quad4_quality_reports_surface_jacobian_and_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "unit-quad.msh"
+    _write_gmsh_quad4(mesh, _unit_quad4_points())
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quad4_count"] == 1
+    assert result["min_quad4_surface_jacobian"] == pytest.approx(0.25, abs=1e-12)
+    assert result["min_quad4_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "QUAD4_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_quad4_quality_rejects_degenerate_surface_mapping(tmp_path):
+    mesh = tmp_path / "flat-line-quad.msh"
+    _write_gmsh_quad4(mesh, [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)])
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_quad4_count"] == 1
+
+
+def test_gmsh_quad4_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "skewed-quad-warning.msh"
+    _write_gmsh_quad4(mesh, [(0, 0, 0), (1, 0, 0), (2, 0.1, 0), (1, 0.1, 0)])
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 0.2, "reject_below": 0.01}
+    )
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["min_quad4_scaled_jacobian"] < 0.2
+    assert result["quad4_elements_below_warning"] == 1
+
+
+def test_gmsh_quad4_quality_rejects_folded_bilinear_mapping(tmp_path):
+    mesh = tmp_path / "folded-quad.msh"
+    _write_gmsh_quad4(mesh, [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)])
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["folded_quad4_count"] == 1
+    assert any("folded surface mapping" in issue for issue in result["issues"])
+
+
+def test_gmsh_quality_assessment_includes_quad4_in_mixed_surface_mesh(tmp_path):
+    mesh = tmp_path / "mixed-tri-quad.msh"
+    points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0)]
+    _write_gmsh_mesh(mesh, points, [(1, 2, "1 2 3"), (2, 3, "4 5 6 7")])
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quality_assessment"] == "TRI3_QUAD4"
+    assert result["quality_metrics_unavailable_element_types"] == []
