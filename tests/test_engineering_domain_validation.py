@@ -1182,6 +1182,64 @@ def test_gmsh_quality_assessment_includes_quad8_in_mixed_surface_mesh(tmp_path):
     assert result["quality_metrics_unavailable_element_types"] == []
 
 
+
+# HEX27 quadratic hexahedral quality validation (Gmsh element type 12).
+def _write_gmsh_hex27(path, points, connectivity=None):
+    node_rows="\n".join(f"{i} {x} {y} {z}" for i,(x,y,z) in enumerate(points,1))
+    if connectivity is None: connectivity=" ".join(str(i) for i in range(1,28))
+    path.write_text("$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"+f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"+"$Elements\n1\n"+f"1 12 2 1 1 {connectivity}\n$EndElements\n",encoding="utf-8")
+
+
+def _unit_hex27_points(offset=(0.0,0.0,0.0)):
+    refs=((-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1),
+    (0,-1,-1),(1,0,-1),(0,1,-1),(-1,0,-1),(0,-1,1),(1,0,1),(0,1,1),(-1,0,1),
+    (-1,-1,0),(1,-1,0),(1,1,0),(-1,1,0),(0,0,-1),(0,0,1),(0,-1,0),(1,0,0),(0,1,0),(-1,0,0),(0,0,0))
+    return [((x+1)/2+offset[0],(y+1)/2+offset[1],(z+1)/2+offset[2]) for x,y,z in refs]
+
+
+def test_gmsh_hex27_quality_reports_quadratic_tensor_jacobian_metrics(tmp_path):
+    mesh=tmp_path/"unit-hex27.msh"; _write_gmsh_hex27(mesh,_unit_hex27_points())
+    result=domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True and result["quality_gate"]=="PASS"
+    assert result["hex27_count"]==1
+    assert result["min_hex27_jacobian_determinant"]==pytest.approx(0.125,abs=1e-12)
+    assert result["min_hex27_scaled_jacobian"]==pytest.approx(1.0,abs=1e-12)
+    assert result["quality_assessment"]=="HEX27_only"
+    assert result["quality_metrics_unavailable_element_types"]==[]
+
+
+def test_gmsh_hex27_quality_rejects_inverted_mapping(tmp_path):
+    mesh=tmp_path/"inverted-hex27.msh"; _write_gmsh_hex27(mesh,[(-x,y,z) for x,y,z in _unit_hex27_points()])
+    result=domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False and result["quality_gate"]=="REJECT"
+    assert result["inverted_hex27_count"]==1 and result["min_hex27_jacobian_determinant"]<0.0
+
+
+def test_gmsh_hex27_quality_rejects_degenerate_mapping(tmp_path):
+    mesh=tmp_path/"flat-hex27.msh"; _write_gmsh_hex27(mesh,[(x,y,0.0) for x,y,_ in _unit_hex27_points()])
+    result=domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False and result["quality_gate"]=="REJECT"
+    assert result["degenerate_hex27_count"]==1
+
+
+def test_gmsh_hex27_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh=tmp_path/"warped-hex27-warning.msh"; points=_unit_hex27_points(); points[8]=(0.5,0.0,0.08)
+    _write_gmsh_hex27(mesh,points)
+    result=domain_validation.validate_gmsh_msh_file(mesh,quality_thresholds={"warn_below":1.0,"reject_below":0.1})
+    assert result["ok"] is True and result["quality_gate"]=="WARN"
+    assert result["min_hex27_scaled_jacobian"]<1.0 and result["hex27_elements_below_warning"]==1
+
+
+def test_gmsh_quality_assessment_includes_hex27_in_mixed_volume_mesh(tmp_path):
+    mesh=tmp_path/"mixed-tet4-hex27.msh"
+    points=[(0,0,0),(1,0,0),(0,1,0),(0,0,1),*_unit_hex27_points(offset=(3.0,0.0,0.0))]
+    _write_gmsh_mesh(mesh,points,[(1,4,"1 2 3 4"),(2,12," ".join(str(i) for i in range(5,32)))])
+    result=domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True and result["quality_gate"]=="PASS"
+    assert result["quality_assessment"]=="TET4_HEX27"
+    assert result["quality_metrics_unavailable_element_types"]==[]
+
+
 # HEX20 quadratic hexahedral quality validation (Gmsh element type 17).
 def _write_gmsh_hex20(path, points, connectivity=None):
     node_rows = "\n".join(
