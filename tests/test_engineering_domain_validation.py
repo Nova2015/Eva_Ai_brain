@@ -2213,9 +2213,10 @@ def _write_mixed_high_order_tet10_prism18(path):
 def _write_mixed_high_order_hex27_prism18(path):
     points = []
     coordinate_ids = {}
+    # Positive-orientation HEX27 occupying y >= 0.
     hex_corners = [
-        (0,0,0),(1,0,0),(1,-1,0),(0,-1,0),
-        (0,0,1),(1,0,1),(1,-1,1),(0,-1,1),
+        (0,0,0),(1,0,0),(1,1,0),(0,1,0),
+        (0,0,1),(1,0,1),(1,1,1),(0,1,1),
     ]
     hex_edges = (
         (0,1),(1,2),(2,3),(3,0),(4,5),(5,6),
@@ -2227,7 +2228,8 @@ def _write_mixed_high_order_hex27_prism18(path):
     )
     hexahedron = _append_high_order_element(points, coordinate_ids, 12, hex_corners, hex_edges, hex_faces)
 
-    prism_corners = [(0,0,0),(1,0,0),(0,1,0),(0,0,1),(1,0,1),(0,1,1)]
+    # Positive-orientation PRISM18 occupying y <= 0 and sharing y=0 face.
+    prism_corners = [(0,0,0),(0,-1,0),(1,0,0),(0,0,1),(0,-1,1),(1,0,1)]
     prism_edges = ((0,1),(1,2),(2,0),(3,4),(4,5),(5,3),(0,3),(1,4),(2,5))
     prism_faces = ((0,1,4,3),(1,2,5,4),(2,0,3,5))
     prism = _append_high_order_element(points, coordinate_ids, 13, prism_corners, prism_edges, prism_faces)
