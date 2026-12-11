@@ -428,15 +428,12 @@ def validate_gmsh_msh_file(
 
     path = Path(file_path)
     try:
-        file_size = path.stat().st_size
         if not path.is_file():
             raise OSError("not a regular file")
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-        sha256 = digest.hexdigest()
-        lines = path.read_text(encoding="utf-8").splitlines()
+        raw_bytes = path.read_bytes()
+        file_size = len(raw_bytes)
+        sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        lines = raw_bytes.decode("utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         return _result(False, "gmsh_msh", [f"Unable to read ASCII Gmsh mesh: {type(exc).__name__}"])
     try:
@@ -558,8 +555,8 @@ def validate_gmsh_msh_file(
         tetra_qualities.append(quality)
         tetra_edge_lengths.extend(math.sqrt(value) for value in edge_lengths_sq)
 
-    if dimension_counts["3d"] and not element_type_counts.get(4):
-        warnings.append("3D elements were connectivity-checked only; no supported quality metric was computed")
+    if not tetra_qualities and elements:
+        warnings.append("No supported TET4 quality metrics were computed; elements were connectivity-checked only")
     unsupported_3d_types = sorted(
         element_type for element_type, count in element_type_counts.items()
         if count and dimensions[element_type] == "3d" and element_type != 4
@@ -614,7 +611,6 @@ def validate_gmsh_msh_file(
         quality_metrics_unavailable_element_types=unsupported_3d_types,
         self_intersection="not_checked",
     )
-)
 
 def validate_gcode_file(
     file_path: str | Path, *, machine_start_requested: bool = False
