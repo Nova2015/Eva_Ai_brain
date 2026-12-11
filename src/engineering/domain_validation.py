@@ -618,7 +618,6 @@ def validate_gmsh_msh_file(
                     issues.append(f"HEX8 element {element_id} has a zero or near-zero Jacobian determinant")
                 continue
             continue
-            continue
         if element_type != 4:
             continue
         edge_lengths_sq = [
