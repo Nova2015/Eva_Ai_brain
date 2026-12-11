@@ -817,8 +817,10 @@ def test_gmsh_hex8_quality_rejects_degenerate_mapping(tmp_path):
 
 
 def test_gmsh_hex8_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
-    mesh = tmp_path / "unit-hex-warning.msh"
-    _write_gmsh_hex8(mesh, _unit_hex_points())
+    mesh = tmp_path / "warped-hex-warning.msh"
+    points = _unit_hex_points()
+    points[6] = (1.2, 1.0, 1.0)
+    _write_gmsh_hex8(mesh, points)
 
     result = domain_validation.validate_gmsh_msh_file(
         mesh, quality_thresholds={"warn_below": 1.0, "reject_below": 0.1}
@@ -826,4 +828,5 @@ def test_gmsh_hex8_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
 
     assert result["ok"] is True
     assert result["quality_gate"] == "WARN"
+    assert result["min_hex8_scaled_jacobian"] < 1.0
     assert result["hex8_elements_below_warning"] == 1
