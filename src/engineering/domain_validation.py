@@ -371,6 +371,28 @@ def validate_obj_file(file_path: str | Path) -> dict[str, Any]:
     )
 
 
+def _triangle_mean_ratio(
+    points: list[tuple[float, float, float]],
+) -> tuple[float, float, float]:
+    """Return TRI3 mean-ratio quality, area, and longest edge; 1.0 is equilateral."""
+    a, b, c = points
+    edge_sq = [
+        sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3))
+        for i, j in ((0, 1), (1, 2), (2, 0))
+    ]
+    ab = tuple(b[i] - a[i] for i in range(3))
+    ac = tuple(c[i] - a[i] for i in range(3))
+    cross = (
+        ab[1] * ac[2] - ab[2] * ac[1],
+        ab[2] * ac[0] - ab[0] * ac[2],
+        ab[0] * ac[1] - ab[1] * ac[0],
+    )
+    area = 0.5 * math.sqrt(sum(value * value for value in cross))
+    edge_sum = sum(edge_sq)
+    quality = (4.0 * math.sqrt(3.0) * area / edge_sum) if edge_sum > 0.0 else 0.0
+    return quality, area, math.sqrt(max(edge_sq, default=0.0))
+
+
 def _tetra_signed_volume(
     points: list[tuple[float, float, float]],
 ) -> float:
@@ -528,13 +550,30 @@ def validate_gmsh_msh_file(
         dimension_counts[dimensions[element_type]] += 1
 
     tetra_qualities: list[float] = []
+    triangle_qualities: list[float] = []
     inverted_tetra_count = 0
     degenerate_tetra_count = 0
+    degenerate_triangle_count = 0
     tetra_edge_lengths: list[float] = []
+    triangle_edge_lengths: list[float] = []
     for element_id, element_type, node_ids in elements:
-        if element_type != 4 or any(node_id not in nodes for node_id in node_ids):
+        if any(node_id not in nodes for node_id in node_ids):
             continue
         points = [nodes[node_id] for node_id in node_ids]
+        if element_type == 2:
+            quality, area, longest_edge = _triangle_mean_ratio(points)
+            if longest_edge <= 0.0 or area <= (longest_edge ** 2) * 1e-12:
+                degenerate_triangle_count += 1
+                issues.append(f"TRI3 element {element_id} is degenerate or has near-zero area")
+                continue
+            triangle_qualities.append(quality)
+            triangle_edge_lengths.extend(
+                math.sqrt(sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3)))
+                for i, j in ((0, 1), (1, 2), (2, 0))
+            )
+            continue
+        if element_type != 4:
+            continue
         edge_lengths_sq = [
             sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3))
             for i, j in ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
@@ -549,12 +588,11 @@ def validate_gmsh_msh_file(
             inverted_tetra_count += 1
             issues.append(f"TET4 element {element_id} has inverted node orientation")
             continue
-        quality = _tetra_mean_ratio(points, volume)
-        tetra_qualities.append(quality)
+        tetra_qualities.append(_tetra_mean_ratio(points, volume))
         tetra_edge_lengths.extend(math.sqrt(value) for value in edge_lengths_sq)
 
-    if not tetra_qualities and elements:
-        warnings.append("No supported TET4 quality metrics were computed; elements were connectivity-checked only")
+    if not tetra_qualities and not triangle_qualities and elements:
+        warnings.append("No supported TRI3/TET4 quality metrics were computed; elements were connectivity-checked only")
     unsupported_3d_types = sorted(
         element_type for element_type, count in element_type_counts.items()
         if count and dimensions[element_type] == "3d" and element_type != 4
@@ -565,14 +603,16 @@ def validate_gmsh_msh_file(
         )
     below_warn = sum(value < thresholds["warn_below"] for value in tetra_qualities)
     below_reject = sum(value < thresholds["reject_below"] for value in tetra_qualities)
-    if below_reject:
+    triangle_below_warn = sum(value < thresholds["warn_below"] for value in triangle_qualities)
+    triangle_below_reject = sum(value < thresholds["reject_below"] for value in triangle_qualities)
+    if below_reject or triangle_below_reject:
         issues.append(
-            f"{below_reject} TET4 element(s) are below the reject mean-ratio threshold "
+            f"{below_reject + triangle_below_reject} TRI3/TET4 element(s) are below the reject mean-ratio threshold "
             f"{thresholds['reject_below']}"
         )
-    elif below_warn:
+    elif below_warn or triangle_below_warn:
         warnings.append(
-            f"{below_warn} TET4 element(s) are below the warning mean-ratio threshold "
+            f"{below_warn + triangle_below_warn} TRI3/TET4 element(s) are below the warning mean-ratio threshold "
             f"{thresholds['warn_below']}"
         )
 
@@ -593,6 +633,17 @@ def validate_gmsh_msh_file(
         element_type_counts={str(key): value for key, value in sorted(element_type_counts.items())},
         element_dimension_counts=dimension_counts,
         tetra4_count=element_type_counts.get(4, 0),
+        triangle3_count=element_type_counts.get(2, 0),
+        triangle_quality_metric="mean_ratio_0_to_1",
+        min_triangle_mean_ratio=min(triangle_qualities) if triangle_qualities else None,
+        average_triangle_mean_ratio=(
+            sum(triangle_qualities) / len(triangle_qualities) if triangle_qualities else None
+        ),
+        triangle_elements_below_warning=triangle_below_warn,
+        triangle_elements_below_reject=triangle_below_reject,
+        degenerate_triangle_count=degenerate_triangle_count,
+        min_triangle_edge_length=min(triangle_edge_lengths) if triangle_edge_lengths else None,
+        max_triangle_edge_length=max(triangle_edge_lengths) if triangle_edge_lengths else None,
         tetra_quality_metric="mean_ratio_0_to_1",
         min_tetra_mean_ratio=min(tetra_qualities) if tetra_qualities else None,
         average_tetra_mean_ratio=(
@@ -604,8 +655,15 @@ def validate_gmsh_msh_file(
         degenerate_tetra_count=degenerate_tetra_count,
         min_tetra_edge_length=min(tetra_edge_lengths) if tetra_edge_lengths else None,
         max_tetra_edge_length=max(tetra_edge_lengths) if tetra_edge_lengths else None,
+        min_element_edge_length=min(tetra_edge_lengths + triangle_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths else None,
+        max_element_edge_length=max(tetra_edge_lengths + triangle_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths else None,
         quality_thresholds=thresholds,
-        quality_assessment="TET4_only" if tetra_qualities else "connectivity_only",
+        quality_assessment=(
+            "TRI3_TET4" if tetra_qualities and triangle_qualities else
+            "TET4_only" if tetra_qualities else
+            "TRI3_only" if triangle_qualities else
+            "connectivity_only"
+        ),
         quality_metrics_unavailable_element_types=unsupported_3d_types,
         self_intersection="not_checked",
     )
