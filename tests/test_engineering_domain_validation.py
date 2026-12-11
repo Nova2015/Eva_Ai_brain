@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import math
+
 import pytest
 
 from src.engineering import domain_validation
@@ -578,3 +580,21 @@ def test_gmsh_hex_mesh_is_not_marked_quality_pass_without_hex_metrics(tmp_path):
     assert result["element_type_counts"] == {"5": 1}
     assert result["quality_assessment"] == "connectivity_only"
     assert result["quality_metrics_unavailable_element_types"] == [5]
+
+
+def test_gmsh_tet4_mean_ratio_is_one_for_regular_tetrahedron(tmp_path):
+    mesh = tmp_path / "equilateral-tet.msh"
+    _write_gmsh_tet4(
+        mesh,
+        [
+            (0.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0),
+            (0.5, math.sqrt(3.0) / 2.0, 0.0),
+            (0.5, math.sqrt(3.0) / 6.0, math.sqrt(2.0 / 3.0)),
+        ],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["quality_gate"] == "PASS"
+    assert result["min_tetra_mean_ratio"] == pytest.approx(1.0, abs=1e-12)
