@@ -1008,8 +1008,9 @@ def validate_gmsh_msh_file(
 ) -> dict[str, Any]:
     """Validate ASCII MSH2 structure and selected element quality metrics.
 
-    Quality metrics cover TRI3, QUAD4, QUAD8, TET4, TET10, TET20, HEX8,
-    HEX20, HEX27, PRISM6, PRISM18, and PYRAMID5. PRISM18 uses the quadratic
+    Quality metrics cover TRI3, TRI6, QUAD4, QUAD8, TET4, TET10, TET20,
+    HEX8, HEX20, HEX27, PRISM6, PRISM18, and PYRAMID5. TRI6 uses quadratic
+    Lagrange surface interpolation sampled at a 7-point degree-5 Dunavant pattern. PRISM18 uses the quadratic
     triangle/line tensor-product basis sampled at degree-2 triangle points crossed
     with 3-point Gauss locations. HEX27 uses tensor-product quadratic Lagrange
     interpolation sampled at 3x3x3 Gauss points. QUAD4 and QUAD8 use sampled surface
@@ -1490,7 +1491,7 @@ def validate_gmsh_msh_file(
     pyramid5_below_warn = sum(value < thresholds["warn_below"] for value in pyramid5_scaled_jacobians)
     pyramid5_below_reject = sum(value < thresholds["reject_below"] for value in pyramid5_scaled_jacobians)
     if below_reject or triangle_below_reject or tri6_below_reject or quad4_below_reject or quad8_below_reject or hex8_below_reject or hex20_below_reject or hex27_below_reject or tet10_below_reject or tet20_below_reject or prism6_below_reject or prism18_below_reject or pyramid5_below_reject:
-        issues.append(f"{below_reject + triangle_below_reject + tri6_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + hex27_below_reject + tet10_below_reject + tet20_below_reject + prism6_below_reject + prism18_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
+        issues.append(f"{below_reject + triangle_below_reject + tri6_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + hex27_below_reject + tet10_below_reject + tet20_below_reject + prism6_below_reject + prism18_below_reject + pyramid5_below_reject} TRI3/TRI6/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
     elif below_warn or triangle_below_warn or tri6_below_warn or quad4_below_warn or quad8_below_warn or hex8_below_warn or hex20_below_warn or hex27_below_warn or tet10_below_warn or tet20_below_warn or prism6_below_warn or prism18_below_warn or pyramid5_below_warn:
         warnings.append(f"{below_warn + triangle_below_warn + tri6_below_warn + quad4_below_warn + quad8_below_warn + hex8_below_warn + hex20_below_warn + hex27_below_warn + tet10_below_warn + tet20_below_warn + prism6_below_warn + prism18_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
 
@@ -1754,7 +1755,7 @@ def validate_gmsh_msh_file(
         min_pyramid5_edge_length=min(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
         max_pyramid5_edge_length=max(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
         min_element_edge_length=min(tetra_edge_lengths + tet10_edge_lengths + tet20_edge_lengths + hex27_edge_lengths + prism18_edge_lengths + triangle_edge_lengths + tri6_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or tet20_edge_lengths or hex27_edge_lengths or prism18_edge_lengths or triangle_edge_lengths or tri6_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
-        max_element_edge_length=max(tetra_edge_lengths + tet10_edge_lengths + tet20_edge_lengths + hex27_edge_lengths + prism18_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or tet20_edge_lengths or hex27_edge_lengths or prism18_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
+        max_element_edge_length=max(tetra_edge_lengths + tet10_edge_lengths + tet20_edge_lengths + hex27_edge_lengths + prism18_edge_lengths + triangle_edge_lengths + tri6_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or tet20_edge_lengths or hex27_edge_lengths or prism18_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
         quality_metrics_unavailable_element_types=unsupported_3d_types,
