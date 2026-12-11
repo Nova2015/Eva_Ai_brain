@@ -721,12 +721,12 @@ def validate_gmsh_msh_file(
 ) -> dict[str, Any]:
     """Validate ASCII MSH2 structure and selected element quality metrics.
 
-    Quality metrics cover TRI3, QUAD4, QUAD8, TET4, HEX8, PRISM6, and PYRAMID5.
+    Quality metrics cover TRI3, QUAD4, QUAD8, TET4, HEX8, HEX20, PRISM6, and PYRAMID5.
     QUAD4 and QUAD8 use sampled surface Jacobians and unsigned tangent metrics;
-    QUAD8 is sampled at a 3x3 Gauss-point grid. PYRAMID5 uses four signed
-    corner-tetra quality samples. Other recognized element types remain
-    connectivity-checked and are explicitly reported as not quality-assessed;
-    sampled metrics are not full mesh certification.
+    QUAD8 uses a 3x3 grid. HEX20 uses 3x3x3 Gauss-Legendre sample points.
+    PYRAMID5 uses four signed corner-tetra quality samples. Other recognized
+    element types remain connectivity-checked and are explicitly reported as
+    not quality-assessed; sampled metrics are not full mesh certification.
     """
     thresholds = {"warn_below": 0.2, "reject_below": 0.1}
     if quality_thresholds is not None:
