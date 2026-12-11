@@ -1916,3 +1916,50 @@ def test_gmsh_surface_topology_detects_nonmanifold_tri6_edge_with_midside_node(t
     assert result["surface_nonmanifold_edge_count"] == 1
     assert result["surface_connected_component_count"] == 1
     assert any("non-manifold edge" in issue for issue in result["issues"])
+
+# High-order tetrahedral topology: complete face-node identity for TET10/TET20.
+def _write_adjacent_high_order_tetrahedra(path, element_type, reference_points):
+    physical_tetrahedra = [
+        ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)),
+        ((0, 0, 0), (0, 1, 0), (1, 0, 0), (0, 0, -1)),
+    ]
+    node_ids = {}
+    points = []
+    element_rows = []
+    for element_index, corners in enumerate(physical_tetrahedra, 1):
+        connectivity = []
+        for x, y, z in reference_points:
+            point = tuple(
+                corners[0][axis]
+                + x * (corners[1][axis] - corners[0][axis])
+                + y * (corners[2][axis] - corners[0][axis])
+                + z * (corners[3][axis] - corners[0][axis])
+                for axis in range(3)
+            )
+            key = tuple(round(value, 10) for value in point)
+            if key not in node_ids:
+                node_ids[key] = len(points) + 1
+                points.append(point)
+            connectivity.append(node_ids[key])
+        element_rows.append((element_index, element_type, " ".join(map(str, connectivity))))
+    _write_gmsh_mesh(path, points, element_rows)
+
+
+def test_gmsh_tet10_topology_matches_shared_face_including_all_midside_nodes(tmp_path):
+    mesh = tmp_path / "adjacent-tet10.msh"
+    _write_adjacent_high_order_tetrahedra(mesh, 11, _unit_tet10_points())
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["tetra_volume_boundary_face_count"] == 6
+    assert result["tetra_volume_nonmanifold_face_count"] == 0
+    assert result["tetra_volume_connected_component_count"] == 1
+    assert result["tetra_topology_element_types"] == ["TET4", "TET10", "TET20"]
+
+
+def test_gmsh_tet20_topology_matches_shared_face_including_edge_and_face_nodes(tmp_path):
+    mesh = tmp_path / "adjacent-tet20.msh"
+    _write_adjacent_high_order_tetrahedra(mesh, 29, _unit_tet20_points())
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["tetra_volume_boundary_face_count"] == 6
+    assert result["tetra_volume_nonmanifold_face_count"] == 0
+    assert result["tetra_volume_connected_component_count"] == 1
+\n
