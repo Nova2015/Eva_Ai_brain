@@ -393,6 +393,66 @@ def _triangle_mean_ratio(
     return quality, area, math.sqrt(max(edge_sq, default=0.0))
 
 
+def _tri6_surface_jacobian_metrics(
+    points: list[tuple[float, float, float]],
+) -> tuple[float, float, bool]:
+    """Return TRI6 surface Jacobian magnitude, tangent scaled metric and sampled fold flag.
+
+    Uses the quadratic Lagrange triangle basis in Gmsh order: three vertices,
+    then midside nodes on edges (0-1), (1-2), (2-0). Samples a 7-point
+    degree-5 Dunavant pattern. Sampling is diagnostic, not a proof between points.
+    """
+    a = 0.059715871789770
+    b = 0.470142064105115
+    c = 0.797426985353087
+    d = 0.101286507323456
+    samples = (
+        (1.0 / 3.0, 1.0 / 3.0),
+        (a, b), (b, a), (b, b),
+        (c, d), (d, c), (d, d),
+    )
+    min_jacobian = math.inf
+    min_scaled = math.inf
+    reference_normal = None
+    folded = False
+    for r, s in samples:
+        l1, l2, l3 = 1.0 - r - s, r, s
+        derivatives = (
+            (1.0 - 4.0 * l1, 1.0 - 4.0 * l1),
+            (4.0 * l2 - 1.0, 0.0),
+            (0.0, 4.0 * l3 - 1.0),
+            (4.0 * (l1 - l2), -4.0 * l2),
+            (4.0 * l3, 4.0 * l2),
+            (-4.0 * l3, 4.0 * (l1 - l3)),
+        )
+        tangent_r = [0.0, 0.0, 0.0]
+        tangent_s = [0.0, 0.0, 0.0]
+        for point, (dr, ds) in zip(points, derivatives):
+            for axis in range(3):
+                tangent_r[axis] += point[axis] * dr
+                tangent_s[axis] += point[axis] * ds
+        normal = (
+            tangent_r[1] * tangent_s[2] - tangent_r[2] * tangent_s[1],
+            tangent_r[2] * tangent_s[0] - tangent_r[0] * tangent_s[2],
+            tangent_r[0] * tangent_s[1] - tangent_r[1] * tangent_s[0],
+        )
+        norm_r = math.sqrt(sum(value * value for value in tangent_r))
+        norm_s = math.sqrt(sum(value * value for value in tangent_s))
+        jacobian = math.sqrt(sum(value * value for value in normal))
+        denominator = norm_r * norm_s
+        scaled = jacobian / denominator if denominator > 0.0 else 0.0
+        if reference_normal is None:
+            reference_normal = normal
+        elif sum(reference_normal[i] * normal[i] for i in range(3)) < -1e-10 * max(
+            math.sqrt(sum(value * value for value in reference_normal)) * jacobian,
+            1e-300,
+        ):
+            folded = True
+        min_jacobian = min(min_jacobian, jacobian)
+        min_scaled = min(min_scaled, scaled)
+    return min_jacobian, min_scaled, folded
+
+
 def _quad4_surface_jacobian_metrics(
     points: list[tuple[float, float, float]],
 ) -> tuple[float, float, bool]:
@@ -1079,6 +1139,11 @@ def validate_gmsh_msh_file(
 
     tetra_qualities: list[float] = []
     triangle_qualities: list[float] = []
+    tri6_min_jacobians: list[float] = []
+    tri6_scaled_jacobians: list[float] = []
+    tri6_edge_lengths: list[float] = []
+    folded_tri6_count = 0
+    degenerate_tri6_count = 0
     quad4_scaled_jacobians: list[float] = []
     quad4_min_jacobians: list[float] = []
     quad4_edge_lengths: list[float] = []
@@ -1138,6 +1203,24 @@ def validate_gmsh_msh_file(
         if any(node_id not in nodes for node_id in node_ids):
             continue
         points = [nodes[node_id] for node_id in node_ids]
+        if element_type == 9:
+            min_jacobian, min_scaled_jacobian, folded = _tri6_surface_jacobian_metrics(points)
+            edge_pairs = ((0, 3), (3, 1), (1, 4), (4, 2), (2, 5), (5, 0))
+            edge_lengths = [
+                math.sqrt(sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3)))
+                for i, j in edge_pairs
+            ]
+            max_edge = max(edge_lengths, default=0.0)
+            tri6_min_jacobians.append(min_jacobian)
+            tri6_scaled_jacobians.append(min_scaled_jacobian)
+            tri6_edge_lengths.extend(edge_lengths)
+            if max_edge <= 0.0 or min_jacobian <= max_edge**2 * 1e-12:
+                degenerate_tri6_count += 1
+                issues.append(f"TRI6 element {element_id} has a zero or near-zero sampled surface Jacobian")
+            elif folded:
+                folded_tri6_count += 1
+                issues.append(f"TRI6 element {element_id} has a folded sampled surface mapping (normal reversal)")
+            continue
         if element_type == 16:
             min_jacobian, min_scaled_jacobian, folded = _quad8_surface_jacobian_metrics(points)
             edge_pairs = ((0, 4), (4, 1), (1, 5), (5, 2), (2, 6), (6, 3), (3, 7), (7, 0))
@@ -1370,15 +1453,15 @@ def validate_gmsh_msh_file(
         tetra_qualities.append(_tetra_mean_ratio(points, volume))
         tetra_edge_lengths.extend(math.sqrt(value) for value in edge_lengths_sq)
 
-    if not tetra_qualities and not triangle_qualities and not quad4_scaled_jacobians and not quad8_scaled_jacobians and not hex8_scaled_jacobians and not hex20_scaled_jacobians and not hex27_scaled_jacobians and not prism6_scaled_jacobians and not prism18_scaled_jacobians and not pyramid5_scaled_jacobians and not tet10_scaled_jacobians and not tet20_scaled_jacobians and elements:
-        warnings.append("No supported TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 quality metrics were computed; elements were connectivity-checked only")
+    if not tetra_qualities and not triangle_qualities and not tri6_scaled_jacobians and not quad4_scaled_jacobians and not quad8_scaled_jacobians and not hex8_scaled_jacobians and not hex20_scaled_jacobians and not hex27_scaled_jacobians and not prism6_scaled_jacobians and not prism18_scaled_jacobians and not pyramid5_scaled_jacobians and not tet10_scaled_jacobians and not tet20_scaled_jacobians and elements:
+        warnings.append("No supported TRI3/TRI6/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 quality metrics were computed; elements were connectivity-checked only")
     unsupported_3d_types = sorted(
         element_type for element_type, count in element_type_counts.items()
-        if count and dimensions[element_type] in {"2d", "3d"} and element_type not in {2, 3, 4, 5, 6, 7, 11, 12, 13, 16, 17, 29}
+        if count and dimensions[element_type] in {"2d", "3d"} and element_type not in {2, 3, 9, 4, 5, 6, 7, 11, 12, 13, 16, 17, 29}
     )
     if unsupported_3d_types:
         warnings.append(
-            "Quality metrics cover TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 only; other surface/volume element types were not quality-assessed"
+            "Quality metrics cover TRI3/TRI6/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 only; other surface/volume element types were not quality-assessed"
         )
     quad8_below_warn = sum(value < thresholds["warn_below"] for value in quad8_scaled_jacobians)
     quad8_below_reject = sum(value < thresholds["reject_below"] for value in quad8_scaled_jacobians)
@@ -1387,6 +1470,8 @@ def validate_gmsh_msh_file(
     below_warn = sum(value < thresholds["warn_below"] for value in tetra_qualities)
     below_reject = sum(value < thresholds["reject_below"] for value in tetra_qualities)
     triangle_below_warn = sum(value < thresholds["warn_below"] for value in triangle_qualities)
+    tri6_below_warn = sum(value < thresholds["warn_below"] for value in tri6_scaled_jacobians)
+    tri6_below_reject = sum(value < thresholds["reject_below"] for value in tri6_scaled_jacobians)
     triangle_below_reject = sum(value < thresholds["reject_below"] for value in triangle_qualities)
     hex8_below_warn = sum(value < thresholds["warn_below"] for value in hex8_scaled_jacobians)
     hex8_below_reject = sum(value < thresholds["reject_below"] for value in hex8_scaled_jacobians)
@@ -1404,10 +1489,10 @@ def validate_gmsh_msh_file(
     prism18_below_reject = sum(value < thresholds["reject_below"] for value in prism18_scaled_jacobians)
     pyramid5_below_warn = sum(value < thresholds["warn_below"] for value in pyramid5_scaled_jacobians)
     pyramid5_below_reject = sum(value < thresholds["reject_below"] for value in pyramid5_scaled_jacobians)
-    if below_reject or triangle_below_reject or quad4_below_reject or quad8_below_reject or hex8_below_reject or hex20_below_reject or hex27_below_reject or tet10_below_reject or tet20_below_reject or prism6_below_reject or prism18_below_reject or pyramid5_below_reject:
-        issues.append(f"{below_reject + triangle_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + hex27_below_reject + tet10_below_reject + tet20_below_reject + prism6_below_reject + prism18_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
-    elif below_warn or triangle_below_warn or quad4_below_warn or quad8_below_warn or hex8_below_warn or hex20_below_warn or hex27_below_warn or tet10_below_warn or tet20_below_warn or prism6_below_warn or prism18_below_warn or pyramid5_below_warn:
-        warnings.append(f"{below_warn + triangle_below_warn + quad4_below_warn + quad8_below_warn + hex8_below_warn + hex20_below_warn + hex27_below_warn + tet10_below_warn + tet20_below_warn + prism6_below_warn + prism18_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
+    if below_reject or triangle_below_reject or tri6_below_reject or quad4_below_reject or quad8_below_reject or hex8_below_reject or hex20_below_reject or hex27_below_reject or tet10_below_reject or tet20_below_reject or prism6_below_reject or prism18_below_reject or pyramid5_below_reject:
+        issues.append(f"{below_reject + triangle_below_reject + tri6_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + hex27_below_reject + tet10_below_reject + tet20_below_reject + prism6_below_reject + prism18_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
+    elif below_warn or triangle_below_warn or tri6_below_warn or quad4_below_warn or quad8_below_warn or hex8_below_warn or hex20_below_warn or hex27_below_warn or tet10_below_warn or tet20_below_warn or prism6_below_warn or prism18_below_warn or pyramid5_below_warn:
+        warnings.append(f"{below_warn + triangle_below_warn + tri6_below_warn + quad4_below_warn + quad8_below_warn + hex8_below_warn + hex20_below_warn + hex27_below_warn + tet10_below_warn + tet20_below_warn + prism6_below_warn + prism18_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/HEX27/PRISM6/PRISM18/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
 
     # Topology is evaluated only for linear TRI3 and TET4 elements. Boundary
     # entities are expected; incidence greater than two is non-manifold.
@@ -1481,6 +1566,7 @@ def validate_gmsh_msh_file(
     quality_assessment_types = [
         name for name, values in (
             ("TRI3", triangle_qualities),
+            ("TRI6", tri6_scaled_jacobians),
             ("QUAD4", quad4_scaled_jacobians),
             ("QUAD8", quad8_scaled_jacobians),
             ("TET4", tetra_qualities),
@@ -1606,6 +1692,18 @@ def validate_gmsh_msh_file(
         hex8_elements_below_reject=hex8_below_reject,
         inverted_hex8_count=inverted_hex8_count,
         degenerate_hex8_count=degenerate_hex8_count,
+        tri6_count=element_type_counts.get(9, 0),
+        tri6_surface_jacobian_metric="minimum_surface_jacobian_magnitude_at_7_point_degree5_dunavant_samples",
+        min_tri6_surface_jacobian=min(tri6_min_jacobians) if tri6_min_jacobians else None,
+        tri6_scaled_jacobian_metric="minimum_unsigned_tangent_angle_sine_at_7_point_degree5_dunavant_samples",
+        min_tri6_scaled_jacobian=min(tri6_scaled_jacobians) if tri6_scaled_jacobians else None,
+        average_tri6_scaled_jacobian=sum(tri6_scaled_jacobians) / len(tri6_scaled_jacobians) if tri6_scaled_jacobians else None,
+        tri6_elements_below_warning=tri6_below_warn,
+        tri6_elements_below_reject=tri6_below_reject,
+        folded_tri6_count=folded_tri6_count,
+        degenerate_tri6_count=degenerate_tri6_count,
+        min_tri6_edge_length=min(tri6_edge_lengths) if tri6_edge_lengths else None,
+        max_tri6_edge_length=max(tri6_edge_lengths) if tri6_edge_lengths else None,
         triangle_quality_metric="mean_ratio_0_to_1",
         min_triangle_mean_ratio=min(triangle_qualities) if triangle_qualities else None,
         average_triangle_mean_ratio=(
@@ -1655,7 +1753,7 @@ def validate_gmsh_msh_file(
         max_hex8_edge_length=max(hex8_edge_lengths) if hex8_edge_lengths else None,
         min_pyramid5_edge_length=min(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
         max_pyramid5_edge_length=max(pyramid5_edge_lengths) if pyramid5_edge_lengths else None,
-        min_element_edge_length=min(tetra_edge_lengths + tet10_edge_lengths + tet20_edge_lengths + hex27_edge_lengths + prism18_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or tet20_edge_lengths or hex27_edge_lengths or prism18_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
+        min_element_edge_length=min(tetra_edge_lengths + tet10_edge_lengths + tet20_edge_lengths + hex27_edge_lengths + prism18_edge_lengths + triangle_edge_lengths + tri6_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or tet20_edge_lengths or hex27_edge_lengths or prism18_edge_lengths or triangle_edge_lengths or tri6_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
         max_element_edge_length=max(tetra_edge_lengths + tet10_edge_lengths + tet20_edge_lengths + hex27_edge_lengths + prism18_edge_lengths + triangle_edge_lengths + quad4_edge_lengths + quad8_edge_lengths + hex8_edge_lengths + hex20_edge_lengths + prism6_edge_lengths + pyramid5_edge_lengths) if tetra_edge_lengths or tet10_edge_lengths or tet20_edge_lengths or hex27_edge_lengths or prism18_edge_lengths or triangle_edge_lengths or quad4_edge_lengths or quad8_edge_lengths or hex8_edge_lengths or hex20_edge_lengths or prism6_edge_lengths or pyramid5_edge_lengths else None,
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
