@@ -2301,6 +2301,37 @@ def test_gmsh_high_order_element_rejects_duplicate_face_node_ids(tmp_path):
     assert any("connectivity contains duplicate node IDs" in issue for issue in result["issues"])
 
 
+def test_gmsh_high_order_shared_face_rejects_midside_nodes_assigned_to_wrong_edges(tmp_path):
+    mesh = tmp_path / "mixed-hex27-prism18-misassociated-face-edge-nodes.msh"
+    _write_mixed_high_order_hex27_prism18(mesh)
+    lines = mesh.read_text().splitlines()
+    element_marker = lines.index("$Elements")
+    rows_start = element_marker + 2
+    hex_parts = lines[rows_start].split()
+    # HEX27 face y=0 is local face 5. Swap two of its edge-node IDs while
+    # retaining the exact same face-node set, simulating incorrect association.
+    connectivity_start = 3 + int(hex_parts[2])
+    connectivity = hex_parts[connectivity_start:]
+    edge_pairs = ((3, 0), (0, 4), (4, 7), (7, 3))
+    hex_edges = ((0,1),(1,2),(2,3),(3,0),(4,5),(5,6),
+                 (6,7),(7,4),(0,4),(1,5),(2,6),(3,7))
+    edge_positions = []
+    for pair in edge_pairs:
+        edge_positions.append(8 + hex_edges.index(pair))
+    connectivity[edge_positions[0]], connectivity[edge_positions[1]] = (
+        connectivity[edge_positions[1]], connectivity[edge_positions[0]]
+    )
+    hex_parts[connectivity_start:] = connectivity
+    lines[rows_start] = " ".join(hex_parts)
+    mesh.write_text("\n".join(lines) + "\n")
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["high_order_face_conformity_error_count"] == 1
+    assert any("inconsistent edge/face node associations" in issue for issue in result["issues"])
+
+
 def test_gmsh_mixed_linear_and_quadratic_faces_are_not_merged(tmp_path):
     mesh = tmp_path / "mixed-hex8-prism18-incompatible-order.msh"
     points = []
