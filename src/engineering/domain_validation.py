@@ -6,6 +6,7 @@ validated domain tools and qualified operator review.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import struct
@@ -370,9 +371,71 @@ def validate_obj_file(file_path: str | Path) -> dict[str, Any]:
     )
 
 
-def validate_gmsh_msh_file(file_path: str | Path) -> dict[str, Any]:
+def _tetra_signed_volume(
+    points: list[tuple[float, float, float]],
+) -> float:
+    """Return signed TET4 volume; negative values indicate reversed orientation."""
+    a, b, c, d = points
+    ab = tuple(b[i] - a[i] for i in range(3))
+    ac = tuple(c[i] - a[i] for i in range(3))
+    ad = tuple(d[i] - a[i] for i in range(3))
+    cross = (
+        ac[1] * ad[2] - ac[2] * ad[1],
+        ac[2] * ad[0] - ac[0] * ad[2],
+        ac[0] * ad[1] - ac[1] * ad[0],
+    )
+    return sum(ab[i] * cross[i] for i in range(3)) / 6.0
+
+
+def _tetra_mean_ratio(
+    points: list[tuple[float, float, float]], volume: float,
+) -> float:
+    """Scale-independent TET4 mean-ratio quality (1.0 is equilateral)."""
+    edge_sum = 0.0
+    for i, j in ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)):
+        edge_sum += sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3))
+    if edge_sum <= 0.0:
+        return 0.0
+    return (12.0 * (3.0 * abs(volume)) ** (2.0 / 3.0)) / (
+        (2.0 ** (2.0 / 3.0)) * edge_sum
+    )
+
+
+def validate_gmsh_msh_file(
+    file_path: str | Path,
+    *,
+    quality_thresholds: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Validate ASCII MSH2 structure and apply a conservative TET4 quality gate.
+
+    Quality metrics are computed only for first-order tetrahedra (Gmsh type 4).
+    Other recognized element types remain connectivity-checked and are explicitly
+    reported as not quality-assessed; this validator does not claim full mesh
+    certification or self-intersection detection.
+    """
+    thresholds = {"warn_below": 0.2, "reject_below": 0.1}
+    if quality_thresholds is not None:
+        if not isinstance(quality_thresholds, dict) or set(quality_thresholds) != set(thresholds):
+            raise ValueError("quality_thresholds must contain exactly warn_below and reject_below")
+        for key, value in quality_thresholds.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{key} must be a finite number")
+            if not math.isfinite(float(value)) or not 0.0 <= float(value) <= 1.0:
+                raise ValueError(f"{key} must be between 0 and 1")
+            thresholds[key] = float(value)
+    if thresholds["reject_below"] >= thresholds["warn_below"]:
+        raise ValueError("reject_below must be lower than warn_below")
+
     path = Path(file_path)
     try:
+        file_size = path.stat().st_size
+        if not path.is_file():
+            raise OSError("not a regular file")
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        sha256 = digest.hexdigest()
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         return _result(False, "gmsh_msh", [f"Unable to read ASCII Gmsh mesh: {type(exc).__name__}"])
@@ -389,11 +452,15 @@ def validate_gmsh_msh_file(file_path: str | Path) -> dict[str, Any]:
         return _result(False, "gmsh_msh", ["Binary Gmsh meshes are not supported by this validator"])
 
     issues: list[str] = []
-    nodes: set[int] = set()
+    warnings: list[str] = []
+    nodes: dict[int, tuple[float, float, float]] = {}
     elements: list[tuple[int, int, list[int]]] = []
+    element_ids: set[int] = set()
     try:
         node_marker = lines.index("$Nodes")
         expected_node_count = int(lines[node_marker + 1])
+        if expected_node_count < 0:
+            raise ValueError("negative node count")
         node_rows = lines[node_marker + 2:node_marker + 2 + expected_node_count]
         if len(node_rows) != expected_node_count:
             raise ValueError("node section is shorter than its declared count")
@@ -402,12 +469,16 @@ def validate_gmsh_msh_file(file_path: str | Path) -> dict[str, Any]:
             if len(parts) != 4:
                 raise ValueError("invalid node row")
             node_id = int(parts[0])
-            coords = [float(value) for value in parts[1:4]]
+            coords = tuple(float(value) for value in parts[1:4])
+            if node_id <= 0 or node_id in nodes:
+                raise ValueError(f"invalid or duplicate node ID {node_id}")
             if any(not math.isfinite(value) for value in coords):
                 raise ValueError("non-finite node coordinate")
-            nodes.add(node_id)
+            nodes[node_id] = coords
         element_marker = lines.index("$Elements")
         expected_element_count = int(lines[element_marker + 1])
+        if expected_element_count < 0:
+            raise ValueError("negative element count")
         element_rows = lines[element_marker + 2:element_marker + 2 + expected_element_count]
         if len(element_rows) != expected_element_count:
             raise ValueError("element section is shorter than its declared count")
@@ -418,15 +489,20 @@ def validate_gmsh_msh_file(file_path: str | Path) -> dict[str, Any]:
         }
         for raw in element_rows:
             parts = [int(value) for value in raw.split()]
-            if len(parts) < 4:
+            if len(parts) < 3:
                 raise ValueError("invalid element row")
             element_id, element_type, tag_count = parts[:3]
+            if element_id <= 0 or element_id in element_ids:
+                raise ValueError(f"invalid or duplicate element ID {element_id}")
+            if tag_count < 0 or len(parts) < 3 + tag_count:
+                raise ValueError(f"element {element_id} has an invalid tag count")
             node_ids = parts[3 + tag_count:]
             expected_count = element_node_counts.get(element_type)
             if expected_count is None:
                 raise ValueError(f"unsupported Gmsh element type {element_type}")
             if len(node_ids) != expected_count:
                 raise ValueError(f"element {element_id} has an invalid node count")
+            element_ids.add(element_id)
             elements.append((element_id, element_type, node_ids))
     except (ValueError, IndexError) as exc:
         return _result(False, "gmsh_msh", [f"Invalid MSH2 node/element section: {exc}"])
@@ -442,16 +518,103 @@ def validate_gmsh_msh_file(file_path: str | Path) -> dict[str, Any]:
         issues.append(f"Gmsh elements reference missing nodes: {missing[:20]}")
     if "$EndNodes" not in lines or "$EndElements" not in lines:
         issues.append("Gmsh node/element end markers are missing")
+
+    element_type_counts: dict[int, int] = {}
+    dimension_counts = {"0d": 0, "1d": 0, "2d": 0, "3d": 0}
+    dimensions = {
+        1: "1d", 8: "1d",
+        2: "2d", 3: "2d", 9: "2d", 10: "2d", 16: "2d",
+        4: "3d", 5: "3d", 6: "3d", 7: "3d", 11: "3d",
+        12: "3d", 13: "3d", 14: "3d", 17: "3d", 18: "3d", 19: "3d",
+        15: "0d",
+    }
+    for _, element_type, _ in elements:
+        element_type_counts[element_type] = element_type_counts.get(element_type, 0) + 1
+        dimension_counts[dimensions[element_type]] += 1
+
+    tetra_qualities: list[float] = []
+    inverted_tetra_count = 0
+    degenerate_tetra_count = 0
+    tetra_edge_lengths: list[float] = []
+    for element_id, element_type, node_ids in elements:
+        if element_type != 4 or any(node_id not in nodes for node_id in node_ids):
+            continue
+        points = [nodes[node_id] for node_id in node_ids]
+        edge_lengths_sq = [
+            sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3))
+            for i, j in ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+        ]
+        max_edge_sq = max(edge_lengths_sq, default=0.0)
+        volume = _tetra_signed_volume(points)
+        if max_edge_sq <= 0.0 or abs(volume) <= (max_edge_sq ** 1.5) * 1e-12:
+            degenerate_tetra_count += 1
+            issues.append(f"TET4 element {element_id} is degenerate or has near-zero volume")
+            continue
+        if volume < 0.0:
+            inverted_tetra_count += 1
+            issues.append(f"TET4 element {element_id} has inverted node orientation")
+            continue
+        quality = _tetra_mean_ratio(points, volume)
+        tetra_qualities.append(quality)
+        tetra_edge_lengths.extend(math.sqrt(value) for value in edge_lengths_sq)
+
+    if dimension_counts["3d"] and not element_type_counts.get(4):
+        warnings.append("3D elements were connectivity-checked only; no supported quality metric was computed")
+    unsupported_3d_types = sorted(
+        element_type for element_type, count in element_type_counts.items()
+        if count and dimensions[element_type] == "3d" and element_type != 4
+    )
+    if unsupported_3d_types and element_type_counts.get(4):
+        warnings.append(
+            "Quality metrics cover TET4 elements only; other 3D element types were not quality-assessed"
+        )
+    below_warn = sum(value < thresholds["warn_below"] for value in tetra_qualities)
+    below_reject = sum(value < thresholds["reject_below"] for value in tetra_qualities)
+    if below_reject:
+        issues.append(
+            f"{below_reject} TET4 element(s) are below the reject mean-ratio threshold "
+            f"{thresholds['reject_below']}"
+        )
+    elif below_warn:
+        warnings.append(
+            f"{below_warn} TET4 element(s) are below the warning mean-ratio threshold "
+            f"{thresholds['warn_below']}"
+        )
+
+    quality_gate = "REJECT" if issues else ("WARN" if warnings else "PASS")
     return _result(
-        not issues, "gmsh_msh", issues,
+        quality_gate != "REJECT", "gmsh_msh", issues,
+        status="passed" if quality_gate == "PASS" else (
+            "warning" if quality_gate == "WARN" else "rejected"
+        ),
+        quality_gate=quality_gate,
+        warnings=warnings,
+        file_size_bytes=file_size,
+        sha256=sha256,
         node_count=len(nodes), element_count=len(elements),
         declared_node_count=expected_node_count,
         declared_element_count=expected_element_count,
         missing_node_references=missing,
-        element_quality="connectivity_checked_only",
+        element_type_counts={str(key): value for key, value in sorted(element_type_counts.items())},
+        element_dimension_counts=dimension_counts,
+        tetra4_count=element_type_counts.get(4, 0),
+        tetra_quality_metric="mean_ratio_0_to_1",
+        min_tetra_mean_ratio=min(tetra_qualities) if tetra_qualities else None,
+        average_tetra_mean_ratio=(
+            sum(tetra_qualities) / len(tetra_qualities) if tetra_qualities else None
+        ),
+        tetra_elements_below_warning=below_warn,
+        tetra_elements_below_reject=below_reject,
+        inverted_tetra_count=inverted_tetra_count,
+        degenerate_tetra_count=degenerate_tetra_count,
+        min_tetra_edge_length=min(tetra_edge_lengths) if tetra_edge_lengths else None,
+        max_tetra_edge_length=max(tetra_edge_lengths) if tetra_edge_lengths else None,
+        quality_thresholds=thresholds,
+        quality_assessment="TET4_only" if tetra_qualities else "connectivity_only",
+        quality_metrics_unavailable_element_types=unsupported_3d_types,
         self_intersection="not_checked",
     )
-
+)
 
 def validate_gcode_file(
     file_path: str | Path, *, machine_start_requested: bool = False
