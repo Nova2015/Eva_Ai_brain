@@ -1608,9 +1608,10 @@ def validate_gmsh_msh_file(
         for element_id, element_type, node_ids in elements
         if element_type in {2, 9, 3, 16, 10} and all(node_id in nodes for node_id in node_ids)
     ]
-    tet4_records = [
-        (element_id, node_ids) for element_id, element_type, node_ids in elements
-        if element_type == 4 and all(node_id in nodes for node_id in node_ids)
+    tetra_records = [
+        (element_id, [element_type, *node_ids])
+        for element_id, element_type, node_ids in elements
+        if element_type in {4, 11, 29} and all(node_id in nodes for node_id in node_ids)
     ]
 
     def _surface_edges(payload: list[int]) -> tuple[tuple[int, ...], ...]:
@@ -1635,17 +1636,35 @@ def validate_gmsh_msh_file(
         tri3_records,
         lambda ids: ((ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])),
     )
-    tet4_boundary_faces, tet4_nonmanifold_faces, tet4_components = _incidence_and_components(
-        tet4_records,
-        lambda ids: (
-            (ids[0], ids[1], ids[2]), (ids[0], ids[1], ids[3]),
-            (ids[0], ids[2], ids[3]), (ids[1], ids[2], ids[3]),
-        ),
+    def _tetra_faces(payload: list[int]) -> tuple[tuple[int, ...], ...]:
+        element_type, *ids = payload
+        # Gmsh tetrahedron corner-face and edge ordering (0-based).
+        faces = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (3, 1, 2))
+        edges = ((0, 1), (1, 2), (2, 0), (3, 0), (3, 2), (3, 1))
+        edge_node_count = 1 if element_type == 11 else (2 if element_type == 29 else 0)
+        face_entities = []
+        for face_index, corners in enumerate(faces):
+            face_set = set(corners)
+            face_nodes = [ids[index] for index in corners]
+            if edge_node_count:
+                for edge_index, (first, second) in enumerate(edges):
+                    if first in face_set and second in face_set:
+                        start = 4 + edge_index * edge_node_count
+                        face_nodes.extend(ids[start:start + edge_node_count])
+            if element_type == 29:
+                # Gmsh type 29 stores one cubic triangular face node after
+                # the 12 edge nodes, in the same recursive face ordering.
+                face_nodes.append(ids[16 + face_index])
+            face_entities.append(tuple(face_nodes))
+        return tuple(face_entities)
+
+    tetra_boundary_faces, tetra_nonmanifold_faces, tetra_components = _incidence_and_components(
+        tetra_records, _tetra_faces,
     )
     if surface_nonmanifold_edges:
         issues.append(f"Supported surface mesh has {surface_nonmanifold_edges} non-manifold edge(s) shared by more than two elements")
-    if tet4_nonmanifold_faces:
-        issues.append(f"TET4 volume mesh has {tet4_nonmanifold_faces} non-manifold face(s) shared by more than two tetrahedra")
+    if tetra_nonmanifold_faces:
+        issues.append(f"Supported TET4/TET10/TET20 volume mesh has {tetra_nonmanifold_faces} non-manifold face(s) shared by more than two tetrahedra")
 
     quality_assessment_types = [
         name for name, values in (
@@ -1855,7 +1874,7 @@ def validate_gmsh_msh_file(
         quality_thresholds=thresholds,
         quality_assessment=quality_assessment,
         quality_metrics_unavailable_element_types=unsupported_3d_types,
-        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_linear_faces",
+        topology_assessment="TRI3_TRI6_QUAD4_QUAD8_QUAD9_surface_edges_TET4_TET10_TET20_volume_faces",
         surface_topology_element_types=["TRI3", "TRI6", "QUAD4", "QUAD8", "QUAD9"],
         surface_boundary_edge_count=surface_boundary_edges,
         surface_nonmanifold_edge_count=surface_nonmanifold_edges,
