@@ -2154,7 +2154,7 @@ def test_gmsh_mixed_tetrahedron_pyramid_shared_triangular_face(tmp_path):
         mesh,
         points,
         [
-            (1, 4, "1 2 3 4"),
+            (1, 4, "1 2 4 3"),
             (2, 7, "1 2 5 6 3"),
         ],
     )
