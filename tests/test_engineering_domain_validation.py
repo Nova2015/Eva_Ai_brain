@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 
 import math
 
@@ -2317,7 +2317,7 @@ def test_gmsh_high_order_shared_face_rejects_midside_nodes_assigned_to_wrong_edg
                  (6,7),(7,4),(0,4),(1,5),(2,6),(3,7))
     edge_positions = []
     for pair in edge_pairs:
-        edge_positions.append(8 + hex_edges.index(pair))
+        edge_positions.append(8 + next(i for i, edge in enumerate(hex_edges) if set(edge) == set(pair)))
     connectivity[edge_positions[0]], connectivity[edge_positions[1]] = (
         connectivity[edge_positions[1]], connectivity[edge_positions[0]]
     )

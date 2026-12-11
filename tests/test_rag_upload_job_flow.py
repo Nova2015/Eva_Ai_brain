@@ -7,6 +7,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.rag import job_manager as jm
 from src.rag import upload_policy
+from src.data_governance.identity_store import register_import
 
 
 import pytest
@@ -226,6 +227,11 @@ def test_graph_proposal_review_and_query_flow(tmp_path, monkeypatch):
     import asyncio
     from src.rag import rag_routes_v2
 
+    monkeypatch.setenv(
+        "EVA_GRAPH_RAG_DB",
+        str(tmp_path / "test_graph.sqlite3"),
+    )
+
     source = tmp_path / "source.txt"
     source.write_text("The steering column is mounted to the instrument panel.", encoding="utf-8")
     record = register_import(
@@ -256,6 +262,15 @@ def test_graph_proposal_review_and_query_flow(tmp_path, monkeypatch):
     assert proposed["approval_required"] is True
     assert proposed["status"] == "proposed"
     relationship_evidence_id = proposed["relationships"][0]["evidence_id"]
+    for entity in proposed["entities"]:
+        asyncio.run(rag_routes_v2.rag_graph_review(
+            rag_routes_v2.GraphEvidenceReviewRequest(
+                evidence_id=entity["evidence_id"],
+                status="approved",
+                workspace_id="cad",
+            ),
+            user_id="user-a",
+        ))
 
     reviewed = asyncio.run(rag_routes_v2.rag_graph_review(
         rag_routes_v2.GraphEvidenceReviewRequest(
@@ -279,6 +294,11 @@ def test_graph_proposal_batch_validates_all_evidence_before_writing(tmp_path, mo
     from fastapi import HTTPException
     from src.rag import rag_routes_v2
 
+    monkeypatch.setenv(
+        "EVA_GRAPH_RAG_DB",
+        str(tmp_path / "test_graph.sqlite3"),
+    )
+
     source = tmp_path / "source.txt"
     source.write_text("The steering column is mounted to the instrument panel.", encoding="utf-8")
     record = register_import(
@@ -301,7 +321,9 @@ def test_graph_proposal_batch_validates_all_evidence_before_writing(tmp_path, mo
     with pytest.raises(HTTPException) as error:
         asyncio.run(rag_routes_v2.rag_graph_proposals(request, user_id="user-a"))
     assert error.value.status_code == 422
-    assert graph_store.search_entities("Steering Column", owner_id="user-a", workspace_id="cad") == []
+    assert rag_routes_v2.graph_store.search_entities(
+        "Steering Column", owner_id="user-a", workspace_id="cad"
+    ) == []
 
 
 def test_graph_proposal_endpoint_requires_source_excerpt_and_authentication(tmp_path, monkeypatch):
@@ -726,12 +748,13 @@ def test_chroma_bm25_fetch_always_filters_by_exact_owner(monkeypatch):
 
 
 def test_rag_query_rejects_anonymous_user():
+    import asyncio
     from fastapi import HTTPException
     from src.rag import rag_routes_v2 as routes
 
     request = routes.QueryRequest(query="private document question")
     with pytest.raises(HTTPException) as error:
-        routes.rag_query(request, user_id="anonymous")
+        asyncio.run(routes.rag_query(request, user_id="anonymous"))
     assert error.value.status_code == 401
 
 
@@ -748,10 +771,10 @@ def test_rag_chat_rejects_anonymous_user():
 def test_jwt_without_user_identity_fails_closed(monkeypatch):
     from fastapi.security import HTTPAuthorizationCredentials
     from src.rag import rag_routes_v2 as routes
-    import jose
 
     monkeypatch.setenv("SECRET_KEY", "test-secret")
-    monkeypatch.setattr(jose.jwt, "decode", lambda *args, **kwargs: {})
+    from jose import jwt
+    monkeypatch.setattr(jwt, "decode", lambda *args, **kwargs: {})
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="signed-token")
     assert routes.get_user_id(credentials) == "anonymous"
 

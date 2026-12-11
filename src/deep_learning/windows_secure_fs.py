@@ -168,6 +168,7 @@ class WindowsSecureDirectory:
 
     _SE_FILE_OBJECT = 1
     _OWNER_SECURITY_INFORMATION = 0x1
+    _GROUP_SECURITY_INFORMATION = 0x2
     _DACL_SECURITY_INFORMATION = 0x4
     _ACL_SIZE_INFORMATION_CLASS = 2
 
@@ -440,6 +441,11 @@ class WindowsSecureDirectory:
             ctypes.POINTER(ctypes.c_void_p),
         ]
         a.GetSecurityInfo.restype = wintypes.DWORD
+        a.IsValidSecurityDescriptor.argtypes = [ctypes.c_void_p]
+        a.IsValidSecurityDescriptor.restype = wintypes.BOOL
+
+        a.GetSecurityDescriptorLength.argtypes = [ctypes.c_void_p]
+        a.GetSecurityDescriptorLength.restype = wintypes.DWORD
 
         a.GetAclInformation.argtypes = [
             ctypes.c_void_p, ctypes.c_void_p,
@@ -1215,6 +1221,7 @@ class WindowsSecureDirectory:
 
     def _validate_root_dacl(self, handle) -> None:
         owner = ctypes.c_void_p()
+        group = ctypes.c_void_p()
         dacl = ctypes.c_void_p()
         descriptor = ctypes.c_void_p()
 
@@ -1222,9 +1229,13 @@ class WindowsSecureDirectory:
             status = self._advapi32.GetSecurityInfo(
                 handle,
                 self._SE_FILE_OBJECT,
-                self._OWNER_SECURITY_INFORMATION | self._DACL_SECURITY_INFORMATION,
+                (
+                    self._OWNER_SECURITY_INFORMATION
+                    | self._GROUP_SECURITY_INFORMATION
+                    | self._DACL_SECURITY_INFORMATION
+                ),
                 ctypes.byref(owner),
-                None,
+                ctypes.byref(group),
                 ctypes.byref(dacl),
                 None,
                 ctypes.byref(descriptor),
@@ -1233,6 +1244,25 @@ class WindowsSecureDirectory:
             if status:
                 raise SecureFilesystemUnavailable(
                     f"GetSecurityInfo failed: WinError {status}"
+                )
+            if not descriptor.value:
+                raise SecureFilesystemUnavailable(
+                    "GetSecurityInfo returned a NULL security descriptor."
+                )
+
+            if not self._advapi32.IsValidSecurityDescriptor(descriptor):
+                raise SecureFilesystemUnavailable(
+                    "GetSecurityInfo returned an invalid security descriptor."
+                )
+
+            descriptor_length = (
+                self._advapi32.GetSecurityDescriptorLength(descriptor)
+            )
+
+            if descriptor_length < 20:
+                raise SecureFilesystemUnavailable(
+                    "Security descriptor length is invalid: "
+                    f"{descriptor_length}"
                 )
 
             if not owner.value:
@@ -1243,6 +1273,7 @@ class WindowsSecureDirectory:
             # Validate owner SID, but do not require it to equal the
             # current user: SYSTEM and Administrators may be valid owners.
             self._owner_sid = self._sid_string(owner)
+            self._sid_string(group)
 
             # A NULL DACL grants unrestricted access: fail closed.
             if not dacl.value:

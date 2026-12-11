@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+import signal
 from pathlib import Path
 
 from src.deep_learning.registry import DeepLearningRegistry
@@ -148,7 +149,14 @@ def test_real_worker_process_crash_is_recovered(tmp_path, monkeypatch):
         assert ready_file.exists(), "Worker did not become ready"
 
         lease = registry.get_worker_lease(job["job_id"])
-        assert lease["worker_pid"] == process.pid
+        worker_pid = int(ready_file.read_text(encoding="utf-8"))
+        assert lease["worker_pid"] == worker_pid
+        assert worker_pid > 0
+        assert lease["worker_token"], (
+            f"lease_pid={lease['worker_pid']}, "
+            f"popen_pid={process.pid}, "
+            f"child_pid_file={ready_file.read_text(encoding='utf-8')}"
+        )
         assert lease["worker_token"]
 
         initial_heartbeat = lease["heartbeat_at"]
@@ -164,7 +172,7 @@ def test_real_worker_process_crash_is_recovered(tmp_path, monkeypatch):
             "Child worker heartbeat did not refresh"
         )
 
-        process.kill()
+        os.kill(worker_pid, signal.SIGTERM)
         process.wait(timeout=10)
 
         # Simulate an expired heartbeat after the real process has died.
