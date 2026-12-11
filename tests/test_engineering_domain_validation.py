@@ -2246,6 +2246,8 @@ def test_gmsh_mixed_tet10_prism18_matches_shared_high_order_triangle(tmp_path):
 
     result = domain_validation.validate_gmsh_msh_file(mesh)
 
+    assert result["ok"] is True
+
     assert result["mixed_volume_boundary_face_count"] == 7
     assert result["mixed_volume_nonmanifold_face_count"] == 0
     assert result["mixed_volume_connected_component_count"] == 1
@@ -2256,6 +2258,8 @@ def test_gmsh_mixed_hex27_prism18_matches_shared_high_order_quad(tmp_path):
     _write_mixed_high_order_hex27_prism18(mesh)
 
     result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
 
     assert result["mixed_volume_boundary_face_count"] == 9
     assert result["mixed_volume_nonmanifold_face_count"] == 0
