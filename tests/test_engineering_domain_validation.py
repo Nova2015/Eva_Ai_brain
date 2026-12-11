@@ -663,17 +663,17 @@ def test_gmsh_quadrilateral_surface_is_not_marked_quality_pass(tmp_path):
 
 
 def _write_gmsh_mesh(path, points, elements):
-    node_rows = "\\n".join(
+    node_rows = "\n".join(
         f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
     )
-    element_rows = "\\n".join(
+    element_rows = "\n".join(
         f"{element_id} {element_type} 2 1 1 {connectivity}"
         for element_id, element_type, connectivity in elements
     )
     path.write_text(
-        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
-        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
-        f"$Elements\\n{len(elements)}\\n{element_rows}\\n$EndElements\\n",
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        f"$Elements\n{len(elements)}\n{element_rows}\n$EndElements\n",
         encoding="utf-8",
     )
 
