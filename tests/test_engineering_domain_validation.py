@@ -1573,7 +1573,7 @@ def test_gmsh_pyramid13_is_explicitly_reported_as_quality_unsupported(tmp_path):
 
     assert result["ok"] is True
     assert result["quality_gate"] == "WARN"
-    assert result["element_type_counts"][19] == 1
+    assert result["element_type_counts"]["19"] == 1
     assert result["quality_assessment"] == "connectivity_only"
     assert result["quality_metrics_unavailable_element_types"] == [19]
     assert any("not quality-assessed" in warning for warning in result["warnings"])
