@@ -553,3 +553,28 @@ def test_gmsh_quality_thresholds_reject_invalid_configuration(tmp_path):
         domain_validation.validate_gmsh_msh_file(
             mesh, quality_thresholds={"warn_below": 0.1, "reject_below": 0.2}
         )
+
+
+def test_gmsh_hex_mesh_is_not_marked_quality_pass_without_hex_metrics(tmp_path):
+    mesh = tmp_path / "hex-only.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+        (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1),
+    ]
+    node_rows = "\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    mesh.write_text(
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n8\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n1 5 2 1 1 1 2 3 4 5 6 7 8\n$EndElements\n",
+        encoding="utf-8",
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["element_type_counts"] == {"5": 1}
+    assert result["quality_assessment"] == "connectivity_only"
+    assert result["quality_metrics_unavailable_element_types"] == [5]
