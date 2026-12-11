@@ -421,6 +421,31 @@ def _tetra_mean_ratio(
     return (12.0 * (3.0 * abs(volume)) ** (2.0 / 3.0)) / edge_sum
 
 
+def _hex8_jacobian_metrics(points: list[tuple[float, float, float]]) -> tuple[float, float]:
+    """Return minimum 2x2x2 Gauss-point Jacobian determinant and scaled Jacobian."""
+    signs = ((-1.,-1.,-1.),(1.,-1.,-1.),(1.,1.,-1.),(-1.,1.,-1.),
+             (-1.,-1.,1.),(1.,-1.,1.),(1.,1.,1.),(-1.,1.,1.))
+    gauss = 1.0 / math.sqrt(3.0)
+    min_det = math.inf
+    min_scaled = math.inf
+    for xi in (-gauss, gauss):
+        for eta in (-gauss, gauss):
+            for zeta in (-gauss, gauss):
+                columns = [[0.0, 0.0, 0.0] for _ in range(3)]
+                for n, (sx, sy, sz) in enumerate(signs):
+                    derivs = (sx*(1+sy*eta)*(1+sz*zeta)/8, sy*(1+sx*xi)*(1+sz*zeta)/8, sz*(1+sx*xi)*(1+sy*eta)/8)
+                    for p in range(3):
+                        for axis in range(3):
+                            columns[p][axis] += points[n][axis] * derivs[p]
+                a, b, d = columns
+                cross = (b[1]*d[2]-b[2]*d[1], b[2]*d[0]-b[0]*d[2], b[0]*d[1]-b[1]*d[0])
+                det = sum(a[i]*cross[i] for i in range(3))
+                denom = math.prod(math.sqrt(sum(v*v for v in col)) for col in columns)
+                scaled = det / denom if denom > 0.0 else 0.0
+                min_det = min(min_det, det)
+                min_scaled = min(min_scaled, scaled)
+    return min_det, min_scaled
+
 def validate_gmsh_msh_file(
     file_path: str | Path,
     *,
@@ -551,6 +576,10 @@ def validate_gmsh_msh_file(
 
     tetra_qualities: list[float] = []
     triangle_qualities: list[float] = []
+    hex8_scaled_jacobians: list[float] = []
+    hex8_min_jacobians: list[float] = []
+    inverted_hex8_count = 0
+    degenerate_hex8_count = 0
     inverted_tetra_count = 0
     degenerate_tetra_count = 0
     degenerate_triangle_count = 0
@@ -572,6 +601,23 @@ def validate_gmsh_msh_file(
                 for i, j in ((0, 1), (1, 2), (2, 0))
             )
             continue
+        if element_type == 5:
+            min_jacobian, min_scaled_jacobian = _hex8_jacobian_metrics(points)
+            edge_pairs = ((0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7))
+            edge_lengths = [math.sqrt(sum((points[i][axis]-points[j][axis])**2 for axis in range(3))) for i,j in edge_pairs]
+            max_edge = max(edge_lengths, default=0.0)
+            if max_edge <= 0.0 or min_jacobian <= max_edge**3 * 1e-12:
+                if min_jacobian < -max_edge**3 * 1e-12:
+                    inverted_hex8_count += 1
+                    issues.append(f"HEX8 element {element_id} has a negative Jacobian determinant")
+                else:
+                    degenerate_hex8_count += 1
+                    issues.append(f"HEX8 element {element_id} has a zero or near-zero Jacobian determinant")
+                continue
+            hex8_min_jacobians.append(min_jacobian)
+            hex8_scaled_jacobians.append(min_scaled_jacobian)
+            tetra_edge_lengths.extend(edge_lengths)
+            continue
         if element_type != 4:
             continue
         edge_lengths_sq = [
@@ -591,11 +637,11 @@ def validate_gmsh_msh_file(
         tetra_qualities.append(_tetra_mean_ratio(points, volume))
         tetra_edge_lengths.extend(math.sqrt(value) for value in edge_lengths_sq)
 
-    if not tetra_qualities and not triangle_qualities and elements:
-        warnings.append("No supported TRI3/TET4 quality metrics were computed; elements were connectivity-checked only")
+    if not tetra_qualities and not triangle_qualities and not hex8_scaled_jacobians and elements:
+        warnings.append("No supported TRI3/TET4/HEX8 quality metrics were computed; elements were connectivity-checked only")
     unsupported_3d_types = sorted(
         element_type for element_type, count in element_type_counts.items()
-        if count and dimensions[element_type] in {"2d", "3d"} and element_type not in {2, 4}
+        if count and dimensions[element_type] in {"2d", "3d"} and element_type not in {2, 4, 5}
     )
     if unsupported_3d_types:
         warnings.append(
@@ -605,16 +651,12 @@ def validate_gmsh_msh_file(
     below_reject = sum(value < thresholds["reject_below"] for value in tetra_qualities)
     triangle_below_warn = sum(value < thresholds["warn_below"] for value in triangle_qualities)
     triangle_below_reject = sum(value < thresholds["reject_below"] for value in triangle_qualities)
-    if below_reject or triangle_below_reject:
-        issues.append(
-            f"{below_reject + triangle_below_reject} TRI3/TET4 element(s) are below the reject mean-ratio threshold "
-            f"{thresholds['reject_below']}"
-        )
-    elif below_warn or triangle_below_warn:
-        warnings.append(
-            f"{below_warn + triangle_below_warn} TRI3/TET4 element(s) are below the warning mean-ratio threshold "
-            f"{thresholds['warn_below']}"
-        )
+    hex8_below_warn = sum(value < thresholds["warn_below"] for value in hex8_scaled_jacobians)
+    hex8_below_reject = sum(value < thresholds["reject_below"] for value in hex8_scaled_jacobians)
+    if below_reject or triangle_below_reject or hex8_below_reject:
+        issues.append(f"{below_reject + triangle_below_reject + hex8_below_reject} TRI3/TET4/HEX8 element(s) are below the reject quality threshold {thresholds['reject_below']}")
+    elif below_warn or triangle_below_warn or hex8_below_warn:
+        warnings.append(f"{below_warn + triangle_below_warn + hex8_below_warn} TRI3/TET4/HEX8 element(s) are below the warning quality threshold {thresholds['warn_below']}")
 
     # Topology is evaluated only for linear TRI3 and TET4 elements. Boundary
     # entities are expected; incidence greater than two is non-manifold.
@@ -703,6 +745,16 @@ def validate_gmsh_msh_file(
         element_dimension_counts=dimension_counts,
         tetra4_count=element_type_counts.get(4, 0),
         triangle3_count=element_type_counts.get(2, 0),
+        hex8_count=element_type_counts.get(5, 0),
+        hex8_jacobian_metric="minimum_determinant_at_2x2x2_gauss_points",
+        min_hex8_jacobian_determinant=min(hex8_min_jacobians) if hex8_min_jacobians else None,
+        hex8_scaled_jacobian_metric="minimum_signed_scaled_jacobian_at_2x2x2_gauss_points",
+        min_hex8_scaled_jacobian=min(hex8_scaled_jacobians) if hex8_scaled_jacobians else None,
+        average_hex8_scaled_jacobian=sum(hex8_scaled_jacobians)/len(hex8_scaled_jacobians) if hex8_scaled_jacobians else None,
+        hex8_elements_below_warning=hex8_below_warn,
+        hex8_elements_below_reject=hex8_below_reject,
+        inverted_hex8_count=inverted_hex8_count,
+        degenerate_hex8_count=degenerate_hex8_count,
         triangle_quality_metric="mean_ratio_0_to_1",
         min_triangle_mean_ratio=min(triangle_qualities) if triangle_qualities else None,
         average_triangle_mean_ratio=(
@@ -728,7 +780,11 @@ def validate_gmsh_msh_file(
         max_element_edge_length=max(tetra_edge_lengths + triangle_edge_lengths) if tetra_edge_lengths or triangle_edge_lengths else None,
         quality_thresholds=thresholds,
         quality_assessment=(
+            "TRI3_TET4_HEX8" if tetra_qualities and triangle_qualities and hex8_scaled_jacobians else
             "TRI3_TET4" if tetra_qualities and triangle_qualities else
+            "TET4_HEX8" if tetra_qualities and hex8_scaled_jacobians else
+            "TRI3_HEX8" if triangle_qualities and hex8_scaled_jacobians else
+            "HEX8_only" if hex8_scaled_jacobians else
             "TET4_only" if tetra_qualities else
             "TRI3_only" if triangle_qualities else
             "connectivity_only"
