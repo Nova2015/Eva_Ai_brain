@@ -1886,9 +1886,9 @@ def validate_gmsh_msh_file(
         triangle_surface_boundary_edge_count=tri3_boundary_edges,
         triangle_surface_nonmanifold_edge_count=tri3_nonmanifold_edges,
         triangle_surface_connected_component_count=tri3_components,
-        tetra_volume_boundary_face_count=tet4_boundary_faces,
-        tetra_volume_nonmanifold_face_count=tet4_nonmanifold_faces,
-        tetra_volume_connected_component_count=tet4_components,
+        tetra_volume_boundary_face_count=tetra_boundary_faces,
+        tetra_volume_nonmanifold_face_count=tetra_nonmanifold_faces,
+        tetra_volume_connected_component_count=tetra_components,
         self_intersection="not_checked",
     )
 
