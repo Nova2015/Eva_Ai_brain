@@ -645,7 +645,7 @@ def validate_gmsh_msh_file(
     )
     if unsupported_3d_types:
         warnings.append(
-            "Quality metrics cover TRI3/TET4 only; other surface/volume element types were not quality-assessed"
+            "Quality metrics cover TRI3/TET4/HEX8 only; other surface/volume element types were not quality-assessed"
         )
     below_warn = sum(value < thresholds["warn_below"] for value in tetra_qualities)
     below_reject = sum(value < thresholds["reject_below"] for value in tetra_qualities)
