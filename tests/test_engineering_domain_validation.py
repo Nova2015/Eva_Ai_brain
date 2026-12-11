@@ -2105,3 +2105,39 @@ def test_gmsh_prism18_topology_does_not_merge_quad_face_with_different_high_orde
     assert result["prism_volume_boundary_face_count"] == 10
     assert result["prism_volume_nonmanifold_face_count"] == 0
     assert result["prism_volume_connected_component_count"] == 2
+
+
+# PYRAMID5 topology: validate shared quadrilateral bases and triangular side faces.
+def _write_adjacent_pyramids(path, shared_face):
+    if shared_face == "quad":
+        points = [
+            (0,0,0),(1,0,0),(1,1,0),(0,1,0),
+            (0.5,0.5,1),(0.5,0.5,-1),
+        ]
+        connectivity = ("1 2 3 4 5", "1 2 3 4 6")
+    elif shared_face == "triangle":
+        points = [
+            (0,0,0),(1,0,0),(1,1,0),(0,1,0),(0.5,0.5,1),
+            (1,-1,0),(0,-1,0),
+        ]
+        connectivity = ("1 2 3 4 5", "1 2 6 7 5")
+    else:
+        raise ValueError("unsupported shared face")
+    elements = [
+        (1, 7, connectivity[0]),
+        (2, 7, connectivity[1]),
+    ]
+    _write_gmsh_mesh(path, points, elements)
+
+
+@pytest.mark.parametrize("shared_face", ["quad", "triangle"])
+def test_gmsh_pyramid5_topology_matches_shared_faces(tmp_path, shared_face):
+    mesh = tmp_path / f"adjacent-pyramid5-{shared_face}.msh"
+    _write_adjacent_pyramids(mesh, shared_face)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["pyramid_topology_element_types"] == ["PYRAMID5"]
+    assert result["pyramid_volume_boundary_face_count"] == 8
+    assert result["pyramid_volume_nonmanifold_face_count"] == 0
+    assert result["pyramid_volume_connected_component_count"] == 1
