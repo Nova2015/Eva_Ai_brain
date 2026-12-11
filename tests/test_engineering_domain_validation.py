@@ -1962,4 +1962,4 @@ def test_gmsh_tet20_topology_matches_shared_face_including_edge_and_face_nodes(t
     assert result["tetra_volume_boundary_face_count"] == 6
     assert result["tetra_volume_nonmanifold_face_count"] == 0
     assert result["tetra_volume_connected_component_count"] == 1
-\n
+
