@@ -396,9 +396,7 @@ def _tetra_mean_ratio(
         edge_sum += sum((points[i][axis] - points[j][axis]) ** 2 for axis in range(3))
     if edge_sum <= 0.0:
         return 0.0
-    return (12.0 * (3.0 * abs(volume)) ** (2.0 / 3.0)) / (
-        (2.0 ** (2.0 / 3.0)) * edge_sum
-    )
+    return (12.0 * (3.0 * abs(volume)) ** (2.0 / 3.0)) / edge_sum
 
 
 def validate_gmsh_msh_file(
