@@ -635,12 +635,14 @@ def validate_gmsh_msh_file(
     *,
     quality_thresholds: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Validate ASCII MSH2 structure and selected linear-element quality metrics.
+    """Validate ASCII MSH2 structure and selected element quality metrics.
 
-    Quality metrics currently cover TRI3, QUAD4, TET4, HEX8, PRISM6, and PYRAMID5.
-    QUAD4 uses 2x2 Gauss-point surface Jacobian samples with an unsigned scaled metric.\n    PYRAMID5 uses four signed corner-tetra quality samples. Other recognized
-    element types remain connectivity-checked and are explicitly reported as
-    not quality-assessed; this is not full mesh certification.
+    Quality metrics cover TRI3, QUAD4, QUAD8, TET4, HEX8, PRISM6, and PYRAMID5.
+    QUAD4 and QUAD8 use sampled surface Jacobians and unsigned tangent metrics;
+    QUAD8 is sampled at a 3x3 Gauss-point grid. PYRAMID5 uses four signed
+    corner-tetra quality samples. Other recognized element types remain
+    connectivity-checked and are explicitly reported as not quality-assessed;
+    sampled metrics are not full mesh certification.
     """
     thresholds = {"warn_below": 0.2, "reject_below": 0.1}
     if quality_thresholds is not None:
@@ -926,7 +928,7 @@ def validate_gmsh_msh_file(
     )
     if unsupported_3d_types:
         warnings.append(
-            "Quality metrics cover TRI3/QUAD4/TET4/HEX8/PRISM6/PYRAMID5 only; other surface/volume element types were not quality-assessed"
+            "Quality metrics cover TRI3/QUAD4/QUAD8/TET4/HEX8/PRISM6/PYRAMID5 only; other surface/volume element types were not quality-assessed"
         )
     quad8_below_warn = sum(value < thresholds["warn_below"] for value in quad8_scaled_jacobians)
     quad8_below_reject = sum(value < thresholds["reject_below"] for value in quad8_scaled_jacobians)
