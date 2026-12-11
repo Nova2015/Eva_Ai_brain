@@ -1579,6 +1579,29 @@ def test_gmsh_pyramid13_is_explicitly_reported_as_quality_unsupported(tmp_path):
     assert any("not quality-assessed" in warning for warning in result["warnings"])
 
 
+# TRI6 is connectivity-checked but quality-unavailable until its curved
+# surface mapping and sampled normal-reversal checks are implemented.
+def test_gmsh_tri6_is_explicitly_reported_as_quality_unsupported(tmp_path):
+    mesh = tmp_path / "tri6.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0),
+        (0.5, 0, 0), (0.5, 0.5, 0), (0, 0.5, 0),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 9, " ".join(str(index) for index in range(1, 7)))],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["element_type_counts"]["9"] == 1
+    assert result["quality_assessment"] == "connectivity_only"
+    assert result["quality_metrics_unavailable_element_types"] == [9]
+    assert any("not quality-assessed" in warning for warning in result["warnings"])
+
+
 # PRISM15 is connectivity-checked but quality-unavailable until its
 # Gmsh serendipity-prism mapping is independently verified.
 def test_gmsh_prism15_is_explicitly_reported_as_quality_unsupported(tmp_path):
