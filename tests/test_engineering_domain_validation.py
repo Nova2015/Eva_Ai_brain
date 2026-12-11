@@ -644,7 +644,7 @@ def test_gmsh_tri3_quality_gate_rejects_degenerate_surface_triangle(tmp_path):
     assert result["degenerate_triangle_count"] == 1
 
 
-def test_gmsh_quadrilateral_surface_is_not_marked_quality_pass(tmp_path):
+def test_gmsh_quadrilateral_surface_receives_quad4_quality_validation(tmp_path):
     mesh = tmp_path / "quad-surface.msh"
     points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
     node_rows = "\n".join(
@@ -660,9 +660,11 @@ def test_gmsh_quadrilateral_surface_is_not_marked_quality_pass(tmp_path):
     result = domain_validation.validate_gmsh_msh_file(mesh)
 
     assert result["ok"] is True
-    assert result["quality_gate"] == "WARN"
-    assert result["quality_metrics_unavailable_element_types"] == [3]
-    assert result["quality_assessment"] == "connectivity_only"
+    assert result["quality_gate"] == "PASS"
+    assert result["quad4_count"] == 1
+    assert result["min_quad4_scaled_jacobian"] == pytest.approx(1.0)
+    assert result["quality_metrics_unavailable_element_types"] == []
+    assert result["quality_assessment"] == "QUAD4_only"
 
 
 def _write_gmsh_mesh(path, points, elements):
@@ -1012,15 +1014,15 @@ def test_gmsh_quality_assessment_includes_pyramid5_in_mixed_mesh(tmp_path):
 
 # QUAD4 surface quality validation (Gmsh element type 3).
 def _write_gmsh_quad4(path, points, connectivity="1 2 3 4"):
-    node_rows = "\\n".join(
+    node_rows = "\n".join(
         f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
     )
     path.write_text(
-        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
-        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
-        "$Elements\\n1\\n"
-        f"1 3 2 1 1 {connectivity}\\n"
-        "$EndElements\\n",
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        f"$Nodes\n{len(points)}\n{node_rows}\n$EndNodes\n"
+        "$Elements\n1\n"
+        f"1 3 2 1 1 {connectivity}\n"
+        "$EndElements\n",
         encoding="utf-8",
     )
 
