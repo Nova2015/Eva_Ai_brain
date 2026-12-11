@@ -1289,6 +1289,108 @@ def test_gmsh_quality_assessment_includes_hex20_in_mixed_volume_mesh(tmp_path):
     assert result["quality_metrics_unavailable_element_types"] == []
 
 
+
+# TET20 cubic tetrahedral quality validation (Gmsh element type 29).
+def _write_gmsh_tet20(path, points, connectivity=None):
+    node_rows = "\\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    if connectivity is None:
+        connectivity = " ".join(str(index) for index in range(1, 21))
+    path.write_text(
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
+        "$Elements\\n1\\n"
+        f"1 29 2 1 1 {connectivity}\\n"
+        "$EndElements\\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_tet20_points(offset=(0.0, 0.0, 0.0)):
+    corners = [(0,0,0),(1,0,0),(0,1,0),(0,0,1)]
+    edges = ((0,1),(1,2),(2,0),(3,0),(3,2),(3,1))
+    points = list(corners)
+    for first, second in edges:
+        a, b = corners[first], corners[second]
+        points.extend([
+            tuple((2*a[k]+b[k])/3 for k in range(3)),
+            tuple((a[k]+2*b[k])/3 for k in range(3)),
+        ])
+    faces = ((0,2,1),(0,1,3),(0,3,2),(3,1,2))
+    for face in faces:
+        points.append(tuple(sum(corners[index][axis] for index in face)/3 for axis in range(3)))
+    return [
+        (x+offset[0], y+offset[1], z+offset[2])
+        for x,y,z in points
+    ]
+
+
+def test_gmsh_tet20_quality_reports_cubic_lagrange_jacobian_metrics(tmp_path):
+    mesh = tmp_path / "unit-tet20.msh"
+    _write_gmsh_tet20(mesh, _unit_tet20_points())
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["tet20_count"] == 1
+    assert result["min_tet20_jacobian_determinant"] == pytest.approx(1.0, abs=1e-12)
+    assert result["min_tet20_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "TET20_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_tet20_quality_rejects_inverted_mapping(tmp_path):
+    mesh = tmp_path / "inverted-tet20.msh"
+    points = [(-x,y,z) for x,y,z in _unit_tet20_points()]
+    _write_gmsh_tet20(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["inverted_tet20_count"] == 1
+    assert result["min_tet20_jacobian_determinant"] < 0.0
+
+
+def test_gmsh_tet20_quality_rejects_degenerate_mapping(tmp_path):
+    mesh = tmp_path / "flat-tet20.msh"
+    points = [(x,y,0.0) for x,y,_ in _unit_tet20_points()]
+    _write_gmsh_tet20(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_tet20_count"] == 1
+
+
+def test_gmsh_tet20_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "warped-tet20-warning.msh"
+    points = _unit_tet20_points()
+    points[4] = (points[4][0], points[4][1], points[4][2] + 0.08)
+    _write_gmsh_tet20(mesh, points)
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 1.0, "reject_below": 0.1}
+    )
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["min_tet20_scaled_jacobian"] < 1.0
+    assert result["tet20_elements_below_warning"] == 1
+
+
+def test_gmsh_quality_assessment_includes_tet20_in_mixed_volume_mesh(tmp_path):
+    mesh = tmp_path / "mixed-tet4-tet20.msh"
+    points = [
+        (0,0,0),(1,0,0),(0,1,0),(0,0,1),
+        *_unit_tet20_points(offset=(3.0,0.0,0.0)),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1,4,"1 2 3 4"),(2,29," ".join(str(index) for index in range(5,25)))],
+    )
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quality_assessment"] == "TET4_TET20"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
 # TET10 quadratic tetrahedral quality validation (Gmsh element type 11).
 def _write_gmsh_tet10(path, points, connectivity=None):
     node_rows = "\n".join(
