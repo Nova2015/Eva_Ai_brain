@@ -1287,3 +1287,108 @@ def test_gmsh_quality_assessment_includes_hex20_in_mixed_volume_mesh(tmp_path):
     assert result["quality_gate"] == "PASS"
     assert result["quality_assessment"] == "TET4_HEX20"
     assert result["quality_metrics_unavailable_element_types"] == []
+
+
+# TET10 quadratic tetrahedral quality validation (Gmsh element type 11).
+def _write_gmsh_tet10(path, points, connectivity=None):
+    node_rows = "\\n".join(
+        f"{index} {x} {y} {z}" for index, (x, y, z) in enumerate(points, 1)
+    )
+    if connectivity is None:
+        connectivity = " ".join(str(index) for index in range(1, 11))
+    path.write_text(
+        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
+        f"$Nodes\\n{len(points)}\\n{node_rows}\\n$EndNodes\\n"
+        "$Elements\\n1\\n"
+        f"1 11 2 1 1 {connectivity}\\n"
+        "$EndElements\\n",
+        encoding="utf-8",
+    )
+
+
+def _unit_tet10_points(offset=(0.0, 0.0, 0.0)):
+    base = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1),
+        (0.5, 0, 0), (0.5, 0.5, 0), (0, 0.5, 0),
+        (0, 0, 0.5), (0, 0.5, 0.5), (0.5, 0, 0.5),
+    ]
+    return [
+        (x + offset[0], y + offset[1], z + offset[2])
+        for x, y, z in base
+    ]
+
+
+def test_gmsh_tet10_quality_reports_quadratic_gauss_jacobian_metrics(tmp_path):
+    mesh = tmp_path / "unit-tet10.msh"
+    _write_gmsh_tet10(mesh, _unit_tet10_points())
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["tet10_count"] == 1
+    assert result["min_tet10_jacobian_determinant"] == pytest.approx(1.0, abs=1e-12)
+    assert result["min_tet10_scaled_jacobian"] == pytest.approx(1.0, abs=1e-12)
+    assert result["quality_assessment"] == "TET10_only"
+    assert result["quality_metrics_unavailable_element_types"] == []
+
+
+def test_gmsh_tet10_quality_rejects_inverted_mapping(tmp_path):
+    mesh = tmp_path / "inverted-tet10.msh"
+    points = [(-x, y, z) for x, y, z in _unit_tet10_points()]
+    _write_gmsh_tet10(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["inverted_tet10_count"] == 1
+    assert result["min_tet10_jacobian_determinant"] < 0.0
+    assert any("negative sampled Jacobian determinant" in issue for issue in result["issues"])
+
+
+def test_gmsh_tet10_quality_rejects_degenerate_mapping(tmp_path):
+    mesh = tmp_path / "flat-tet10.msh"
+    points = [(x, y, 0.0) for x, y, _ in _unit_tet10_points()]
+    _write_gmsh_tet10(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is False
+    assert result["quality_gate"] == "REJECT"
+    assert result["degenerate_tet10_count"] == 1
+
+
+def test_gmsh_tet10_quality_gate_warns_on_low_scaled_jacobian(tmp_path):
+    mesh = tmp_path / "warped-tet10-warning.msh"
+    points = _unit_tet10_points()
+    points[4] = (0.5, 0.0, 0.12)
+    _write_gmsh_tet10(mesh, points)
+
+    result = domain_validation.validate_gmsh_msh_file(
+        mesh, quality_thresholds={"warn_below": 1.0, "reject_below": 0.1}
+    )
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "WARN"
+    assert result["min_tet10_scaled_jacobian"] < 1.0
+    assert result["tet10_elements_below_warning"] == 1
+
+
+def test_gmsh_quality_assessment_includes_tet10_in_mixed_volume_mesh(tmp_path):
+    mesh = tmp_path / "mixed-tet4-tet10.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1),
+        *_unit_tet10_points(offset=(3.0, 0.0, 0.0)),
+    ]
+    _write_gmsh_mesh(
+        mesh, points,
+        [(1, 4, "1 2 3 4"), (2, 11, " ".join(str(index) for index in range(5, 15)))],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["quality_gate"] == "PASS"
+    assert result["quality_assessment"] == "TET4_TET10"
+    assert result["quality_metrics_unavailable_element_types"] == []
