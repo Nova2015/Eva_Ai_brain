@@ -904,7 +904,8 @@ def validate_gmsh_msh_file(
     """Validate ASCII MSH2 structure and selected element quality metrics.
 
     Quality metrics cover TRI3, QUAD4, QUAD8, TET4, TET10, TET20, HEX8,
-    HEX20, PRISM6, and PYRAMID5. QUAD4 and QUAD8 use sampled surface
+    HEX20, HEX27, PRISM6, and PYRAMID5. HEX27 uses tensor-product quadratic
+    Lagrange interpolation sampled at 3x3x3 Gauss points. QUAD4 and QUAD8 use sampled surface
     Jacobians and unsigned tangent metrics; QUAD8 uses a 3x3 grid. TET10 uses
     four degree-2 tetrahedral quadrature samples. TET20 uses cubic Lagrange
     shape functions sampled on a degree-4 barycentric lattice. HEX20 uses
