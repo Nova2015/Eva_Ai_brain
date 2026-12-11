@@ -1879,6 +1879,7 @@ def validate_gmsh_msh_file(
         surface_boundary_edge_count=surface_boundary_edges,
         surface_nonmanifold_edge_count=surface_nonmanifold_edges,
         surface_connected_component_count=surface_components,
+        tetra_topology_element_types=["TET4", "TET10", "TET20"],
         orphan_node_count=len(orphan_node_ids),
         orphan_node_ids=orphan_node_ids[:100],
         duplicate_element_count=len(duplicate_element_ids),
