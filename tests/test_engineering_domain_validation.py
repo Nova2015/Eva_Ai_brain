@@ -2141,3 +2141,56 @@ def test_gmsh_pyramid5_topology_matches_shared_faces(tmp_path, shared_face):
     assert result["pyramid_volume_boundary_face_count"] == 8
     assert result["pyramid_volume_nonmanifold_face_count"] == 0
     assert result["pyramid_volume_connected_component_count"] == 1
+
+
+# Unified volume topology connects conforming faces across element families.
+def test_gmsh_mixed_tetrahedron_pyramid_shared_triangular_face(tmp_path):
+    mesh = tmp_path / "mixed-tet4-pyramid5-shared-triangle.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0.5, 0.5, 1), (0.5, 0.5, -1),
+        (1, -1, 0), (0, -1, 0),
+    ]
+    _write_gmsh_mesh(
+        mesh,
+        points,
+        [
+            (1, 4, "1 2 3 4"),
+            (2, 7, "1 2 5 6 3"),
+        ],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["ok"] is True
+    assert result["mixed_volume_topology_element_types"] == [
+        "TET4", "TET10", "TET20", "HEX8", "HEX20", "HEX27",
+        "PRISM6", "PRISM18", "PYRAMID5",
+    ]
+    assert result["mixed_volume_boundary_face_count"] == 7
+    assert result["mixed_volume_nonmanifold_face_count"] == 0
+    assert result["mixed_volume_connected_component_count"] == 1
+    assert result["tetra_volume_connected_component_count"] == 1
+    assert result["pyramid_volume_connected_component_count"] == 1
+
+
+def test_gmsh_mixed_volume_topology_keeps_disconnected_families_separate(tmp_path):
+    mesh = tmp_path / "mixed-disconnected-tet4-pyramid5.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1),
+        (3, 0, 0), (4, 0, 0), (3.5, 1, 0), (3.5, 0.5, 1),
+        (4, 1, 0), (3, 1, 0),
+    ]
+    _write_gmsh_mesh(
+        mesh,
+        points,
+        [
+            (1, 4, "1 2 3 4"),
+            (2, 7, "5 6 9 10 8"),
+        ],
+    )
+
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+
+    assert result["mixed_volume_boundary_face_count"] == 9
+    assert result["mixed_volume_nonmanifold_face_count"] == 0
+    assert result["mixed_volume_connected_component_count"] == 2
