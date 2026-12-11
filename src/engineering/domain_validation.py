@@ -866,6 +866,7 @@ def validate_gmsh_msh_file(
         quality_thresholds=thresholds,
         quality_assessment=(
             "TRI3_TET4_HEX8_PRISM6" if tetra_qualities and triangle_qualities and hex8_scaled_jacobians and prism6_scaled_jacobians else
+            "TRI3_TET4_HEX8" if tetra_qualities and triangle_qualities and hex8_scaled_jacobians else
             "TRI3_TET4_PRISM6" if tetra_qualities and triangle_qualities and prism6_scaled_jacobians else
             "TRI3_HEX8_PRISM6" if triangle_qualities and hex8_scaled_jacobians and prism6_scaled_jacobians else
             "TET4_HEX8_PRISM6" if tetra_qualities and hex8_scaled_jacobians and prism6_scaled_jacobians else
