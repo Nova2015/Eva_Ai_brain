@@ -864,10 +864,13 @@ def validate_gmsh_msh_file(
 ) -> dict[str, Any]:
     """Validate ASCII MSH2 structure and selected element quality metrics.
 
-    Quality metrics cover TRI3, QUAD4, QUAD8, TET4, TET10, HEX8, HEX20, PRISM6, and PYRAMID5.
-    QUAD4 and QUAD8 use sampled surface Jacobians and unsigned tangent metrics;
-    QUAD8 uses a 3x3 grid. TET10 uses four degree-2 tetrahedral quadrature samples; sampled positivity is not a full-domain proof. HEX20 uses 3x3x3 Gauss-Legendre sample points.
-    PYRAMID5 uses four signed corner-tetra quality samples. Other recognized
+    Quality metrics cover TRI3, QUAD4, QUAD8, TET4, TET10, TET20, HEX8,
+    HEX20, PRISM6, and PYRAMID5. QUAD4 and QUAD8 use sampled surface
+    Jacobians and unsigned tangent metrics; QUAD8 uses a 3x3 grid. TET10 uses
+    four degree-2 tetrahedral quadrature samples. TET20 uses cubic Lagrange
+    shape functions sampled on a degree-4 barycentric lattice. HEX20 uses
+    3x3x3 Gauss-Legendre sample points. PYRAMID5 uses four signed corner-tetra
+    quality samples. Sampled positivity is not a full-domain proof. Other recognized
     element types remain connectivity-checked and are explicitly reported as
     not quality-assessed; sampled metrics are not full mesh certification.
     """
@@ -1234,14 +1237,14 @@ def validate_gmsh_msh_file(
         tetra_edge_lengths.extend(math.sqrt(value) for value in edge_lengths_sq)
 
     if not tetra_qualities and not triangle_qualities and not quad4_scaled_jacobians and not quad8_scaled_jacobians and not hex8_scaled_jacobians and not hex20_scaled_jacobians and not prism6_scaled_jacobians and not pyramid5_scaled_jacobians and not tet10_scaled_jacobians and elements:
-        warnings.append("No supported TRI3/QUAD4/QUAD8/TET4/TET10/HEX8/HEX20/PRISM6/PYRAMID5 quality metrics were computed; elements were connectivity-checked only")
+        warnings.append("No supported TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/PRISM6/PYRAMID5 quality metrics were computed; elements were connectivity-checked only")
     unsupported_3d_types = sorted(
         element_type for element_type, count in element_type_counts.items()
         if count and dimensions[element_type] in {"2d", "3d"} and element_type not in {2, 3, 4, 5, 6, 7, 11, 16, 17}
     )
     if unsupported_3d_types:
         warnings.append(
-            "Quality metrics cover TRI3/QUAD4/QUAD8/TET4/TET10/HEX8/HEX20/PRISM6/PYRAMID5 only; other surface/volume element types were not quality-assessed"
+            "Quality metrics cover TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/PRISM6/PYRAMID5 only; other surface/volume element types were not quality-assessed"
         )
     quad8_below_warn = sum(value < thresholds["warn_below"] for value in quad8_scaled_jacobians)
     quad8_below_reject = sum(value < thresholds["reject_below"] for value in quad8_scaled_jacobians)
@@ -1264,7 +1267,7 @@ def validate_gmsh_msh_file(
     pyramid5_below_warn = sum(value < thresholds["warn_below"] for value in pyramid5_scaled_jacobians)
     pyramid5_below_reject = sum(value < thresholds["reject_below"] for value in pyramid5_scaled_jacobians)
     if below_reject or triangle_below_reject or quad4_below_reject or quad8_below_reject or hex8_below_reject or hex20_below_reject or tet10_below_reject or tet20_below_reject or prism6_below_reject or pyramid5_below_reject:
-        issues.append(f"{below_reject + triangle_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + tet10_below_reject + tet20_below_reject + prism6_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/TET10/HEX8/HEX20/PRISM6/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
+        issues.append(f"{below_reject + triangle_below_reject + quad4_below_reject + quad8_below_reject + hex8_below_reject + hex20_below_reject + tet10_below_reject + tet20_below_reject + prism6_below_reject + pyramid5_below_reject} TRI3/QUAD4/QUAD8/TET4/TET10/TET20/HEX8/HEX20/PRISM6/PYRAMID5 element(s) are below the reject quality threshold {thresholds['reject_below']}")
     elif below_warn or triangle_below_warn or quad4_below_warn or quad8_below_warn or hex8_below_warn or hex20_below_warn or tet10_below_warn or tet20_below_warn or prism6_below_warn or pyramid5_below_warn:
         warnings.append(f"{below_warn + triangle_below_warn + quad4_below_warn + quad8_below_warn + hex8_below_warn + hex20_below_warn + tet10_below_warn + tet20_below_warn + prism6_below_warn + pyramid5_below_warn} TRI3/QUAD4/QUAD8/TET4/HEX8/HEX20/PRISM6/PYRAMID5 element(s) are below the warning quality threshold {thresholds['warn_below']}")
 
