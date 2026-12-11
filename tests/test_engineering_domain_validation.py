@@ -1851,3 +1851,68 @@ def test_gmsh_quad9_quality_rejects_sampled_normal_reversal(tmp_path):
     assert result["quality_gate"] == "REJECT"
     assert result["folded_quad9_count"] == 1
     assert any("folded sampled surface mapping" in issue for issue in result["issues"])
+
+
+def test_gmsh_surface_topology_connects_adjacent_quad4_elements(tmp_path):
+    mesh = tmp_path / "adjacent-quad4.msh"
+    _write_gmsh_mesh(
+        mesh,
+        [
+            (0, 0, 0), (1, 0, 0), (2, 0, 0),
+            (0, 1, 0), (1, 1, 0), (2, 1, 0),
+        ],
+        [(1, 3, "1 2 5 4"), (2, 3, "2 3 6 5")],
+    )
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["surface_boundary_edge_count"] == 6
+    assert result["surface_nonmanifold_edge_count"] == 0
+    assert result["surface_connected_component_count"] == 1
+    assert "QUAD4" in result["surface_topology_element_types"]
+
+
+def test_gmsh_surface_topology_matches_quadratic_quad8_quad9_shared_edge(tmp_path):
+    mesh = tmp_path / "mixed-quad8-quad9.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+        (0.5, 0, 0), (1, 0.5, 0), (0.5, 1, 0), (0, 0.5, 0),
+        (2, 0, 0), (2, 1, 0),
+        (1.5, 0, 0), (2, 0.5, 0), (1.5, 1, 0), (1.5, 0.5, 0),
+    ]
+    _write_gmsh_mesh(
+        mesh,
+        points,
+        [
+            (1, 16, "1 2 3 4 5 6 7 8"),
+            (2, 10, "2 9 10 3 11 12 13 6 14"),
+        ],
+    )
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["surface_boundary_edge_count"] == 6
+    assert result["surface_nonmanifold_edge_count"] == 0
+    assert result["surface_connected_component_count"] == 1
+    assert "QUAD8" in result["surface_topology_element_types"]
+    assert "QUAD9" in result["surface_topology_element_types"]
+
+
+def test_gmsh_surface_topology_detects_nonmanifold_tri6_edge_with_midside_node(tmp_path):
+    mesh = tmp_path / "nonmanifold-tri6.msh"
+    points = [
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), (0.5, 0, 0),
+        (0, -1, 0), (0, 0, 1),
+        (0, 0.5, 0), (0.5, 0.5, 0),
+        (0, -0.5, 0), (0.5, -0.5, 0),
+        (0, 0, 0.5), (0.5, 0, 0.5),
+    ]
+    _write_gmsh_mesh(
+        mesh,
+        points,
+        [
+            (1, 9, "1 2 3 4 8 7"),
+            (2, 9, "2 1 5 4 9 10"),
+            (3, 9, "1 2 6 4 12 11"),
+        ],
+    )
+    result = domain_validation.validate_gmsh_msh_file(mesh)
+    assert result["surface_nonmanifold_edge_count"] == 1
+    assert result["surface_connected_component_count"] == 1
+    assert any("non-manifold edge" in issue for issue in result["issues"])
