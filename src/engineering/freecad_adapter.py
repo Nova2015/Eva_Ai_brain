@@ -18,6 +18,7 @@ from typing import Any, Iterator
 
 from ..data_governance import record_governance_event, register_import
 from .domain_validation import validate_step_file
+from .unit_system import length_unit_metadata, normalize_length_unit, to_mm, vector_to_mm
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
@@ -44,6 +45,60 @@ def _positive_number(value: Any, field: str) -> float:
     if number <= 0 or not math.isfinite(number):
         raise ValueError(f"{field} must be a finite positive number")
     return number
+
+
+def _length_mm(operation: dict[str, Any], legacy_key: str, input_key: str,
+               unit: str, field: str, *, positive: bool = True) -> float:
+    """Read a canonical *_mm field or convert a user-unit field into mm."""
+    has_legacy, has_input = legacy_key in operation, input_key in operation
+    if has_legacy and has_input:
+        raise ValueError(f"{field} must use either {legacy_key} or {input_key}, not both")
+    if has_legacy:
+        value = operation[legacy_key]
+        if positive:
+            return _positive_number(value, f"{field}.{legacy_key}")
+        if isinstance(value, bool):
+            raise ValueError(f"{field}.{legacy_key} must be numeric")
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{field}.{legacy_key} must be numeric") from exc
+        if not math.isfinite(number) or number < 0:
+            raise ValueError(f"{field}.{legacy_key} must be finite and non-negative")
+        return number
+    if not has_input:
+        if not positive and legacy_key == "radius2_mm":
+            return 0.0
+        raise ValueError(f"{field}.{legacy_key} or {field}.{input_key} is required")
+    number = to_mm(operation[input_key], unit, field=f"{field}.{input_key}")
+    if (positive and number <= 0) or (not positive and number < 0):
+        qualifier = "positive" if positive else "non-negative"
+        raise ValueError(f"{field}.{input_key} must be finite and {qualifier}")
+    return number
+
+
+def _coordinates_mm(operation: dict[str, Any], legacy_key: str, input_key: str,
+                    unit: str, field: str) -> list[float]:
+    has_legacy, has_input = legacy_key in operation, input_key in operation
+    if has_legacy and has_input:
+        raise ValueError(f"{field} must use either {legacy_key} or {input_key}, not both")
+    if has_input:
+        return vector_to_mm(operation[input_key], unit, field=f"{field}.{input_key}")
+    values = operation.get(legacy_key, [0, 0, 0])
+    if not isinstance(values, (list, tuple)) or len(values) != 3:
+        raise ValueError(f"{field}.{legacy_key} must contain three coordinates")
+    coordinates = []
+    for axis, value in zip("xyz", values):
+        if isinstance(value, bool):
+            raise ValueError(f"{field}.{legacy_key}.{axis} must be numeric")
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{field}.{legacy_key}.{axis} must be numeric") from exc
+        if not math.isfinite(number):
+            raise ValueError(f"{field}.{legacy_key}.{axis} must be finite")
+        coordinates.append(number)
+    return coordinates
 
 
 def _output_root() -> Path:
@@ -395,6 +450,8 @@ def build_freecad_macro(
     workspace_id: str,
     actor_id: str,
     approved: bool,
+    input_unit: str = "mm",
+    display_unit: str = "mm",
 ) -> dict[str, Any]:
     """Generate a reviewed FreeCAD macro from safe structured operations."""
     if not isinstance(actor_id, str) or not actor_id.strip():
@@ -406,6 +463,8 @@ def build_freecad_macro(
     if approved is not True:
         raise PermissionError("Explicit approval is required to generate a FreeCAD macro")
     document_name = _identifier(document_name, "document_name")
+    input_unit = normalize_length_unit(input_unit)
+    unit_metadata = length_unit_metadata(input_unit, display_unit)
     if not isinstance(operations, list) or not operations:
         raise ValueError("At least one CAD operation is required")
     if len(operations) > 100:
@@ -440,23 +499,10 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            length = _positive_number(operation.get("length_mm"), f"{name}.length_mm")
-            width = _positive_number(operation.get("width_mm"), f"{name}.width_mm")
-            height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
-            position = operation.get("position_mm", [0, 0, 0])
-            if not isinstance(position, (list, tuple)) or len(position) != 3:
-                raise ValueError(f"{name}.position_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", position):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.position_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            length = _length_mm(operation, "length_mm", "length", input_unit, name)
+            width = _length_mm(operation, "width_mm", "width", input_unit, name)
+            height = _length_mm(operation, "height_mm", "height", input_unit, name)
+            coordinates = _coordinates_mm(operation, "position_mm", "position", input_unit, name)
 
             suffix = "" if box_count == 0 else f"_{box_count}"
             expected_var = f"_eva_expected_volume{suffix}"
@@ -506,22 +552,9 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            radius = _positive_number(operation.get("radius_mm"), f"{name}.radius_mm")
-            height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
-            position = operation.get("position_mm", [0, 0, 0])
-            if not isinstance(position, (list, tuple)) or len(position) != 3:
-                raise ValueError(f"{name}.position_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", position):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.position_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            radius = _length_mm(operation, "radius_mm", "radius", input_unit, name)
+            height = _length_mm(operation, "height_mm", "height", input_unit, name)
+            coordinates = _coordinates_mm(operation, "position_mm", "position", input_unit, name)
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
                 f"{name}.Shape = Part.makeCylinder({radius!r}, {height!r}, App.Vector({coordinates[0]!r}, {coordinates[1]!r}, {coordinates[2]!r}))",
@@ -537,21 +570,8 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            radius = _positive_number(operation.get("radius_mm"), f"{name}.radius_mm")
-            center = operation.get("center_mm", [0, 0, 0])
-            if not isinstance(center, (list, tuple)) or len(center) != 3:
-                raise ValueError(f"{name}.center_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", center):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.center_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.center_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.center_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            radius = _length_mm(operation, "radius_mm", "radius", input_unit, name)
+            coordinates = _coordinates_mm(operation, "center_mm", "center", input_unit, name)
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
                 f"{name}.Shape = Part.makeSphere({radius!r}, App.Vector({coordinates[0]!r}, {coordinates[1]!r}, {coordinates[2]!r}))",
@@ -566,31 +586,12 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            radius1 = _positive_number(operation.get("radius1_mm"), f"{name}.radius1_mm")
-            radius2_value = operation.get("radius2_mm", 0)
-            if isinstance(radius2_value, bool):
-                raise ValueError(f"{name}.radius2_mm must be numeric")
-            try:
-                radius2 = float(radius2_value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"{name}.radius2_mm must be numeric") from exc
-            if not math.isfinite(radius2) or radius2 < 0:
-                raise ValueError(f"{name}.radius2_mm must be finite and non-negative")
-            height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
-            position = operation.get("position_mm", [0, 0, 0])
-            if not isinstance(position, (list, tuple)) or len(position) != 3:
-                raise ValueError(f"{name}.position_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", position):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.position_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            radius1 = _length_mm(operation, "radius1_mm", "radius1", input_unit, name)
+            radius2 = _length_mm(
+                operation, "radius2_mm", "radius2", input_unit, name, positive=False
+            )
+            height = _length_mm(operation, "height_mm", "height", input_unit, name)
+            coordinates = _coordinates_mm(operation, "position_mm", "position", input_unit, name)
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
                 f"{name}.Shape = Part.makeCone({radius1!r}, {radius2!r}, {height!r}, App.Vector({coordinates[0]!r}, {coordinates[1]!r}, {coordinates[2]!r}))",
@@ -714,6 +715,7 @@ def build_freecad_macro(
             "macro_path": str(macro_path),
             "sha256": digest,
             "document_name": document_name,
+            "units": unit_metadata,
             "created_by": actor_id,
             "approved_by": actor_id,
             "operations": manifest_operations,
