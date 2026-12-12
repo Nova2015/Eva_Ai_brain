@@ -1498,6 +1498,20 @@ def run_freecad_macro(
     if len(export_match) > 1:
         raise PermissionError("FreeCAD macro contains ambiguous STEP export metadata")
     export_filename = export_match[0] if export_match else None
+    export_object_names = []
+    if export_filename is not None:
+        export_tree = ast.parse(macro_source, mode="exec")
+        for node in ast.walk(export_tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "Part"
+                and node.func.attr == "export"
+            ):
+                export_object_names = [
+                    value.args[0].value for value in node.args[0].elts
+                ]
     staged_export_path = None
     executable, _tool = _resolve_freecad_cli()
     execution_identity = build_freecad_execution_identity(
@@ -1618,6 +1632,7 @@ def run_freecad_macro(
             export_result = publish_freecad_step_export(
                 staged_export_path, export_filename,
                 owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                object_names=export_object_names,
             )
             staged_export_path.unlink(missing_ok=True)
 
