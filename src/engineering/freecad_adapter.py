@@ -10,15 +10,18 @@ import json
 import math
 import os
 import re
+import stat
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from ..data_governance import record_governance_event, register_import
+from .domain_validation import validate_step_file
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_EXPORT_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\\.(?:step|stp)$", re.IGNORECASE)
 _ALLOWED_OPERATIONS = {
     "create_box", "create_cylinder", "create_sphere", "create_cone",
     "boolean_cut", "boolean_fuse", "boolean_common",
@@ -189,10 +192,10 @@ def _locked_macro_directory(root: Path):
         yield locked
 
 def _write_exclusive(
-    directory: Path, directory_fd: int | None, filename: str, content: str,
+    directory: Path, directory_fd: int | None, filename: str, content: str | bytes,
     held_handles: list[Any],
 ) -> None:
-    encoded = content.encode("utf-8")
+    encoded = content if isinstance(content, bytes) else content.encode("utf-8")
     if directory_fd is not None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = os.open(filename, flags, 0o600, dir_fd=directory_fd)
@@ -232,6 +235,85 @@ def _write_exclusive(
         raise OSError(ctypes.get_last_error(), f"Cannot write output file: {filename}")
     if written.value != len(encoded):
         raise OSError(f"Short write while creating output file: {filename}")
+
+
+
+def publish_freecad_step_export(
+    staged_step_path: str | os.PathLike[str],
+    filename: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> dict[str, Any]:
+    """Validate a private FreeCAD STEP output, then publish it by exclusive creation.
+
+    This is separate from macro execution: callers invoke it only after the
+    approved FreeCAD process completes successfully.
+    """
+    if not isinstance(actor_id, str) or not actor_id.strip():
+        raise ValueError("actor_id is required")
+    if not isinstance(owner_id, str) or not owner_id.strip() or actor_id != owner_id:
+        raise PermissionError("Only the authenticated owner may publish a FreeCAD STEP export")
+    if not isinstance(workspace_id, str) or not workspace_id.strip():
+        raise ValueError("workspace_id is required")
+    if not isinstance(filename, str) or not _EXPORT_FILENAME.fullmatch(filename):
+        raise ValueError("STEP export filename must be a safe .step or .stp basename")
+
+    staged = Path(staged_step_path)
+    if staged.name != "_eva_export.step" or staged.is_symlink() or not staged.is_file():
+        raise PermissionError("FreeCAD STEP output must be the private _eva_export.step regular file")
+    staged = staged.resolve(strict=True)
+    info = staged.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise PermissionError("FreeCAD STEP output must be a regular file")
+    validation = validate_step_file(staged)
+    if not validation.get("ok"):
+        raise ValueError("FreeCAD STEP validation failed: " + "; ".join(validation.get("issues", [])))
+
+    payload = staged.read_bytes()
+    if len(payload) != info.st_size:
+        raise ValueError("FreeCAD STEP output changed while being read")
+    digest = hashlib.sha256(payload).hexdigest()
+    root = _output_root()
+    destination = root / "exports" / filename
+    with _locked_output_directory(root, "exports") as (export_dir, directory_fd, handles):
+        _write_exclusive(export_dir, directory_fd, filename, payload, handles)
+        try:
+            record = register_import(
+                destination, source="engineering_generated:freecad_step_export",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                classification="confidential",
+            )
+            if record.get("sha256") != digest:
+                raise ValueError("Registered STEP export SHA-256 does not match the validated bytes")
+            record_governance_event(
+                record["data_id"], "freecad_step_export_published",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={
+                    "filename": filename, "sha256": digest,
+                    "file_size_bytes": len(payload),
+                    "validator": validation.get("validator"),
+                    "validation_status": validation.get("status"),
+                },
+            )
+        except BaseException:
+            if directory_fd is not None:
+                os.unlink(filename, dir_fd=directory_fd)
+            else:
+                destination.unlink(missing_ok=True)
+            raise
+
+    return {
+        "status": "published",
+        "data_id": record["data_id"],
+        "path": str(destination),
+        "filename": filename,
+        "sha256": digest,
+        "file_size_bytes": len(payload),
+        "validation": validation,
+    }
+
 
 
 def build_freecad_macro(
