@@ -303,22 +303,27 @@ def test_freecad_cylinder_rejects_boolean_position_coordinates(tmp_path, monkeyp
         )
 
 
-@pytest.mark.parametrize(
-    "operation",
-    [
-        {"op": "export_step", "objects": ["Box"], "filename": "part.step"},
-        {"op": "save_document", "filename": "part.FCStd"},
-    ],
-)
-def test_freecad_macro_temporarily_disables_path_based_exports(
-    tmp_path, monkeypatch, operation
+def test_freecad_macro_allows_governed_step_export_but_keeps_document_save_disabled(
+    tmp_path, monkeypatch
 ):
     monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
-    with pytest.raises(ValueError, match="temporarily disabled"):
+    with pytest.raises(ValueError, match="save_document remains disabled"):
         freecad_adapter.build_freecad_macro(
-            [operation], owner_id="owner-1", workspace_id="cad",
-            actor_id="owner-1", approved=True,
+            [{"op": "save_document", "filename": "part.FCStd"}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
         )
+
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_box", "name": "Box", "length_mm": 10,
+             "width_mm": 10, "height_mm": 2},
+            {"op": "export_step", "objects": ["Box"], "filename": "part.step"},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    macro = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+    assert "# EVA_STEP_EXPORT_NAME:part.step" in macro
+    assert 'Part.export([doc.getObject("Box")], "_eva_export.step")' in macro
 
 
 @pytest.mark.skipif(__import__("os").name != "nt", reason="Windows reparse-point protection")
@@ -458,7 +463,12 @@ def test_freecad_exports_directory_rejects_symlink(tmp_path):
     outside = tmp_path / "outside"
     root.mkdir()
     outside.mkdir()
-    (root / "exports").symlink_to(outside, target_is_directory=True)
+    try:
+        (root / "exports").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Creating Windows symlinks requires elevated privilege or Developer Mode")
+        raise
     with pytest.raises(OSError):
         with freecad_adapter._locked_output_directory(root, "exports"):
             pass
