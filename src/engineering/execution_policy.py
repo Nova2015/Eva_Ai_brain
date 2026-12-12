@@ -678,7 +678,7 @@ _FREECAD_FORBIDDEN_MACRO_TOKENS = (
     "import os", "import subprocess", "import socket", "import sys",
     "import shutil", "import pathlib", "import urllib", "import requests",
     "exec(", "eval(", "__import__(", "os.system", "subprocess.",
-    "doc.saveas", "doc.save(", "import.export", "part.export",
+    "doc.saveas", "doc.save(", "import.export",
     "open(", "sendto(", "connect(",
 )
 
@@ -776,7 +776,7 @@ def _validate_freecad_macro_source(source: str) -> None:
         "Vector", "addObject", "recompute", "getObject", "Shape",
         "isNull", "isValid", "isfinite", "Volume", "Visibility",
         "BoundBox", "XLength", "YLength", "ZLength",
-        "XMin", "YMin", "ZMin",
+        "XMin", "YMin", "ZMin", "export",
     }
     for node in (item for item in ast.walk(tree) if isinstance(item, ast.Attribute)):
         if node.attr not in allowed_attributes:
@@ -788,7 +788,7 @@ def _validate_freecad_macro_source(source: str) -> None:
     allowed_attribute_calls = {
         ("App", "newDocument"), ("App", "Vector"),
         ("Part", "makeBox"), ("Part", "makeCylinder"),
-        ("Part", "makeSphere"), ("Part", "makeCone"),
+        ("Part", "makeSphere"), ("Part", "makeCone"), ("Part", "export"),
         ("doc", "addObject"), ("doc", "recompute"), ("doc", "getObject"),
         ("_eva_shape", "isNull"), ("_eva_shape", "isValid"),
         ("math", "isfinite"),
@@ -1218,6 +1218,52 @@ def _validate_freecad_macro_source(source: str) -> None:
         "doc", "_eva_expected_objects", "_eva_obj",
         "_eva_shape", "_eva_volume",
     } | created_names | volume_targets | expected_bbox_names
+
+    export_calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "Part"
+        and node.func.attr == "export"
+    ]
+    export_markers = re.findall(
+        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\\.(?:step|stp))$",
+        source,
+    )
+    if len(export_calls) > 1 or len(export_markers) > 1:
+        raise PermissionError("FreeCAD macro may contain only one governed STEP export")
+    if bool(export_calls) != bool(export_markers):
+        raise PermissionError("FreeCAD STEP export metadata does not match the export call")
+    if export_calls:
+        export_call = export_calls[0]
+        if (
+            len(tree.body) < 2
+            or not isinstance(tree.body[-2], ast.Expr)
+            or tree.body[-2].value is not export_call
+            or not isinstance(tree.body[-1], ast.Expr)
+            or not isinstance(tree.body[-1].value, ast.Call)
+            or not isinstance(tree.body[-1].value.func, ast.Name)
+            or tree.body[-1].value.func.id != "print"
+            or len(export_call.args) != 2
+            or not isinstance(export_call.args[0], ast.List)
+            or not export_call.args[0].elts
+            or not isinstance(export_call.args[1], ast.Constant)
+            or export_call.args[1].value != "_eva_export.step"
+            or export_call.keywords
+        ):
+            raise PermissionError("FreeCAD STEP export must be the final validated staging operation")
+        selected_export_names = []
+        for value in export_call.args[0].elts:
+            if not _is_doc_get_object_call(value):
+                raise PermissionError("STEP export may reference only known document objects")
+            selected_export_names.append(value.args[0].value)
+        if (
+            not selected_export_names
+            or len(selected_export_names) != len(set(selected_export_names))
+        ):
+            raise PermissionError("STEP export object list must be non-empty and unique")
+
     def _is_doc_get_object_call(value, *, require_known_name=True):
         return (
             isinstance(value, ast.Call)
