@@ -283,27 +283,63 @@ def build_freecad_macro(
             length = _positive_number(operation.get("length_mm"), f"{name}.length_mm")
             width = _positive_number(operation.get("width_mm"), f"{name}.width_mm")
             height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
+            position = operation.get("position_mm", [0, 0, 0])
+            if not isinstance(position, (list, tuple)) or len(position) != 3:
+                raise ValueError(f"{name}.position_mm must contain three coordinates")
+            coordinates = []
+            for axis, value in zip("xyz", position):
+                if isinstance(value, bool):
+                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
+                try:
+                    coordinate = float(value)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{name}.position_mm.{axis} must be numeric") from exc
+                if not math.isfinite(coordinate):
+                    raise ValueError(f"{name}.position_mm.{axis} must be finite")
+                coordinates.append(coordinate)
+
             suffix = "" if box_count == 0 else f"_{box_count}"
             expected_var = f"_eva_expected_volume{suffix}"
             actual_var = f"_eva_actual_volume{suffix}"
             tolerance_var = f"_eva_volume_tolerance{suffix}"
+            bbox_var = f"_eva_bbox{suffix}"
+            actual_vars = [
+                f"_eva_actual_{axis}{suffix}"
+                for axis in ("xlength", "ylength", "zlength", "xmin", "ymin", "zmin")
+            ]
+            expected_values = [length, width, height, *coordinates]
+            bbox_attributes = ["XLength", "YLength", "ZLength", "XMin", "YMin", "ZMin"]
 
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
-                f"{name}.Shape = Part.makeBox({length!r}, {width!r}, {height!r})",
+                f"{name}.Shape = Part.makeBox({length!r}, {width!r}, {height!r}, App.Vector({coordinates[0]!r}, {coordinates[1]!r}, {coordinates[2]!r}))",
                 "doc.recompute()",
                 f"{expected_var} = {length * width * height!r}",
                 f"{actual_var} = float({name}.Shape.Volume)",
                 f"{tolerance_var} = max(1e-7, abs({expected_var}) * 1e-9)",
+                f"{bbox_var} = {name}.Shape.BoundBox",
+            ])
+            for actual_name, attribute in zip(actual_vars, bbox_attributes):
+                lines.append(f"{actual_name} = float({bbox_var}.{attribute})")
+            bbox_condition = " or ".join(
+                f"abs({actual_name} - {expected!r}) > max(1e-7, abs({expected!r}) * 1e-9)"
+                for actual_name, expected in zip(actual_vars, expected_values)
+            )
+            expected_bounds_literal = repr(expected_values)
+            actual_bounds_literal = "[" + ", ".join(actual_vars) + "]"
+            lines.extend([
+                f"if {bbox_condition}:",
+                f"    raise RuntimeError('EVA bounding-box validation failed for {name}')",
                 f"if abs({actual_var} - {expected_var}) > {tolerance_var}:",
                 f"    raise RuntimeError('EVA volume validation failed for {name}: expected=' + repr({expected_var}) + ', actual=' + repr({actual_var}))",
-                f"print('EVA_GEOMETRY_VALIDATION_OK:{name}:expected=' + repr({expected_var}) + ':actual=' + repr({actual_var}))",
+                f"print('EVA_GEOMETRY_VALIDATION_OK:{name}:expected_volume=' + repr({expected_var}) + ':actual_volume=' + repr({actual_var}) + ':expected_bounds=' + repr({expected_bounds_literal}) + ':actual_bounds=' + repr({actual_bounds_literal}))",
             ])
             box_count += 1
             known_objects.add(name)
             manifest_operations.append({
                 "op": op, "name": name, "length_mm": length,
                 "width_mm": width, "height_mm": height,
+                "position_mm": coordinates,
             })
 
         elif op == "create_cylinder":

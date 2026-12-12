@@ -10,10 +10,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
 StrictNumber = Union[StrictFloat, StrictInt]
 
-try:
-    from ..rag.rag_routes_v2 import get_user_id
-except ImportError:
-    from rag.rag_routes_v2 import get_user_id
+from ..auth_dependency import get_user_id
 from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
@@ -1210,4 +1207,3 @@ def engineering_workflow_report(
     if not jobs:
         raise HTTPException(status_code=404, detail="No jobs found for this workflow")
     return HTMLResponse(report.build_workflow_report(jobs, title=f"Workflow {workflow_id}"))
-

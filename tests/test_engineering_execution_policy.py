@@ -51,14 +51,23 @@ def _freecad_valid_macro_source(macro_id: str) -> str:
         "import math\n"
         "doc = App.newDocument('EVA_Test')\n"
         "TestObject = doc.addObject('Part::Feature', 'TestObject')\n"
-        "TestObject.Shape = Part.makeBox(1, 1, 1)\n"
+        "TestObject.Shape = Part.makeBox(1, 1, 1, App.Vector(0.0, 0.0, 0.0))\n"
         "doc.recompute()\n"
         "_eva_expected_volume = 1.0\n"
         "_eva_actual_volume = float(TestObject.Shape.Volume)\n"
         "_eva_volume_tolerance = max(1e-7, abs(_eva_expected_volume) * 1e-9)\n"
+        "_eva_bbox = TestObject.Shape.BoundBox\n"
+        "_eva_actual_xlength = float(_eva_bbox.XLength)\n"
+        "_eva_actual_ylength = float(_eva_bbox.YLength)\n"
+        "_eva_actual_zlength = float(_eva_bbox.ZLength)\n"
+        "_eva_actual_xmin = float(_eva_bbox.XMin)\n"
+        "_eva_actual_ymin = float(_eva_bbox.YMin)\n"
+        "_eva_actual_zmin = float(_eva_bbox.ZMin)\n"
+        "if abs(_eva_actual_xlength - 1.0) > max(1e-7, abs(1.0) * 1e-9) or abs(_eva_actual_ylength - 1.0) > max(1e-7, abs(1.0) * 1e-9) or abs(_eva_actual_zlength - 1.0) > max(1e-7, abs(1.0) * 1e-9) or abs(_eva_actual_xmin - 0.0) > max(1e-7, abs(0.0) * 1e-9) or abs(_eva_actual_ymin - 0.0) > max(1e-7, abs(0.0) * 1e-9) or abs(_eva_actual_zmin - 0.0) > max(1e-7, abs(0.0) * 1e-9):\n"
+        "    raise RuntimeError('EVA bounding-box validation failed for TestObject')\n"
         "if abs(_eva_actual_volume - _eva_expected_volume) > _eva_volume_tolerance:\n"
         "    raise RuntimeError('EVA volume validation failed for TestObject: expected=' + repr(_eva_expected_volume) + ', actual=' + repr(_eva_actual_volume))\n"
-        "print('EVA_GEOMETRY_VALIDATION_OK:TestObject:expected=' + repr(_eva_expected_volume) + ':actual=' + repr(_eva_actual_volume))\n"
+        "print('EVA_GEOMETRY_VALIDATION_OK:TestObject:expected_volume=' + repr(_eva_expected_volume) + ':actual_volume=' + repr(_eva_actual_volume) + ':expected_bounds=' + repr([1.0, 1.0, 1.0, 0.0, 0.0, 0.0]) + ':actual_bounds=' + repr([_eva_actual_xlength, _eva_actual_ylength, _eva_actual_zlength, _eva_actual_xmin, _eva_actual_ymin, _eva_actual_zmin]))\n"
         "doc.recompute()\n"
         "_eva_expected_objects = ['TestObject']\n"
         "for _eva_name in _eva_expected_objects:\n"
@@ -1169,20 +1178,52 @@ def _freecad_multi_box_macro_source(macro_id: str) -> str:
         "doc.recompute()\n"
         "_eva_expected_objects = ['TestObject']",
         "SecondBox = doc.addObject('Part::Feature', 'SecondBox')\n"
-        "SecondBox.Shape = Part.makeBox(2, 3, 4)\n"
+        "SecondBox.Shape = Part.makeBox(2, 3, 4, App.Vector(0.0, 0.0, 0.0))\n"
         "doc.recompute()\n"
         "_eva_expected_volume_1 = 24.0\n"
         "_eva_actual_volume_1 = float(SecondBox.Shape.Volume)\n"
         "_eva_volume_tolerance_1 = max(1e-7, abs(_eva_expected_volume_1) * 1e-9)\n"
+        "_eva_bbox_1 = SecondBox.Shape.BoundBox\n"
+        "_eva_actual_xlength_1 = float(_eva_bbox_1.XLength)\n"
+        "_eva_actual_ylength_1 = float(_eva_bbox_1.YLength)\n"
+        "_eva_actual_zlength_1 = float(_eva_bbox_1.ZLength)\n"
+        "_eva_actual_xmin_1 = float(_eva_bbox_1.XMin)\n"
+        "_eva_actual_ymin_1 = float(_eva_bbox_1.YMin)\n"
+        "_eva_actual_zmin_1 = float(_eva_bbox_1.ZMin)\n"
+        "if abs(_eva_actual_xlength_1 - 2.0) > max(1e-7, abs(2.0) * 1e-9) or abs(_eva_actual_ylength_1 - 3.0) > max(1e-7, abs(3.0) * 1e-9) or abs(_eva_actual_zlength_1 - 4.0) > max(1e-7, abs(4.0) * 1e-9) or abs(_eva_actual_xmin_1 - 0.0) > max(1e-7, abs(0.0) * 1e-9) or abs(_eva_actual_ymin_1 - 0.0) > max(1e-7, abs(0.0) * 1e-9) or abs(_eva_actual_zmin_1 - 0.0) > max(1e-7, abs(0.0) * 1e-9):\n"
+        "    raise RuntimeError('EVA bounding-box validation failed for SecondBox')\n"
         "if abs(_eva_actual_volume_1 - _eva_expected_volume_1) > _eva_volume_tolerance_1:\n"
         "    raise RuntimeError('EVA volume validation failed for SecondBox: expected=' + repr(_eva_expected_volume_1) + ', actual=' + repr(_eva_actual_volume_1))\n"
-        "print('EVA_GEOMETRY_VALIDATION_OK:SecondBox:expected=' + repr(_eva_expected_volume_1) + ':actual=' + repr(_eva_actual_volume_1))\n"
+        "print('EVA_GEOMETRY_VALIDATION_OK:SecondBox:expected_volume=' + repr(_eva_expected_volume_1) + ':actual_volume=' + repr(_eva_actual_volume_1) + ':expected_bounds=' + repr([2.0, 3.0, 4.0, 0.0, 0.0, 0.0]) + ':actual_bounds=' + repr([_eva_actual_xlength_1, _eva_actual_ylength_1, _eva_actual_zlength_1, _eva_actual_xmin_1, _eva_actual_ymin_1, _eva_actual_zmin_1]))\n"
         "doc.recompute()\n"
         "_eva_expected_objects = ['TestObject', 'SecondBox']",
         1,
     )
     return source
 
+
+
+
+def test_freecad_macro_ast_rejects_loose_bounding_box_tolerance():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_valid_macro_source(macro_id).replace(
+        "max(1e-7, abs(1.0) * 1e-9)",
+        "max(1e-7, abs(1.0) * 1e-6)",
+        1,
+    )
+    with pytest.raises(PermissionError, match="bounding-box assertion is missing"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_missing_bounding_box_values_in_log():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_valid_macro_source(macro_id).replace(
+        ":actual_bounds=' + repr([_eva_actual_xlength, _eva_actual_ylength, _eva_actual_zlength, _eva_actual_xmin, _eva_actual_ymin, _eva_actual_zmin])",
+        ":actual_bounds=' + repr([])",
+        1,
+    )
+    with pytest.raises(PermissionError, match="geometry validation marker is invalid"):
+        execution_policy._validate_freecad_macro_source(source)
 
 def test_freecad_macro_ast_accepts_multiple_box_volume_validations():
     macro_id = "EVA-FCAD-" + "A" * 32
@@ -1354,3 +1395,45 @@ def test_freecad_staging_rejects_macro_changed_after_governance_registration(
     run_dir.mkdir()
     with pytest.raises(PermissionError, match="changed before execution staging"):
         execution_policy._stage_freecad_macro_copy(artifact, record, run_dir)
+
+
+def _freecad_macro_with_nonzero_placement():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_valid_macro_source(macro_id)
+
+    replacements = [
+        ("App.Vector(0.0, 0.0, 0.0)", "App.Vector(10.0, 20.0, 30.0)"),
+        ("_eva_actual_xmin - 0.0", "_eva_actual_xmin - 10.0"),
+        ("_eva_actual_ymin - 0.0", "_eva_actual_ymin - 20.0"),
+        ("_eva_actual_zmin - 0.0", "_eva_actual_zmin - 30.0"),
+        ("abs(0.0) * 1e-9", "abs(10.0) * 1e-9"),
+        ("abs(0.0) * 1e-9", "abs(20.0) * 1e-9"),
+        ("abs(0.0) * 1e-9", "abs(30.0) * 1e-9"),
+        ("[1.0, 1.0, 1.0, 0.0, 0.0, 0.0]",
+         "[1.0, 1.0, 1.0, 10.0, 20.0, 30.0]"),
+    ]
+
+    for old, new in replacements:
+        if old not in source:
+            raise AssertionError(f"Expected fixture text not found: {old}")
+        source = source.replace(old, new, 1)
+
+    return source
+
+
+def test_freecad_macro_ast_accepts_consistent_nonzero_box_placement():
+    source = _freecad_macro_with_nonzero_placement()
+    execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_placement_without_matching_bounds():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_valid_macro_source(macro_id)
+    source = source.replace(
+        "App.Vector(0.0, 0.0, 0.0)",
+        "App.Vector(10.0, 20.0, 30.0)",
+        1,
+    )
+
+    with pytest.raises(PermissionError, match="bounding-box assertion is missing"):
+        execution_policy._validate_freecad_macro_source(source)

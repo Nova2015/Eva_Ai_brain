@@ -775,6 +775,8 @@ def _validate_freecad_macro_source(source: str) -> None:
         "newDocument", "makeBox", "makeCylinder", "makeSphere", "makeCone",
         "Vector", "addObject", "recompute", "getObject", "Shape",
         "isNull", "isValid", "isfinite", "Volume", "Visibility",
+        "BoundBox", "XLength", "YLength", "ZLength",
+        "XMin", "YMin", "ZMin",
     }
     for node in (item for item in ast.walk(tree) if isinstance(item, ast.Attribute)):
         if node.attr not in allowed_attributes:
@@ -865,6 +867,8 @@ def _validate_freecad_macro_source(source: str) -> None:
 
     box_assignments.sort(key=lambda node: node.lineno)
 
+    expected_bbox_names = set()
+
     if box_assignments:
         volume_assignments = [
             node for node in ast.walk(tree)
@@ -888,24 +892,64 @@ def _validate_freecad_macro_source(source: str) -> None:
         expected_names = set()
         expected_geometry_markers = []
 
+        bbox_assignments = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and re.fullmatch(
+                r"_eva_(bbox|actual_(xlength|ylength|zlength|xmin|ymin|zmin))(?:_\d+)?",
+                node.targets[0].id,
+            )
+        ]
+        bbox_by_name = {
+            node.targets[0].id: node for node in bbox_assignments
+        }
+
+        if len(bbox_assignments) != 7 * len(box_assignments):
+            raise PermissionError("FreeCAD bounding-box assignments are incomplete")
+
         for index, box in enumerate(box_assignments):
             box_name = box.targets[0].value.id
             dims = box.value.args
 
-            if len(dims) != 3 or any(
+            if len(dims) != 4 or any(
                 not isinstance(x, ast.Constant)
                 or isinstance(x.value, bool)
                 or not isinstance(x.value, (int, float))
                 or not math.isfinite(float(x.value))
                 or float(x.value) <= 0
-                for x in dims
+                for x in dims[:3]
             ):
                 raise PermissionError("FreeCAD box dimensions are invalid")
 
+            vector = dims[3]
+            if (
+                not isinstance(vector, ast.Call)
+                or not isinstance(vector.func, ast.Attribute)
+                or not isinstance(vector.func.value, ast.Name)
+                or vector.func.value.id != "App"
+                or vector.func.attr != "Vector"
+                or vector.keywords
+                or len(vector.args) != 3
+                or any(
+                    not isinstance(x, ast.Constant)
+                    or isinstance(x.value, bool)
+                    or not isinstance(x.value, (int, float))
+                    or not math.isfinite(float(x.value))
+                    for x in vector.args
+                )
+            ):
+                raise PermissionError("FreeCAD box placement vector is invalid")
+
+            expected_bounds = [
+                float(dims[0].value), float(dims[1].value),
+                float(dims[2].value),
+                *(float(x.value) for x in vector.args),
+            ]
+
             expected_volume = (
-                float(dims[0].value)
-                * float(dims[1].value)
-                * float(dims[2].value)
+                expected_bounds[0] * expected_bounds[1] * expected_bounds[2]
             )
 
             suffix = "" if index == 0 else f"_{index}"
@@ -943,6 +987,70 @@ def _validate_freecad_macro_source(source: str) -> None:
             if ast.unparse(by_name[tolerance_var].value) != tolerance_expr:
                 raise PermissionError("FreeCAD volume tolerance expression is invalid")
 
+            suffix_bbox = "" if index == 0 else f"_{index}"
+            bbox_var = f"_eva_bbox{suffix_bbox}"
+            actual_bbox_vars = [
+                f"_eva_actual_{axis}{suffix_bbox}"
+                for axis in ("xlength", "ylength", "zlength", "xmin", "ymin", "zmin")
+            ]
+            bbox_names = {bbox_var, *actual_bbox_vars}
+            if not bbox_names.issubset(bbox_by_name):
+                raise PermissionError("FreeCAD bounding-box assignments are incomplete")
+
+            expected_bbox_expr = f"{box_name}.Shape.BoundBox"
+            if ast.unparse(bbox_by_name[bbox_var].value) != expected_bbox_expr:
+                raise PermissionError("FreeCAD bounding-box source is invalid")
+
+            bbox_attributes = [
+                "XLength", "YLength", "ZLength", "XMin", "YMin", "ZMin"
+            ]
+            for actual_name, attribute in zip(actual_bbox_vars, bbox_attributes):
+                expected_expr = f"float({bbox_var}.{attribute})"
+                if ast.unparse(bbox_by_name[actual_name].value) != expected_expr:
+                    raise PermissionError("FreeCAD bounding-box measurement is invalid")
+
+            expected_bbox_terms = [
+                f"abs({actual_name} - {expected!r}) > "
+                f"max(1e-07, abs({expected!r}) * 1e-09)"
+                for actual_name, expected in zip(actual_bbox_vars, expected_bounds)
+            ]
+
+            def _matches_bbox_assertion(node):
+                def flatten_or(value):
+                    if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
+                        terms = []
+                        for child in value.values:
+                            terms.extend(flatten_or(child))
+                        return terms
+                    return [value]
+
+                actual_terms = [
+                    ast.unparse(term)
+                    for term in flatten_or(node)
+                ]
+                return actual_terms == expected_bbox_terms
+            bbox_conditions = [
+                node for node in ast.walk(tree)
+                if isinstance(node, ast.If)
+                and _matches_bbox_assertion(node.test)
+            ]
+            if len(bbox_conditions) != 1:
+                raise PermissionError("FreeCAD bounding-box assertion is missing")
+
+            bbox_body = bbox_conditions[0].body
+            if (
+                len(bbox_body) != 1
+                or not isinstance(bbox_body[0], ast.Raise)
+                or not isinstance(bbox_body[0].exc, ast.Call)
+                or not isinstance(bbox_body[0].exc.func, ast.Name)
+                or bbox_body[0].exc.func.id != "RuntimeError"
+                or len(bbox_body[0].exc.args) != 1
+                or not isinstance(bbox_body[0].exc.args[0], ast.Constant)
+                or bbox_body[0].exc.args[0].value
+                    != f"EVA bounding-box validation failed for {box_name}"
+            ):
+                raise PermissionError("FreeCAD bounding-box failure path is invalid")
+
             condition_expr = (
                 f"abs({actual_var} - {expected_var}) > {tolerance_var}"
             )
@@ -970,10 +1078,14 @@ def _validate_freecad_macro_source(source: str) -> None:
                     "FreeCAD volume assertion failure path is invalid"
                 )
 
+            expected_bounds_literal = repr(expected_bounds)
+            actual_bounds_literal = "[" + ", ".join(actual_bbox_vars) + "]"
             marker_source = (
                 "print('EVA_GEOMETRY_VALIDATION_OK:" + box_name
-                + ":expected=' + repr(" + expected_var + ")"
-                + " + ':actual=' + repr(" + actual_var + "))"
+                + ":expected_volume=' + repr(" + expected_var + ")"
+                + " + ':actual_volume=' + repr(" + actual_var + ")"
+                + " + ':expected_bounds=' + repr(" + expected_bounds_literal + ")"
+                + " + ':actual_bounds=' + repr(" + actual_bounds_literal + "))"
             )
             expected_geometry_markers.append(
                 ast.unparse(ast.parse(marker_source).body[0])
@@ -981,6 +1093,20 @@ def _validate_freecad_macro_source(source: str) -> None:
 
         if set(by_name) != expected_names:
             raise PermissionError("FreeCAD box volume assignments are invalid")
+
+        for index in range(len(box_assignments)):
+            suffix_bbox = "" if index == 0 else f"_{index}"
+            expected_bbox_names.add(f"_eva_bbox{suffix_bbox}")
+            expected_bbox_names.update(
+                f"_eva_actual_{axis}{suffix_bbox}"
+                for axis in ("xlength", "ylength", "zlength", "xmin", "ymin", "zmin")
+            )
+
+        if (
+            len(bbox_by_name) != len(bbox_assignments)
+            or set(bbox_by_name) != expected_bbox_names
+        ):
+            raise PermissionError("FreeCAD bounding-box assignments are invalid")
 
         if geometry_markers != expected_geometry_markers:
             raise PermissionError("FreeCAD geometry validation marker is invalid")
@@ -991,7 +1117,7 @@ def _validate_freecad_macro_source(source: str) -> None:
         conditional_count = sum(
             isinstance(node, ast.If) for node in ast.walk(tree)
         )
-        if conditional_count != 3 + len(box_assignments):
+        if conditional_count != 3 + 2 * len(box_assignments):
             raise PermissionError("FreeCAD macro contains an unexpected conditional")
 
     else:
@@ -1091,7 +1217,7 @@ def _validate_freecad_macro_source(source: str) -> None:
     simple_targets = {
         "doc", "_eva_expected_objects", "_eva_obj",
         "_eva_shape", "_eva_volume",
-    } | created_names | volume_targets
+    } | created_names | volume_targets | expected_bbox_names
     def _is_doc_get_object_call(value, *, require_known_name=True):
         return (
             isinstance(value, ast.Call)
