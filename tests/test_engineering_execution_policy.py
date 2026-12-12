@@ -1518,6 +1518,8 @@ def test_freecad_runner_publishes_only_validated_private_step_export(
     assert result["export_performed"] is True
     assert export["filename"] == "DoorTrim.step"
     assert export["object_names"] == ["Base"]
+    assert export["source_macro_data_id"] == record["data_id"]
+    assert export["source_macro_sha256"] == record["sha256"]
     assert published.is_file()
     assert hashlib.sha256(published.read_bytes()).hexdigest() == export["sha256"]
     assert not (Path(result["log_directory"]) / "_eva_export.step").exists()
