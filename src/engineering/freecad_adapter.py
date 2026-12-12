@@ -11,6 +11,7 @@ import math
 import os
 import re
 import stat
+import tempfile
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -268,23 +269,56 @@ def publish_freecad_step_export(
         raise ValueError("STEP export filename must be a safe .step or .stp basename")
 
     staged = Path(staged_step_path)
-    if staged.name != "_eva_export.step" or staged.is_symlink() or not staged.is_file():
-        raise PermissionError("FreeCAD STEP output must be the private _eva_export.step regular file")
-    staged = staged.resolve(strict=True)
-    info = staged.stat()
-    if not stat.S_ISREG(info.st_mode):
+    if staged.name != "_eva_export.step":
+        raise PermissionError("FreeCAD STEP output must use the private staging filename")
+    if staged.is_symlink():
+        raise PermissionError("FreeCAD STEP output may not be a symlink or reparse point")
+    if not staged.exists():
+        raise RuntimeError("FreeCAD did not create the requested STEP output")
+    if not staged.is_file():
         raise PermissionError("FreeCAD STEP output must be a regular file")
-    source_digest = hashlib.sha256(staged.read_bytes()).hexdigest()
-    validation = validate_step_file(staged)
-    if not validation.get("ok"):
-        raise ValueError("FreeCAD STEP validation failed: " + "; ".join(validation.get("issues", [])))
+    staged = staged.resolve(strict=True)
 
-    payload = staged.read_bytes()
-    if len(payload) != info.st_size:
-        raise ValueError("FreeCAD STEP output changed while being read")
+    max_export_bytes = 100 * 1024 * 1024
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(staged, flags)
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise PermissionError("FreeCAD STEP output must be a regular file")
+            if info.st_size <= 0 or info.st_size > max_export_bytes:
+                raise ValueError("FreeCAD STEP output is empty or exceeds the 100 MiB limit")
+            payload = handle.read(max_export_bytes + 1)
+            after = os.fstat(handle.fileno())
+            if (
+                len(payload) != info.st_size
+                or len(payload) > max_export_bytes
+                or after.st_size != info.st_size
+                or after.st_mtime_ns != info.st_mtime_ns
+                or after.st_ino != info.st_ino
+            ):
+                raise ValueError("FreeCAD STEP output changed while being read")
+    except BaseException:
+        # fdopen owns and closes the descriptor once entered.
+        raise
+
+    snapshot = staged.parent / (".eva-step-validation-" + uuid.uuid4().hex + ".step")
+    try:
+        with snapshot.open("xb") as snapshot_handle:
+            snapshot_handle.write(payload)
+            snapshot_handle.flush()
+            os.fsync(snapshot_handle.fileno())
+        validation = validate_step_file(snapshot)
+        if not validation.get("ok"):
+            raise ValueError(
+                "FreeCAD STEP validation failed: "
+                + "; ".join(validation.get("issues", []))
+            )
+    finally:
+        snapshot.unlink(missing_ok=True)
+
     digest = hashlib.sha256(payload).hexdigest()
-    if digest != source_digest:
-        raise ValueError("FreeCAD STEP output changed during validation")
     root = _output_root()
     destination = root / "exports" / filename
     with _locked_output_directory(root, "exports") as (export_dir, directory_fd, handles):
