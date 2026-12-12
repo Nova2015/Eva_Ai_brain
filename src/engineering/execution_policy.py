@@ -1519,6 +1519,9 @@ def run_freecad_macro(
     )
 
     log_root = Path(tempfile.mkdtemp(prefix="eva-freecad-run-"))
+    staged_export_path = (
+        log_root / "_eva_export.step" if export_filename is not None else None
+    )
     try:
         execution_macro = _stage_freecad_macro_copy(macro, record, log_root)
         # Consume the one-use approval only after the exact execution copy is staged.
@@ -1628,7 +1631,6 @@ def run_freecad_macro(
         if export_filename is not None:
             from .freecad_adapter import publish_freecad_step_export
 
-            staged_export_path = log_root / "_eva_export.step"
             export_result = publish_freecad_step_export(
                 staged_export_path, export_filename,
                 owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
