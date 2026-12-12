@@ -493,3 +493,102 @@ def test_freecad_exports_directory_rejects_junction(tmp_path):
     with pytest.raises(ValueError, match="Reparse-point"):
         with freecad_adapter._locked_output_directory(root, "exports"):
             pass
+
+
+def _minimal_valid_step_text():
+    return (
+        "ISO-10303-21;\\n"
+        "HEADER;\\n"
+        "FILE_DESCRIPTION(('EVA test'),'2;1');\\n"
+        "ENDSEC;\\n"
+        "DATA;\\n"
+        "#1=SI_UNIT(.MILLI.,.METRE.);\\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\\n"
+        "ENDSEC;\\n"
+        "END-ISO-10303-21;\\n"
+    )
+
+
+def test_freecad_step_export_is_validated_governed_and_exclusively_published(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+
+    result = freecad_adapter.publish_freecad_step_export(
+        staged, "DoorTrim.step", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1",
+    )
+
+    published = Path(result["path"])
+    assert result["status"] == "published"
+    assert result["validation"]["ok"] is True
+    assert result["filename"] == "DoorTrim.step"
+    assert hashlib.sha256(published.read_bytes()).hexdigest() == result["sha256"]
+    record = get_record(result["data_id"])
+    assert record["owner_id"] == "owner-1"
+    assert record["workspace_id"] == "cad"
+    assert record["classification"] == "confidential"
+    assert list_audit_events(result["data_id"])[-1]["action"] == "freecad_step_export_published"
+
+
+@pytest.mark.parametrize("filename", ["../escape.step", "subdir/part.step", "C:\\\\temp\\\\part.step", ".hidden.step", "part.FCStd", "bad name.step"])
+def test_freecad_step_export_rejects_unsafe_filenames(tmp_path, monkeypatch, filename):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+    with pytest.raises(ValueError, match="safe .step or .stp basename"):
+        freecad_adapter.publish_freecad_step_export(
+            staged, filename, owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+
+def test_freecad_step_export_rejects_invalid_step_without_publishing(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text("not a STEP file", encoding="ascii")
+    with pytest.raises(ValueError, match="STEP validation failed"):
+        freecad_adapter.publish_freecad_step_export(
+            staged, "invalid.step", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+    assert not (tmp_path / "engineering" / "exports" / "invalid.step").exists()
+
+
+def test_freecad_step_export_never_overwrites_existing_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+    exports = tmp_path / "engineering" / "exports"
+    exports.mkdir(parents=True)
+    existing = exports / "existing.step"
+    existing.write_text("keep this file", encoding="ascii")
+    with pytest.raises(FileExistsError):
+        freecad_adapter.publish_freecad_step_export(
+            staged, "existing.step", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+    assert existing.read_text(encoding="ascii") == "keep this file"
+
+
+def test_freecad_step_export_requires_authenticated_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+    with pytest.raises(PermissionError, match="authenticated owner"):
+        freecad_adapter.publish_freecad_step_export(
+            staged, "part.step", owner_id="owner-1",
+            workspace_id="cad", actor_id="other-user",
+        )
