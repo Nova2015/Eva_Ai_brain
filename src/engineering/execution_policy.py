@@ -1246,7 +1246,7 @@ def _validate_freecad_macro_source(source: str) -> None:
     ]
     export_markers = re.findall(
         r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp))$",
-        source,
+        source, flags=re.IGNORECASE,
     )
     if len(export_calls) > 1 or len(export_markers) > 1:
         raise PermissionError("FreeCAD macro may contain only one governed STEP export")
@@ -1493,7 +1493,7 @@ def run_freecad_macro(
     macro_source = macro.read_text(encoding="utf-8")
     export_match = re.findall(
         r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp))$",
-        macro_source,
+        macro_source, flags=re.IGNORECASE,
     )
     if len(export_match) > 1:
         raise PermissionError("FreeCAD macro contains ambiguous STEP export metadata")
