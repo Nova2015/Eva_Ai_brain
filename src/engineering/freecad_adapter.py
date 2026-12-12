@@ -54,7 +54,7 @@ def _output_root() -> Path:
 
 
 @contextmanager
-def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list[Any]]]:
+def _locked_output_directory(root: Path, directory_name: str) -> Iterator[tuple[Path, int | None, list[Any]]]:
     """Hold every output-path directory against replacement while writing.
 
     Windows opens the volume root and then each path component in order, keeping
@@ -63,7 +63,9 @@ def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list
     POSIX uses directory-relative O_NOFOLLOW opens for the output root and macros.
     """
     root = Path(os.path.abspath(root))
-    macro_dir = root / "macros"
+    if directory_name not in {directory_name, "exports"}:
+        raise ValueError("Unsupported secure FreeCAD output directory")
+    output_dir = root / directory_name
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -149,11 +151,11 @@ def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list
                 current = child
 
             try:
-                os.mkdir(macro_dir)
+                os.mkdir(output_dir)
             except FileExistsError:
                 pass
-            handles.append(open_directory(macro_dir))
-            yield macro_dir, None, handles
+            handles.append(open_directory(output_dir))
+            yield output_dir, None, handles
         finally:
             for handle in reversed(handles):
                 close_handle(handle)
@@ -164,20 +166,27 @@ def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             try:
-                os.mkdir("macros", mode=0o700, dir_fd=root_fd)
+                os.mkdir(directory_name, mode=0o700, dir_fd=root_fd)
             except FileExistsError:
                 pass
-            macro_fd = os.open(
-                "macros", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            output_fd = os.open(
+                directory_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
                 dir_fd=root_fd,
             )
             try:
-                yield macro_dir, macro_fd, [root_fd, macro_fd]
+                yield output_dir, output_fd, [root_fd, output_fd]
             finally:
-                os.close(macro_fd)
+                os.close(output_fd)
         finally:
             os.close(root_fd)
 
+
+
+@contextmanager
+def _locked_macro_directory(root: Path):
+    """Backward-compatible secure lock for the generated macro directory."""
+    with _locked_output_directory(root, "macros") as locked:
+        yield locked
 
 def _write_exclusive(
     directory: Path, directory_fd: int | None, filename: str, content: str,
