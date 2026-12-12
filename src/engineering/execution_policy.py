@@ -1219,6 +1219,23 @@ def _validate_freecad_macro_source(source: str) -> None:
         "_eva_shape", "_eva_volume",
     } | created_names | volume_targets | expected_bbox_names
 
+    def _is_doc_get_object_call(value, *, require_known_name=True):
+        return (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and isinstance(value.func.value, ast.Name)
+            and value.func.value.id == "doc"
+            and value.func.attr == "getObject"
+            and len(value.args) == 1
+            and isinstance(value.args[0], ast.Constant)
+            and isinstance(value.args[0].value, str)
+            and not value.keywords
+            and (
+                not require_known_name
+                or value.args[0].value in expected_names
+            )
+        )
+
     export_calls = [
         node for node in ast.walk(tree)
         if isinstance(node, ast.Call)
@@ -1263,23 +1280,6 @@ def _validate_freecad_macro_source(source: str) -> None:
             or len(selected_export_names) != len(set(selected_export_names))
         ):
             raise PermissionError("STEP export object list must be non-empty and unique")
-
-    def _is_doc_get_object_call(value, *, require_known_name=True):
-        return (
-            isinstance(value, ast.Call)
-            and isinstance(value.func, ast.Attribute)
-            and isinstance(value.func.value, ast.Name)
-            and value.func.value.id == "doc"
-            and value.func.attr == "getObject"
-            and len(value.args) == 1
-            and isinstance(value.args[0], ast.Constant)
-            and isinstance(value.args[0].value, str)
-            and not value.keywords
-            and (
-                not require_known_name
-                or value.args[0].value in expected_names
-            )
-        )
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
