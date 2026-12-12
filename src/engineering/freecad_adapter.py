@@ -288,24 +288,24 @@ def publish_freecad_step_export(
                 owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
                 classification="confidential",
             )
-            if record.get("sha256") != digest:
-                raise ValueError("Registered STEP export SHA-256 does not match the validated bytes")
-            record_governance_event(
-                record["data_id"], "freecad_step_export_published",
-                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-                details={
-                    "filename": filename, "sha256": digest,
-                    "file_size_bytes": len(payload),
-                    "validator": validation.get("validator"),
-                    "validation_status": validation.get("status"),
-                },
-            )
         except BaseException:
             if directory_fd is not None:
                 os.unlink(filename, dir_fd=directory_fd)
             else:
                 destination.unlink(missing_ok=True)
             raise
+        if record.get("sha256") != digest:
+            raise ValueError("Registered STEP export SHA-256 does not match the validated bytes")
+        record_governance_event(
+            record["data_id"], "freecad_step_export_published",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "filename": filename, "sha256": digest,
+                "file_size_bytes": len(payload),
+                "validator": validation.get("validator"),
+                "validation_status": validation.get("status"),
+            },
+        )
 
     return {
         "status": "published",
