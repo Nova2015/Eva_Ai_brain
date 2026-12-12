@@ -596,11 +596,6 @@ def build_freecad_macro(
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
 
-    if export_spec is not None:
-        export_args = ", ".join(
-            f"doc.getObject({json.dumps(name)})" for name in export_spec["objects"]
-        )
-        lines.append(f'Part.export([{export_args}], "_eva_export.step")')
     lines.extend([
         "doc.recompute()",
         f"_eva_expected_objects = {sorted(known_objects)!r}",
@@ -614,6 +609,13 @@ def build_freecad_macro(
         "    _eva_volume = float(_eva_shape.Volume)",
         "    if not math.isfinite(_eva_volume):",
         "        raise RuntimeError('EVA validation failed: non-finite volume ' + _eva_name)",
+    ])
+    if export_spec is not None:
+        export_args = ", ".join(
+            f"doc.getObject({json.dumps(name)})" for name in export_spec["objects"]
+        )
+        lines.append(f'Part.export([{export_args}], "_eva_export.step")')
+    lines.extend([
         f"print({json.dumps('EVA_FREECAD_EXECUTION_OK:' + macro_id)})",
         "# End of generated macro. No machine or controller commands are present.",
     ])
