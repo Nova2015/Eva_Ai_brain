@@ -1437,3 +1437,89 @@ def test_freecad_macro_ast_rejects_placement_without_matching_bounds():
 
     with pytest.raises(PermissionError, match="bounding-box assertion is missing"):
         execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_runner_publishes_only_validated_private_step_export(
+    tmp_path, monkeypatch
+):
+    from src.data_governance import get_record, list_audit_events
+    from src.engineering import freecad_adapter
+
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering-output"))
+
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_box", "name": "Base", "length_mm": 10,
+             "width_mm": 20, "height_mm": 2},
+            {"op": "export_step", "filename": "DoorTrim.step", "objects": ["Base"]},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    record = get_record(manifest["macro_data_id"])
+    executable = tmp_path / "freecadcmd.exe"
+    executable.write_bytes(b"FreeCAD CLI test executable")
+    executable_hash = hashlib.sha256(executable.read_bytes()).hexdigest()
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id: {
+            "tool_id": "freecad", "executable_path": str(executable),
+            "executable_sha256": executable_hash, "version": "1.1.4",
+            "machine_start_allowed": False,
+        },
+    )
+    identity = execution_policy.build_freecad_execution_identity(
+        record["data_id"], owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+        execution_identity=identity,
+    )
+
+    step_text = (
+        "ISO-10303-21;\nHEADER;\n"
+        "FILE_DESCRIPTION(('fixture'),'2;1');\nENDSEC;\n"
+        "DATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+
+    class FakeFreeCADProcess:
+        def __init__(self, argv, **kwargs):
+            Path(kwargs["cwd"], "_eva_export.step").write_text(
+                step_text, encoding="utf-8"
+            )
+            self.stdout = io.BytesIO(
+                f"EVA_FREECAD_EXECUTION_OK:{manifest['macro_id']}\n".encode("ascii")
+            )
+            self.stderr = io.BytesIO(b"FreeCAD test stderr\n")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(execution_policy.subprocess, "Popen", FakeFreeCADProcess)
+    result = execution_policy.run_freecad_macro(
+        record["data_id"], approval_id=approval["approval_id"],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        timeout_seconds=30,
+    )
+
+    export = result["step_export"]
+    published = Path(export["path"])
+    assert result["export_performed"] is True
+    assert export["filename"] == "DoorTrim.step"
+    assert export["object_names"] == ["Base"]
+    assert published.is_file()
+    assert hashlib.sha256(published.read_bytes()).hexdigest() == export["sha256"]
+    assert not (Path(result["log_directory"]) / "_eva_export.step").exists()
+    assert get_record(export["data_id"])["classification"] == "confidential"
+    assert list_audit_events(export["data_id"])[-1]["action"] == "freecad_step_export_published"
