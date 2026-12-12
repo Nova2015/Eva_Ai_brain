@@ -1635,6 +1635,8 @@ def run_freecad_macro(
                 staged_export_path, export_filename,
                 owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
                 object_names=export_object_names,
+                source_macro_data_id=macro_data_id,
+                source_macro_sha256=record["sha256"],
             )
             staged_export_path.unlink(missing_ok=True)
 
