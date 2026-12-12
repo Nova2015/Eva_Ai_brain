@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..data_governance import record_governance_event, register_import
 from .domain_validation import validate_step_file
-from .unit_system import length_unit_metadata, normalize_length_unit, to_mm, vector_to_mm
+from .unit_system import from_mm, length_unit_metadata, normalize_length_unit, to_mm, vector_to_mm
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
@@ -663,6 +663,26 @@ def build_freecad_macro(
             ])
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
+
+    # Keep canonical mm values for geometry while exposing requested display values.
+    for manifest_operation in manifest_operations:
+        display_values: dict[str, Any] = {}
+        for key, value in manifest_operation.items():
+            if not key.endswith("_mm"):
+                continue
+            display_key = key[:-3]
+            if isinstance(value, list):
+                display_values[display_key] = [
+                    from_mm(item, display_unit, field=f"{manifest_operation.get('name', 'operation')}.{display_key}")
+                    for item in value
+                ]
+            else:
+                display_values[display_key] = from_mm(
+                    value, display_unit,
+                    field=f"{manifest_operation.get('name', 'operation')}.{display_key}",
+                )
+        if display_values:
+            manifest_operation["display_values"] = display_values
 
     lines.extend([
         "doc.recompute()",
