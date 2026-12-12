@@ -60,10 +60,10 @@ def _locked_output_directory(root: Path, directory_name: str) -> Iterator[tuple[
     Windows opens the volume root and then each path component in order, keeping
     handles that omit FILE_SHARE_DELETE. Each component is checked through its
     handle with FILE_FLAG_OPEN_REPARSE_POINT before the next component is used.
-    POSIX uses directory-relative O_NOFOLLOW opens for the output root and macros.
+    POSIX uses directory-relative O_NOFOLLOW opens for the output root and selected directory.
     """
     root = Path(os.path.abspath(root))
-    if directory_name not in {directory_name, "exports"}:
+    if directory_name not in {"macros", "exports"}:
         raise ValueError("Unsupported secure FreeCAD output directory")
     output_dir = root / directory_name
     if os.name == "nt":
