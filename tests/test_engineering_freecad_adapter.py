@@ -502,7 +502,7 @@ def _minimal_valid_step_text():
         "FILE_DESCRIPTION(('EVA test'),'2;1');\n"
         "ENDSEC;\n"
         "DATA;\n"
-        "#1=SI_UNIT(.MILLI.,.METRE.);\n"
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
         "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
         "ENDSEC;\n"
         "END-ISO-10303-21;\n"
