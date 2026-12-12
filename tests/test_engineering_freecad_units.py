@@ -41,6 +41,16 @@ def test_freecad_unit_aware_box_converts_cm_to_canonical_mm():
     assert operation["width_mm"] == 50.0
     assert operation["height_mm"] == 2.5
     assert operation["position_mm"] == [10.0, 20.0, 5.0]
+    assert operation["display_values"] == {
+        "length": pytest.approx(3.937007874015748),
+        "width": pytest.approx(1.968503937007874),
+        "height": pytest.approx(0.0984251968503937),
+        "position": [
+            pytest.approx(0.3937007874015748),
+            pytest.approx(0.7874015748031497),
+            pytest.approx(0.1968503937007874),
+        ],
+    }
     assert manifest["units"] == {
         "input_unit": "cm",
         "display_unit": "inch",
