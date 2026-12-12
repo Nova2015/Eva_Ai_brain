@@ -473,16 +473,45 @@ def set_permissions(
     *,
     actor_id: str,
 ) -> dict[str, Any]:
+    if not isinstance(data_id, str) or not data_id.strip():
+        raise ValueError("data_id is required")
+    if not isinstance(actor_id, str) or not actor_id.strip():
+        raise ValueError("actor_id is required")
     if not isinstance(permissions, dict):
         raise ValueError("permissions must be a dictionary")
+
     with _connect() as conn:
-        row = conn.execute("SELECT data_id FROM data_items WHERE data_id=?", (data_id,)).fetchone()
+        row = conn.execute(
+            "SELECT owner_id FROM data_items WHERE data_id=?",
+            (data_id,),
+        ).fetchone()
+
         if row is None:
             raise KeyError(f"Unknown Data ID: {data_id}")
-        conn.execute("UPDATE data_items SET permissions_json=?, updated_at=? WHERE data_id=?",
-                     (json.dumps(permissions, sort_keys=True), _now(), data_id))
-        _audit(conn, data_id, "permissions_changed", actor_id, {"permissions": permissions})
-        updated = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
+
+        if row["owner_id"] != actor_id:
+            raise PermissionError(
+                "Only the data owner can change permissions"
+            )
+
+        conn.execute(
+            """UPDATE data_items
+               SET permissions_json=?, updated_at=?
+               WHERE data_id=?""",
+            (json.dumps(permissions, sort_keys=True), _now(), data_id),
+        )
+        _audit(
+            conn,
+            data_id,
+            "permissions_changed",
+            actor_id,
+            {"permissions": permissions},
+        )
+        updated = conn.execute(
+            "SELECT * FROM data_items WHERE data_id=?",
+            (data_id,),
+        ).fetchone()
+
     return _row_dict(updated)  # type: ignore[return-value]
 
 
