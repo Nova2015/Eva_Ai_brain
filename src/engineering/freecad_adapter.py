@@ -11,7 +11,6 @@ import math
 import os
 import re
 import stat
-import tempfile
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -277,31 +276,27 @@ def publish_freecad_step_export(
         raise RuntimeError("FreeCAD did not create the requested STEP output")
     if not staged.is_file():
         raise PermissionError("FreeCAD STEP output must be a regular file")
-    staged = staged.resolve(strict=True)
+    staged = staged.absolute()
 
     max_export_bytes = 100 * 1024 * 1024
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(staged, flags)
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise PermissionError("FreeCAD STEP output must be a regular file")
-            if info.st_size <= 0 or info.st_size > max_export_bytes:
-                raise ValueError("FreeCAD STEP output is empty or exceeds the 100 MiB limit")
-            payload = handle.read(max_export_bytes + 1)
-            after = os.fstat(handle.fileno())
-            if (
-                len(payload) != info.st_size
-                or len(payload) > max_export_bytes
-                or after.st_size != info.st_size
-                or after.st_mtime_ns != info.st_mtime_ns
-                or after.st_ino != info.st_ino
-            ):
-                raise ValueError("FreeCAD STEP output changed while being read")
-    except BaseException:
-        # fdopen owns and closes the descriptor once entered.
-        raise
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise PermissionError("FreeCAD STEP output must be a regular file")
+        if info.st_size <= 0 or info.st_size > max_export_bytes:
+            raise ValueError("FreeCAD STEP output is empty or exceeds the 100 MiB limit")
+        payload = handle.read(max_export_bytes + 1)
+        after = os.fstat(handle.fileno())
+        if (
+            len(payload) != info.st_size
+            or len(payload) > max_export_bytes
+            or after.st_size != info.st_size
+            or after.st_mtime_ns != info.st_mtime_ns
+            or after.st_ino != info.st_ino
+        ):
+            raise ValueError("FreeCAD STEP output changed while being read")
 
     snapshot = staged.parent / (".eva-step-validation-" + uuid.uuid4().hex + ".step")
     try:
