@@ -1490,6 +1490,15 @@ def run_freecad_macro(
         macro_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
     )
     macro = _validate_freecad_macro_file(record)
+    macro_source = macro.read_text(encoding="utf-8")
+    export_match = re.findall(
+        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\\.(?:step|stp))$",
+        macro_source,
+    )
+    if len(export_match) > 1:
+        raise PermissionError("FreeCAD macro contains ambiguous STEP export metadata")
+    export_filename = export_match[0] if export_match else None
+    staged_export_path = None
     executable, _tool = _resolve_freecad_cli()
     execution_identity = build_freecad_execution_identity(
         macro_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
@@ -1601,6 +1610,17 @@ def run_freecad_macro(
         if sentinel is None:
             raise RuntimeError("FreeCAD macro did not emit the required successful geometry-validation marker")
 
+        export_result = None
+        if export_filename is not None:
+            from .freecad_adapter import publish_freecad_step_export
+
+            staged_export_path = log_root / "_eva_export.step"
+            export_result = publish_freecad_step_export(
+                staged_export_path, export_filename,
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            )
+            staged_export_path.unlink(missing_ok=True)
+
         result = {
             "status": "completed",
             "macro_data_id": macro_data_id,
@@ -1608,7 +1628,8 @@ def run_freecad_macro(
             "macro_id": sentinel.group(1),
             "execution_performed": True,
             "machine_started": False,
-            "export_performed": False,
+            "export_performed": export_result is not None,
+            "step_export": export_result,
             "return_code": return_code,
             "stdout_log": str(stdout_path),
             "stderr_log": str(stderr_path),
@@ -1619,10 +1640,17 @@ def run_freecad_macro(
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"macro_id": result["macro_id"], "return_code": return_code,
                      "stdout_sha256": sha256_file(stdout_path),
-                     "stderr_sha256": sha256_file(stderr_path)},
+                     "stderr_sha256": sha256_file(stderr_path),
+                     "step_export_data_id": export_result["data_id"] if export_result else None,
+                     "step_export_sha256": export_result["sha256"] if export_result else None},
         )
         return result
     except BaseException as exc:
+        if staged_export_path is not None:
+            try:
+                staged_export_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         if process is not None and process.poll() is None:
             try:
                 process.kill()
