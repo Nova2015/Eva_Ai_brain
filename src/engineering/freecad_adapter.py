@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import hashlib
 import os
 import re
 import stat
@@ -21,10 +22,10 @@ from .domain_validation import validate_step_file
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
-_EXPORT_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\\.(?:step|stp)$", re.IGNORECASE)
+_EXPORT_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp)$", re.IGNORECASE)
 _ALLOWED_OPERATIONS = {
     "create_box", "create_cylinder", "create_sphere", "create_cone",
-    "boolean_cut", "boolean_fuse", "boolean_common",
+    "boolean_cut", "boolean_fuse", "boolean_common", "export_step",
 }
 
 
@@ -352,6 +353,7 @@ def build_freecad_macro(
         "import Part",
         f"doc = App.newDocument({json.dumps(document_name)})",
     ]
+    export_spec: dict[str, Any] | None = None
     known_objects: set[str] = set()
     manifest_operations = []
     box_count = 0
@@ -362,11 +364,8 @@ def build_freecad_macro(
         op = operation.get("op")
         if not isinstance(op, str):
             raise ValueError(f"Operation {index} is not allowlisted: {op!r}")
-        if op in {"export_step", "save_document"}:
-            raise ValueError(
-                f"{op} is temporarily disabled until FreeCAD export writes can be protected "
-                "against directory replacement"
-            )
+        if op == "save_document":
+            raise ValueError("save_document remains disabled; only governed STEP export is supported")
         if op not in _ALLOWED_OPERATIONS:
             raise ValueError(f"Operation {index} is not allowlisted: {op!r}")
 
@@ -555,6 +554,28 @@ def build_freecad_macro(
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
 
+        elif op == "export_step":
+            if index != len(operations):
+                raise ValueError("export_step must be the final CAD operation")
+            filename = operation.get("filename")
+            if not isinstance(filename, str) or not _EXPORT_FILENAME.fullmatch(filename):
+                raise ValueError("export_step filename must be a safe .step or .stp basename")
+            objects = operation.get("objects")
+            if not isinstance(objects, list) or not objects:
+                raise ValueError("export_step.objects must be a non-empty list")
+            selected = []
+            for object_name in objects:
+                safe_name = _identifier(object_name, "export_step.objects")
+                if safe_name not in known_objects:
+                    raise ValueError("STEP export may reference only previously created CAD objects")
+                if safe_name in selected:
+                    raise ValueError("STEP export object names must be unique")
+                selected.append(safe_name)
+            export_spec = {"filename": filename, "objects": selected}
+            manifest_operations.append({
+                "op": "export_step", "filename": filename, "objects": selected,
+            })
+
         elif op in {"boolean_fuse", "boolean_common"}:
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             base = _identifier(operation.get("base"), f"{name}.base")
@@ -575,6 +596,11 @@ def build_freecad_macro(
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
 
+    if export_spec is not None:
+        export_args = ", ".join(
+            f"doc.getObject({json.dumps(name)})" for name in export_spec["objects"]
+        )
+        lines.append(f'Part.export([{export_args}], "_eva_export.step")')
     lines.extend([
         "doc.recompute()",
         f"_eva_expected_objects = {sorted(known_objects)!r}",
@@ -593,6 +619,8 @@ def build_freecad_macro(
     ])
     # `math` is imported by the generated macro only for finite-volume validation.
     lines.insert(3, "import math")
+    if export_spec is not None:
+        lines.insert(1, "# EVA_STEP_EXPORT_NAME:" + export_spec["filename"])
     macro_text = "\n".join(lines) + "\n"
     macro_path = root / "macros" / f"{macro_id}.FCMacro"
     manifest_path = root / "macros" / f"{macro_id}.json"
