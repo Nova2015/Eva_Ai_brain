@@ -433,7 +433,7 @@ def test_freecad_exports_directory_uses_secure_lock_and_exclusive_writer(tmp_pat
         assert export_dir == root / "exports"
         assert export_dir.is_dir()
         freecad_adapter._write_exclusive(
-            export_dir, directory_fd, "part.step", "ISO-10303-21;\\nEND-ISO-10303-21;\\n",
+            export_dir, directory_fd, "part.step", "ISO-10303-21;\\nEND-ISO-10303-21;\n",
             held_handles,
         )
         assert (export_dir / "part.step").read_text(encoding="utf-8").startswith(
@@ -497,15 +497,15 @@ def test_freecad_exports_directory_rejects_junction(tmp_path):
 
 def _minimal_valid_step_text():
     return (
-        "ISO-10303-21;\\n"
-        "HEADER;\\n"
-        "FILE_DESCRIPTION(('EVA test'),'2;1');\\n"
-        "ENDSEC;\\n"
-        "DATA;\\n"
-        "#1=SI_UNIT(.MILLI.,.METRE.);\\n"
-        "#2=CARTESIAN_POINT('',(0.,0.,0.));\\n"
-        "ENDSEC;\\n"
-        "END-ISO-10303-21;\\n"
+        "ISO-10303-21;\n"
+        "HEADER;\n"
+        "FILE_DESCRIPTION(('EVA test'),'2;1');\n"
+        "ENDSEC;\n"
+        "DATA;\n"
+        "#1=SI_UNIT(.MILLI.,.METRE.);\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\n"
+        "END-ISO-10303-21;\n"
     )
 
 
@@ -591,4 +591,63 @@ def test_freecad_step_export_requires_authenticated_owner(tmp_path, monkeypatch)
         freecad_adapter.publish_freecad_step_export(
             staged, "part.step", owner_id="owner-1",
             workspace_id="cad", actor_id="other-user",
+        )
+
+
+def test_freecad_step_export_macro_is_final_and_ast_allowlisted(tmp_path, monkeypatch):
+    from src.engineering.execution_policy import _validate_freecad_macro_source
+
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_box", "name": "Base", "length_mm": 10,
+             "width_mm": 20, "height_mm": 2},
+            {"op": "export_step", "filename": "DoorTrim.step", "objects": ["Base"]},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    source = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+    assert "# EVA_STEP_EXPORT_NAME:DoorTrim.step" in source
+    assert 'Part.export([doc.getObject("Base")], "_eva_export.step")' in source
+    assert source.index("EVA validation failed: invalid CAD shape") < source.index("Part.export")
+    _validate_freecad_macro_source(source)
+
+
+def test_freecad_step_export_macro_rejects_tampered_path_and_unknown_object(
+    tmp_path, monkeypatch
+):
+    from src.engineering.execution_policy import _validate_freecad_macro_source
+
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_box", "name": "Base", "length_mm": 10,
+             "width_mm": 20, "height_mm": 2},
+            {"op": "export_step", "filename": "DoorTrim.step", "objects": ["Base"]},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    source = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+    with pytest.raises(PermissionError):
+        _validate_freecad_macro_source(
+            source.replace('"_eva_export.step"', '"../outside.step"')
+        )
+    with pytest.raises(PermissionError):
+        _validate_freecad_macro_source(
+            source.replace('doc.getObject("Base")', 'doc.getObject("Unknown")')
+        )
+
+
+def test_freecad_step_export_must_be_last_operation(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    with pytest.raises(ValueError, match="final CAD operation"):
+        freecad_adapter.build_freecad_macro(
+            [
+                {"op": "create_box", "name": "Base", "length_mm": 10,
+                 "width_mm": 20, "height_mm": 2},
+                {"op": "export_step", "filename": "DoorTrim.step", "objects": ["Base"]},
+                {"op": "create_box", "name": "Later", "length_mm": 1,
+                 "width_mm": 1, "height_mm": 1},
+            ],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
         )
