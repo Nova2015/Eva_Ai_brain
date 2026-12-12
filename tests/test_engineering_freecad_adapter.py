@@ -423,3 +423,73 @@ def test_freecad_macro_file_is_readable_but_not_writable_while_handle_is_held(tm
     finally:
         for handle in reversed(held_handles):
             close_handle(wintypes.HANDLE(handle))
+
+
+def test_freecad_exports_directory_uses_secure_lock_and_exclusive_writer(tmp_path):
+    root = tmp_path / "engineering"
+    with freecad_adapter._locked_output_directory(root, "exports") as (
+        export_dir, directory_fd, held_handles,
+    ):
+        assert export_dir == root / "exports"
+        assert export_dir.is_dir()
+        freecad_adapter._write_exclusive(
+            export_dir, directory_fd, "part.step", "ISO-10303-21;\\nEND-ISO-10303-21;\\n",
+            held_handles,
+        )
+        assert (export_dir / "part.step").read_text(encoding="utf-8").startswith(
+            "ISO-10303-21;"
+        )
+        with pytest.raises((FileExistsError, OSError)):
+            freecad_adapter._write_exclusive(
+                export_dir, directory_fd, "part.step", "overwrite",
+                held_handles,
+            )
+
+
+def test_freecad_secure_output_directory_rejects_unknown_directory(tmp_path):
+    with pytest.raises(ValueError, match="Unsupported secure FreeCAD output directory"):
+        with freecad_adapter._locked_output_directory(tmp_path / "engineering", "other"):
+            pass
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="POSIX no-follow directory semantics")
+def test_freecad_exports_directory_rejects_symlink(tmp_path):
+    root = tmp_path / "engineering"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "exports").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        with freecad_adapter._locked_output_directory(root, "exports"):
+            pass
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows directory handle semantics")
+def test_freecad_exports_directory_cannot_be_renamed_while_locked(tmp_path):
+    root = tmp_path / "engineering"
+    export_dir = root / "exports"
+    export_dir.mkdir(parents=True)
+    with freecad_adapter._locked_output_directory(root, "exports"):
+        with pytest.raises(OSError):
+            export_dir.rename(root / "exports_moved")
+    assert export_dir.is_dir()
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows reparse-point protection")
+def test_freecad_exports_directory_rejects_junction(tmp_path):
+    import subprocess
+
+    root = tmp_path / "engineering"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    junction = root / "exports"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"Could not create Windows junction: {result.stderr}")
+    with pytest.raises(ValueError, match="Reparse-point"):
+        with freecad_adapter._locked_output_directory(root, "exports"):
+            pass
