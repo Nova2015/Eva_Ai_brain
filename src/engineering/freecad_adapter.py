@@ -267,6 +267,7 @@ def publish_freecad_step_export(
     info = staged.stat()
     if not stat.S_ISREG(info.st_mode):
         raise PermissionError("FreeCAD STEP output must be a regular file")
+    source_digest = hashlib.sha256(staged.read_bytes()).hexdigest()
     validation = validate_step_file(staged)
     if not validation.get("ok"):
         raise ValueError("FreeCAD STEP validation failed: " + "; ".join(validation.get("issues", [])))
@@ -275,6 +276,8 @@ def publish_freecad_step_export(
     if len(payload) != info.st_size:
         raise ValueError("FreeCAD STEP output changed while being read")
     digest = hashlib.sha256(payload).hexdigest()
+    if digest != source_digest:
+        raise ValueError("FreeCAD STEP output changed during validation")
     root = _output_root()
     destination = root / "exports" / filename
     with _locked_output_directory(root, "exports") as (export_dir, directory_fd, handles):
