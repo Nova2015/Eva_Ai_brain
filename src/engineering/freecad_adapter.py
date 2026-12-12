@@ -246,6 +246,7 @@ def publish_freecad_step_export(
     owner_id: str,
     workspace_id: str,
     actor_id: str,
+    object_names: list[str] | None = None,
 ) -> dict[str, Any]:
     """Validate a private FreeCAD STEP output, then publish it by exclusive creation.
 
@@ -258,6 +259,12 @@ def publish_freecad_step_export(
         raise PermissionError("Only the authenticated owner may publish a FreeCAD STEP export")
     if not isinstance(workspace_id, str) or not workspace_id.strip():
         raise ValueError("workspace_id is required")
+    if object_names is not None and (
+        not isinstance(object_names, list) or not object_names
+        or any(not isinstance(name, str) or not _IDENTIFIER.fullmatch(name) for name in object_names)
+        or len(object_names) != len(set(object_names))
+    ):
+        raise ValueError("STEP export object_names must be a non-empty unique identifier list")
     if not isinstance(filename, str) or not _EXPORT_FILENAME.fullmatch(filename):
         raise ValueError("STEP export filename must be a safe .step or .stp basename")
 
@@ -302,6 +309,7 @@ def publish_freecad_step_export(
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={
                 "filename": filename, "sha256": digest,
+                "object_names": object_names or [],
                 "file_size_bytes": len(payload),
                 "validator": validation.get("validator"),
                 "validation_status": validation.get("status"),
@@ -313,6 +321,7 @@ def publish_freecad_step_export(
         "data_id": record["data_id"],
         "path": str(destination),
         "filename": filename,
+        "object_names": object_names or [],
         "sha256": digest,
         "file_size_bytes": len(payload),
         "validation": validation,
