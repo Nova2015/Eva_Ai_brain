@@ -328,6 +328,19 @@ def publish_freecad_step_export(
             if directory_fd is not None:
                 os.unlink(filename, dir_fd=directory_fd)
             else:
+                # The Windows CREATE_NEW handle intentionally denies delete
+                # sharing while registration reads the file. Close only that
+                # file handle before removing the just-created destination.
+                import ctypes
+
+                output_handle = handles.pop()
+                if not ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(
+                    output_handle
+                ):
+                    raise OSError(
+                        ctypes.get_last_error(),
+                        "Could not close failed STEP export before cleanup",
+                    )
                 destination.unlink(missing_ok=True)
             raise
         if record.get("sha256") != digest:
