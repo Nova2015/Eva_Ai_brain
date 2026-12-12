@@ -227,7 +227,10 @@ def _write_exclusive(
         None, 1, 0x00000080, None,
     )
     if handle == invalid:
-        raise OSError(ctypes.get_last_error(), f"Cannot exclusively create output file: {filename}")
+        error = ctypes.get_last_error()
+        if error in {80, 183}:  # ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
+            raise FileExistsError(error, f"Output file already exists: {filename}", str(directory / filename))
+        raise OSError(error, f"Cannot exclusively create output file: {filename}")
     held_handles.append(handle)
     buffer = ctypes.create_string_buffer(encoded)
     written = wintypes.DWORD()
