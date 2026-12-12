@@ -246,6 +246,8 @@ def publish_freecad_step_export(
     workspace_id: str,
     actor_id: str,
     object_names: list[str] | None = None,
+    source_macro_data_id: str | None = None,
+    source_macro_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Validate a private FreeCAD STEP output, then publish it by exclusive creation.
 
@@ -258,6 +260,14 @@ def publish_freecad_step_export(
         raise PermissionError("Only the authenticated owner may publish a FreeCAD STEP export")
     if not isinstance(workspace_id, str) or not workspace_id.strip():
         raise ValueError("workspace_id is required")
+    if (source_macro_data_id is None) != (source_macro_sha256 is None):
+        raise ValueError("Source macro data ID and SHA-256 must be supplied together")
+    if source_macro_data_id is not None and (
+        not isinstance(source_macro_data_id, str) or not source_macro_data_id.strip()
+        or not isinstance(source_macro_sha256, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", source_macro_sha256)
+    ):
+        raise ValueError("Source macro provenance is invalid")
     if object_names is not None and (
         not isinstance(object_names, list) or not object_names
         or any(not isinstance(name, str) or not _IDENTIFIER.fullmatch(name) for name in object_names)
@@ -351,6 +361,8 @@ def publish_freecad_step_export(
             details={
                 "filename": filename, "sha256": digest,
                 "object_names": object_names or [],
+                "source_macro_data_id": source_macro_data_id,
+                "source_macro_sha256": source_macro_sha256,
                 "file_size_bytes": len(payload),
                 "validator": validation.get("validator"),
                 "validation_status": validation.get("status"),
@@ -363,6 +375,8 @@ def publish_freecad_step_export(
         "path": str(destination),
         "filename": filename,
         "object_names": object_names or [],
+        "source_macro_data_id": source_macro_data_id,
+        "source_macro_sha256": source_macro_sha256,
         "sha256": digest,
         "file_size_bytes": len(payload),
         "validation": validation,
