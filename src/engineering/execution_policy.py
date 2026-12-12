@@ -1245,7 +1245,7 @@ def _validate_freecad_macro_source(source: str) -> None:
         and node.func.attr == "export"
     ]
     export_markers = re.findall(
-        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\\.(?:step|stp))$",
+        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp))$",
         source,
     )
     if len(export_calls) > 1 or len(export_markers) > 1:
@@ -1492,7 +1492,7 @@ def run_freecad_macro(
     macro = _validate_freecad_macro_file(record)
     macro_source = macro.read_text(encoding="utf-8")
     export_match = re.findall(
-        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\\.(?:step|stp))$",
+        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp))$",
         macro_source,
     )
     if len(export_match) > 1:
