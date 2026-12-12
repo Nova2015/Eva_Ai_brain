@@ -43,6 +43,9 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
     events = list_audit_events(manifest["macro_data_id"])
     assert events[-1]["action"] == "freecad_macro_prepared"
     assert "Part.makeBox" in macro_text
+    assert "EVA_GEOMETRY_VALIDATION_OK:Base" in macro_text
+    assert "_eva_expected_volume = 12500.0" in macro_text
+    assert "abs(_eva_actual_volume - _eva_expected_volume)" in macro_text
     assert "Part.makeCylinder" in macro_text
     assert "Part::Cut" in macro_text
     assert "Import.export" not in macro_text
@@ -54,6 +57,64 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
     assert not (tmp_path / "engineering" / "exports" / "door_trim.FCStd").exists()
 
 
+
+
+def test_freecad_macro_generation_validates_multiple_boxes_with_unique_variables(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(
+        "EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering")
+    )
+
+    operations = [
+        {
+            "op": "create_box",
+            "name": "Base",
+            "length_mm": 100,
+            "width_mm": 50,
+            "height_mm": 2.5,
+        },
+        {
+            "op": "create_box",
+            "name": "Rib",
+            "length_mm": 20,
+            "width_mm": 10,
+            "height_mm": 3,
+        },
+        {
+            "op": "create_box",
+            "name": "Boss",
+            "length_mm": 5,
+            "width_mm": 5,
+            "height_mm": 4,
+        },
+    ]
+
+    manifest = freecad_adapter.build_freecad_macro(
+        operations,
+        document_name="Multi_Box_Test",
+        owner_id="owner-1",
+        workspace_id="cad",
+        actor_id="owner-1",
+        approved=True,
+    )
+
+    macro_text = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+
+    assert "EVA_GEOMETRY_VALIDATION_OK:Base" in macro_text
+    assert "EVA_GEOMETRY_VALIDATION_OK:Rib" in macro_text
+    assert "EVA_GEOMETRY_VALIDATION_OK:Boss" in macro_text
+
+    assert "_eva_expected_volume = 12500.0" in macro_text
+    assert "_eva_expected_volume_1 = 600.0" in macro_text
+    assert "_eva_expected_volume_2 = 100.0" in macro_text
+
+    assert "_eva_actual_volume = float(Base.Shape.Volume)" in macro_text
+    assert "_eva_actual_volume_1 = float(Rib.Shape.Volume)" in macro_text
+    assert "_eva_actual_volume_2 = float(Boss.Shape.Volume)" in macro_text
+
+    assert manifest["execution_performed"] is False
+    assert manifest["status"] == "prepared_for_review"
 @pytest.mark.parametrize(
     "operation",
     [
@@ -64,6 +125,7 @@ def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_pa
         {"op": "save_document", "filename": "../../outside.FCStd"},
     ],
 )
+
 def test_freecad_macro_rejects_untrusted_or_invalid_operations(tmp_path, monkeypatch, operation):
     monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
     with pytest.raises(ValueError):

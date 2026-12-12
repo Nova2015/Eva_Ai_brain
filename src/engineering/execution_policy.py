@@ -740,6 +740,8 @@ def _validate_freecad_macro_source(source: str) -> None:
         ast.Attribute, ast.Constant, ast.List, ast.For, ast.If, ast.Raise,
         ast.Compare, ast.Is, ast.BoolOp, ast.Or, ast.UnaryOp, ast.Not,
         ast.BinOp, ast.Add, ast.Expr, ast.Load, ast.Store,
+        ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.Eq, ast.NotEq,
+        ast.Sub, ast.Mult, ast.Div,
     }
     for node in ast.walk(tree):
         if type(node) not in allowed_nodes:
@@ -763,6 +765,7 @@ def _validate_freecad_macro_source(source: str) -> None:
     }
     allowed_names = imported | stored_names | {
         "print", "float", "RuntimeError", "None", "True", "False",
+        "abs", "max", "repr",
     }
     for node in (item for item in ast.walk(tree) if isinstance(item, ast.Name)):
         if isinstance(node.ctx, ast.Load) and node.id not in allowed_names:
@@ -777,7 +780,9 @@ def _validate_freecad_macro_source(source: str) -> None:
         if node.attr not in allowed_attributes:
             raise PermissionError(f"FreeCAD macro uses a non-allowlisted attribute: {node.attr}")
 
-    allowed_name_calls = {"print", "float", "RuntimeError"}
+    allowed_name_calls = {
+        "print", "float", "RuntimeError", "abs", "max", "repr",
+    }
     allowed_attribute_calls = {
         ("App", "newDocument"), ("App", "Vector"),
         ("Part", "makeBox"), ("Part", "makeCylinder"),
@@ -821,13 +826,185 @@ def _validate_freecad_macro_source(source: str) -> None:
             raise PermissionError("FreeCAD macro uses a dynamic or indirect function call")
 
 
-    if len(print_calls) != 1 or len(print_calls[0].args) != 1:
-        raise PermissionError("FreeCAD macro must emit exactly one execution marker")
-    marker_arg = print_calls[0].args[0]
-    if not isinstance(marker_arg, ast.Constant) or not isinstance(marker_arg.value, str):
-        raise PermissionError("FreeCAD execution marker must be a literal string")
-    if not re.fullmatch(r"EVA_FREECAD_EXECUTION_OK:EVA-FCAD-[A-F0-9]{32}", marker_arg.value):
+    # Exactly one literal execution marker is required.
+    execution_markers = []
+    geometry_markers = []
+
+    for call in print_calls:
+        if len(call.args) != 1:
+            raise PermissionError("FreeCAD print calls must have one argument")
+        arg = call.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            execution_markers.append(arg.value)
+        else:
+            geometry_markers.append(ast.unparse(call))
+
+    if (
+        len(execution_markers) != 1
+        or not re.fullmatch(
+            r"EVA_FREECAD_EXECUTION_OK:EVA-FCAD-[A-F0-9]{32}",
+            execution_markers[0],
+        )
+    ):
         raise PermissionError("FreeCAD macro execution marker is invalid")
+
+    box_assignments = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Attribute)
+        and node.targets[0].attr == "Shape"
+        and isinstance(node.targets[0].value, ast.Name)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Attribute)
+        and isinstance(node.value.func.value, ast.Name)
+        and node.value.func.value.id == "Part"
+        and node.value.func.attr == "makeBox"
+    ]
+
+
+    box_assignments.sort(key=lambda node: node.lineno)
+
+    if box_assignments:
+        volume_assignments = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and re.fullmatch(
+                r"_eva_(expected_volume|actual_volume|volume_tolerance)(?:_\d+)?",
+                node.targets[0].id,
+            )
+        ]
+
+        by_name = {
+            node.targets[0].id: node
+            for node in volume_assignments
+        }
+
+        if len(volume_assignments) != 3 * len(box_assignments):
+            raise PermissionError("FreeCAD box volume assignments are incomplete")
+
+        expected_names = set()
+        expected_geometry_markers = []
+
+        for index, box in enumerate(box_assignments):
+            box_name = box.targets[0].value.id
+            dims = box.value.args
+
+            if len(dims) != 3 or any(
+                not isinstance(x, ast.Constant)
+                or isinstance(x.value, bool)
+                or not isinstance(x.value, (int, float))
+                or not math.isfinite(float(x.value))
+                or float(x.value) <= 0
+                for x in dims
+            ):
+                raise PermissionError("FreeCAD box dimensions are invalid")
+
+            expected_volume = (
+                float(dims[0].value)
+                * float(dims[1].value)
+                * float(dims[2].value)
+            )
+
+            suffix = "" if index == 0 else f"_{index}"
+            expected_var = f"_eva_expected_volume{suffix}"
+            actual_var = f"_eva_actual_volume{suffix}"
+            tolerance_var = f"_eva_volume_tolerance{suffix}"
+
+            expected_names.update({
+                expected_var,
+                actual_var,
+                tolerance_var,
+            })
+
+            if not {expected_var, actual_var, tolerance_var}.issubset(by_name):
+                raise PermissionError("FreeCAD box volume assignments are incomplete")
+
+            expected_node = by_name[expected_var].value
+            if (
+                not isinstance(expected_node, ast.Constant)
+                or isinstance(expected_node.value, bool)
+                or not isinstance(expected_node.value, (int, float))
+                or float(expected_node.value) != expected_volume
+            ):
+                raise PermissionError(
+                    "FreeCAD expected volume does not match box dimensions"
+                )
+
+            actual_expr = f"float({box_name}.Shape.Volume)"
+            if ast.unparse(by_name[actual_var].value) != actual_expr:
+                raise PermissionError("FreeCAD actual volume expression is invalid")
+
+            tolerance_expr = (
+                f"max(1e-07, abs({expected_var}) * 1e-09)"
+            )
+            if ast.unparse(by_name[tolerance_var].value) != tolerance_expr:
+                raise PermissionError("FreeCAD volume tolerance expression is invalid")
+
+            condition_expr = (
+                f"abs({actual_var} - {expected_var}) > {tolerance_var}"
+            )
+
+            volume_conditions = [
+                node for node in ast.walk(tree)
+                if isinstance(node, ast.If)
+                and ast.unparse(node.test) == condition_expr
+            ]
+
+            if len(volume_conditions) != 1:
+                raise PermissionError(
+                    "FreeCAD expected-volume assertion is missing"
+                )
+
+            body = volume_conditions[0].body
+            if (
+                len(body) != 1
+                or not isinstance(body[0], ast.Raise)
+                or not isinstance(body[0].exc, ast.Call)
+                or not isinstance(body[0].exc.func, ast.Name)
+                or body[0].exc.func.id != "RuntimeError"
+            ):
+                raise PermissionError(
+                    "FreeCAD volume assertion failure path is invalid"
+                )
+
+            marker_source = (
+                "print('EVA_GEOMETRY_VALIDATION_OK:" + box_name
+                + ":expected=' + repr(" + expected_var + ")"
+                + " + ':actual=' + repr(" + actual_var + "))"
+            )
+            expected_geometry_markers.append(
+                ast.unparse(ast.parse(marker_source).body[0])
+            )
+
+        if set(by_name) != expected_names:
+            raise PermissionError("FreeCAD box volume assignments are invalid")
+
+        if geometry_markers != expected_geometry_markers:
+            raise PermissionError("FreeCAD geometry validation marker is invalid")
+
+        if len(print_calls) != len(box_assignments) + 1:
+            raise PermissionError("FreeCAD macro contains an unexpected print call")
+
+        conditional_count = sum(
+            isinstance(node, ast.If) for node in ast.walk(tree)
+        )
+        if conditional_count != 3 + len(box_assignments):
+            raise PermissionError("FreeCAD macro contains an unexpected conditional")
+
+    else:
+        if geometry_markers or len(print_calls) != 1:
+            raise PermissionError("FreeCAD macro contains an unexpected print call")
+
+        conditional_count = sum(
+            isinstance(node, ast.If) for node in ast.walk(tree)
+        )
+        if conditional_count == 0:
+            raise PermissionError("FreeCAD macro geometry validation is missing")
+        if conditional_count != 3:
+            raise PermissionError("FreeCAD macro contains an unexpected conditional")
     validation_pattern = (
         r"(?m)^doc\.recompute\(\)\r?\n"
         r"^_eva_expected_objects = \[[^\r\n]*\]\r?\n"
@@ -893,7 +1070,7 @@ def _validate_freecad_macro_source(source: str) -> None:
         not created_object_names
         or len(created_object_names) != len(set(created_object_names))
         or len(expected_object_names) != len(set(expected_object_names))
-        or expected_object_names != sorted(created_object_names)
+        or set(expected_object_names) != set(created_object_names)
     ):
         raise PermissionError(
             "FreeCAD macro expected CAD objects do not match created CAD objects"
@@ -902,11 +1079,19 @@ def _validate_freecad_macro_source(source: str) -> None:
     # Restrict every assignment target to the exact structure emitted by EVA.
     created_names = set(created_object_names)
     expected_names = set(expected_object_names)
+    volume_targets = set()
+    for index in range(len(box_assignments)):
+        suffix = "" if index == 0 else f"_{index}"
+        volume_targets.update({
+            f"_eva_expected_volume{suffix}",
+            f"_eva_actual_volume{suffix}",
+            f"_eva_volume_tolerance{suffix}",
+        })
+
     simple_targets = {
         "doc", "_eva_expected_objects", "_eva_obj",
         "_eva_shape", "_eva_volume",
-    } | created_names
-
+    } | created_names | volume_targets
     def _is_doc_get_object_call(value, *, require_known_name=True):
         return (
             isinstance(value, ast.Call)

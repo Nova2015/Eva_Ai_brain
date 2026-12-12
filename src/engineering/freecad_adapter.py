@@ -260,6 +260,7 @@ def build_freecad_macro(
     ]
     known_objects: set[str] = set()
     manifest_operations = []
+    box_count = 0
 
     for index, operation in enumerate(operations, 1):
         if not isinstance(operation, dict):
@@ -282,11 +283,23 @@ def build_freecad_macro(
             length = _positive_number(operation.get("length_mm"), f"{name}.length_mm")
             width = _positive_number(operation.get("width_mm"), f"{name}.width_mm")
             height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
+            suffix = "" if box_count == 0 else f"_{box_count}"
+            expected_var = f"_eva_expected_volume{suffix}"
+            actual_var = f"_eva_actual_volume{suffix}"
+            tolerance_var = f"_eva_volume_tolerance{suffix}"
+
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
                 f"{name}.Shape = Part.makeBox({length!r}, {width!r}, {height!r})",
                 "doc.recompute()",
+                f"{expected_var} = {length * width * height!r}",
+                f"{actual_var} = float({name}.Shape.Volume)",
+                f"{tolerance_var} = max(1e-7, abs({expected_var}) * 1e-9)",
+                f"if abs({actual_var} - {expected_var}) > {tolerance_var}:",
+                f"    raise RuntimeError('EVA volume validation failed for {name}: expected=' + repr({expected_var}) + ', actual=' + repr({actual_var}))",
+                f"print('EVA_GEOMETRY_VALIDATION_OK:{name}:expected=' + repr({expected_var}) + ':actual=' + repr({actual_var}))",
             ])
+            box_count += 1
             known_objects.add(name)
             manifest_operations.append({
                 "op": op, "name": name, "length_mm": length,

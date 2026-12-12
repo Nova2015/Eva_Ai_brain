@@ -53,6 +53,13 @@ def _freecad_valid_macro_source(macro_id: str) -> str:
         "TestObject = doc.addObject('Part::Feature', 'TestObject')\n"
         "TestObject.Shape = Part.makeBox(1, 1, 1)\n"
         "doc.recompute()\n"
+        "_eva_expected_volume = 1.0\n"
+        "_eva_actual_volume = float(TestObject.Shape.Volume)\n"
+        "_eva_volume_tolerance = max(1e-7, abs(_eva_expected_volume) * 1e-9)\n"
+        "if abs(_eva_actual_volume - _eva_expected_volume) > _eva_volume_tolerance:\n"
+        "    raise RuntimeError('EVA volume validation failed for TestObject: expected=' + repr(_eva_expected_volume) + ', actual=' + repr(_eva_actual_volume))\n"
+        "print('EVA_GEOMETRY_VALIDATION_OK:TestObject:expected=' + repr(_eva_expected_volume) + ':actual=' + repr(_eva_actual_volume))\n"
+        "doc.recompute()\n"
         "_eva_expected_objects = ['TestObject']\n"
         "for _eva_name in _eva_expected_objects:\n"
         "    _eva_obj = doc.getObject(_eva_name)\n"
@@ -1156,7 +1163,47 @@ def _prepare_freecad_runner_case(artifact, record, tmp_path, monkeypatch):
         execution_identity=identity,
     )
     return record, executable, approval
+def _freecad_multi_box_macro_source(macro_id: str) -> str:
+    source = _freecad_valid_macro_source(macro_id)
+    source = source.replace(
+        "doc.recompute()\n"
+        "_eva_expected_objects = ['TestObject']",
+        "SecondBox = doc.addObject('Part::Feature', 'SecondBox')\n"
+        "SecondBox.Shape = Part.makeBox(2, 3, 4)\n"
+        "doc.recompute()\n"
+        "_eva_expected_volume_1 = 24.0\n"
+        "_eva_actual_volume_1 = float(SecondBox.Shape.Volume)\n"
+        "_eva_volume_tolerance_1 = max(1e-7, abs(_eva_expected_volume_1) * 1e-9)\n"
+        "if abs(_eva_actual_volume_1 - _eva_expected_volume_1) > _eva_volume_tolerance_1:\n"
+        "    raise RuntimeError('EVA volume validation failed for SecondBox: expected=' + repr(_eva_expected_volume_1) + ', actual=' + repr(_eva_actual_volume_1))\n"
+        "print('EVA_GEOMETRY_VALIDATION_OK:SecondBox:expected=' + repr(_eva_expected_volume_1) + ':actual=' + repr(_eva_actual_volume_1))\n"
+        "doc.recompute()\n"
+        "_eva_expected_objects = ['TestObject', 'SecondBox']",
+        1,
+    )
+    return source
 
+
+def test_freecad_macro_ast_accepts_multiple_box_volume_validations():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_multi_box_macro_source(macro_id)
+
+    execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_tampered_second_box_volume():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_multi_box_macro_source(macro_id).replace(
+        "_eva_expected_volume_1 = 24.0",
+        "_eva_expected_volume_1 = 25.0",
+        1,
+    )
+
+    with pytest.raises(
+        PermissionError,
+        match="expected volume does not match box dimensions",
+    ):
+        execution_policy._validate_freecad_macro_source(source)
 
 def test_freecad_macro_ast_rejects_marker_only_macro():
     macro_id = "EVA-FCAD-" + "A" * 32
