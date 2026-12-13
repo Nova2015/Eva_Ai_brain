@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import subprocess
 from pathlib import Path
@@ -179,6 +180,7 @@ def test_calculix_execution_consumes_approval_and_registers_validated_outputs(
         def __init__(self, argv, **kwargs):
             launch["argv"] = argv
             launch["kwargs"] = kwargs
+            self.stdout = io.BytesIO(b"CalculiX solver output\nJob finished\n")
             cid_file = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
             cid_file.write_text("e" * 64, encoding="ascii")
 
@@ -197,8 +199,9 @@ def test_calculix_execution_consumes_approval_and_registers_validated_outputs(
     assert result["machine_started"] is False
     assert result["outputs"]["status"] == "validated"
     assert {Path(a["name"]).suffix for a in result["outputs"]["artifacts"]} == {
-        ".dat", ".frd", ".sta",
+        ".dat", ".frd", ".sta", ".log",
     }
+    assert result["outputs"]["completion_marker"] == "Job finished"
     assert all(get_record(a["data_id"])["sha256"] == a["sha256"]
                for a in result["outputs"]["artifacts"])
     assert launch["kwargs"]["shell"] is False
@@ -261,6 +264,7 @@ def test_calculix_timeout_kills_container_and_preserves_failure_state(
 
     class FakeProcess:
         def __init__(self, argv, **kwargs):
+            self.stdout = io.BytesIO(b"")
             cid = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
             cid.write_text("f" * 64, encoding="ascii")
             self.wait_calls = 0
@@ -306,8 +310,8 @@ def test_calculix_output_validator_rejects_changed_input_and_missing_completion(
     with pytest.raises(PermissionError, match="modified"):
         calculix_execution._validate_calculix_outputs(output, "0" * 64)
     (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
-    (output / "model.dat").write_text("solver failed", encoding="utf-8")
-    with pytest.raises(ValueError, match="completion marker"):
+    (output / "model.dat").write_text("*ERROR solver failed", encoding="utf-8")
+    with pytest.raises(ValueError, match="fatal solver error"):
         calculix_execution._validate_calculix_outputs(output, hashlib.sha256(_deck_text().encode()).hexdigest())
 
 
