@@ -1,0 +1,114 @@
+"""Fail-closed mapping from engineering jobs to approved adapter contracts.
+
+This module does not launch software. Every entry is a reviewed contract only;
+real execution remains disabled until a dedicated, sandboxed handler is implemented.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any
+
+
+_ADAPTERS: dict[tuple[str, str], dict[str, Any]] = {
+    ("freecad", "cad_modify"): {
+        "adapter_id": "freecad_cad",
+        "execution_mode": "local_application",
+        "approval_required": True,
+    },
+    ("freecad", "analysis"): {
+        "adapter_id": "freecad_analysis",
+        "execution_mode": "local_application",
+        "approval_required": True,
+    },
+    ("gmsh", "mesh_generate"): {
+        "adapter_id": "gmsh_mesh",
+        "execution_mode": "isolated_local_process",
+        "approval_required": True,
+    },
+    ("calculix", "fea_solve"): {
+        "adapter_id": "calculix_fea",
+        "execution_mode": "isolated_local_process",
+        "approval_required": True,
+    },
+    ("calculix", "analysis"): {
+        "adapter_id": "calculix_analysis",
+        "execution_mode": "isolated_local_process",
+        "approval_required": True,
+    },
+    ("code_aster", "fea_solve"): {
+        "adapter_id": "code_aster_fea",
+        "execution_mode": "isolated_wsl_process",
+        "approval_required": True,
+    },
+    ("openfoam", "cfd_solve"): {
+        "adapter_id": "openfoam_cfd",
+        "execution_mode": "isolated_wsl_process",
+        "approval_required": True,
+    },
+    ("elmer_fem", "multiphysics_solve"): {
+        "adapter_id": "elmer_multiphysics",
+        "execution_mode": "isolated_local_process",
+        "approval_required": True,
+    },
+    ("openinjmoldsim", "mold_flow"): {
+        "adapter_id": "openinjmoldsim_flow",
+        "execution_mode": "isolated_local_process",
+        "approval_required": True,
+    },
+    ("blender", "visualization"): {
+        "adapter_id": "blender_visualization",
+        "execution_mode": "isolated_local_process",
+        "approval_required": False,
+    },
+    ("python_reporting", "report_generate"): {
+        "adapter_id": "python_reporting",
+        "execution_mode": "restricted_local_python",
+        "approval_required": True,
+    },
+    ("freecad_path", "cam_postprocess"): {
+        "adapter_id": "freecad_cam_post",
+        "execution_mode": "local_application",
+        "approval_required": True,
+    },
+    ("gcode_validator", "gcode_generate"): {
+        "adapter_id": "gcode_validation",
+        "execution_mode": "offline_validation_only",
+        "approval_required": True,
+    },
+    ("gcode_validator", "machine_operation"): {
+        "adapter_id": "operator_review_only",
+        "execution_mode": "human_review_only",
+        "approval_required": True,
+    },
+}
+
+
+def resolve_execution_adapter(tool_id: str, job_type: str) -> dict[str, Any]:
+    """Return a known adapter contract; reject every unregistered pair."""
+    if not isinstance(tool_id, str) or not tool_id.strip():
+        raise ValueError("tool_id is required")
+    if not isinstance(job_type, str) or not job_type.strip():
+        raise ValueError("job_type is required")
+    if job_type.strip().lower() in {"machine_start", "machine_execute", "controller_execute"}:
+        raise PermissionError("Machine and controller execution are prohibited")
+    contract = _ADAPTERS.get((tool_id.strip(), job_type.strip()))
+    if contract is None:
+        raise PermissionError(
+            f"No approved execution adapter contract for {tool_id!r}/{job_type!r}"
+        )
+    return {
+        "tool_id": tool_id.strip(),
+        "job_type": job_type.strip(),
+        **deepcopy(contract),
+        "implementation_status": "contract_only",
+        "launch_allowed": False,
+        "machine_start_allowed": False,
+    }
+
+
+def list_execution_adapters() -> list[dict[str, Any]]:
+    """Return the deterministic adapter contract catalogue."""
+    return [
+        resolve_execution_adapter(tool_id, job_type)
+        for tool_id, job_type in sorted(_ADAPTERS)
+    ]
