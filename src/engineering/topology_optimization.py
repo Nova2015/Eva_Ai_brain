@@ -11,11 +11,13 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.linalg import MatrixRankWarning, spsolve
+from scipy.spatial import cKDTree
 import warnings
 
 
 _MAX_ELEMENTS = 10_000
 _MAX_ITERATIONS = 500
+_MAX_FILTER_NEIGHBORS = 2_000_000
 _DOF_MAP = {"x": 0, "y": 1}
 
 
@@ -146,19 +148,35 @@ def _mesh(nx: int, ny: int, length: float, height: float):
 
 
 def _build_filter(centroids: np.ndarray, radius: float) -> csr_matrix:
+    """Build the compact sensitivity filter using spatial neighbor queries."""
     count = len(centroids)
+    if count == 0:
+        raise ValueError("Sensitivity filter requires at least one element centroid")
+    if not np.all(np.isfinite(centroids)):
+        raise ValueError("Sensitivity filter centroids must be finite")
+
+    tree = cKDTree(centroids)
+    neighbor_lists = tree.query_ball_point(centroids, r=radius, workers=1)
+    neighbor_count = sum(len(neighbors) for neighbors in neighbor_lists)
+    if neighbor_count > _MAX_FILTER_NEIGHBORS:
+        raise ValueError(
+            "Sensitivity filter exceeds the "
+            f"{_MAX_FILTER_NEIGHBORS} neighbor-entry safety limit"
+        )
+
     rows: list[int] = []
     cols: list[int] = []
     values: list[float] = []
-    for i in range(count):
-        distances = np.linalg.norm(centroids - centroids[i], axis=1)
-        neighbors = np.flatnonzero(distances < radius)
-        for j in neighbors:
-            weight = radius - float(distances[j])
+    for i, neighbors in enumerate(neighbor_lists):
+        delta = centroids[neighbors] - centroids[i]
+        distances = np.linalg.norm(delta, axis=1)
+        for j, distance in zip(neighbors, distances):
+            weight = radius - float(distance)
             if weight > 0:
                 rows.append(i)
                 cols.append(int(j))
                 values.append(weight)
+
     matrix = coo_matrix((values, (rows, cols)), shape=(count, count)).tocsr()
     row_sums = np.asarray(matrix.sum(axis=1)).ravel()
     if np.any(row_sums <= 0):
