@@ -843,3 +843,52 @@ def test_calculix_solver_output_capture_failure_locks_output_directory(
         )
 
     assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(
+    ("container_id", "cleanup_outcome"),
+    [
+        ("invalid-container-id", "not_called"),
+        ("a" * 64, "nonzero"),
+        ("b" * 64, "timeout"),
+    ],
+)
+def test_calculix_container_cleanup_failures_are_reported(
+    tmp_path, monkeypatch, container_id, cleanup_outcome,
+):
+    docker = tmp_path / "docker"
+    docker.write_text("docker stub", encoding="utf-8")
+    cid_file = tmp_path / "container.cid"
+    cid_file.write_text(container_id, encoding="ascii")
+    cleanup_calls = []
+
+    class FakeProcess:
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout):
+            return -9
+
+    process = FakeProcess()
+
+    def fake_run(argv, **kwargs):
+        cleanup_calls.append((argv, kwargs))
+        if cleanup_outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(calculix_execution.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="container cleanup failed|invalid container ID"):
+        calculix_execution._stop_calculix_container(
+            process, docker, cid_file, "test cleanup",
+        )
+
+    assert process.killed
+    if cleanup_outcome == "not_called":
+        assert cleanup_calls == []
+    else:
+        assert len(cleanup_calls) == 1
+        assert cleanup_calls[0][0][1:3] == ["rm", "--force"]
