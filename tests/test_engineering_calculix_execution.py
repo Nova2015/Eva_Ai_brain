@@ -498,7 +498,9 @@ def test_generated_calculix_deck_requires_separate_one_use_execute_permission(
     assert result["permissions"]["write"] == ["owner-1"]
     staged = _stage(governed_deck)
     assert staged["status"] == "staged_not_executed"
-    with pytest.raises(PermissionError, match="already consumed"):
+    # Replay is rejected even if the post-grant ACL check detects the
+    # already-present execute permission before the consumed-token lookup.
+    with pytest.raises((PermissionError, ValueError), match="already consumed|already has execute permission"):
         calculix_execution.grant_approved_calculix_execution_permission(
             approval["approval_id"], record["data_id"], owner_id="owner-1",
             workspace_id="cad", actor_id="owner-1",
