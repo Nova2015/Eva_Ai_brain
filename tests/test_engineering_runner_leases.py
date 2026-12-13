@@ -268,6 +268,7 @@ def test_runner_claim_rejects_planning_only_adapter_before_tool_resolution(tmp_p
         job["job_id"], owner_id="owner-1", workspace_id="cad"
     )
     assert current["status"] == "queued"
-    assert job_manager.list_job_events(
+    events = job_manager.list_job_events(
         job["job_id"], owner_id="owner-1", workspace_id="cad"
-    ) == []
+    )
+    assert [event["action"] for event in events] == ["job_created"]
