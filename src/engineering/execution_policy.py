@@ -509,9 +509,12 @@ def stage_gmsh_job(
         with staged_geo.open("x", encoding="utf-8", newline="\n") as handle:
             handle.write(safe_geo)
         try:
-            staged_step.chmod(0o400)
-            staged_geo.chmod(0o400)
-            input_dir.chmod(0o500)
+            # Docker runs as UID 1000, which may differ from the host CI
+            # runner. The private job root protects the mount; make only the
+            # read-only input mount traversable/readable by the container user.
+            staged_step.chmod(0o444)
+            staged_geo.chmod(0o444)
+            input_dir.chmod(0o555)
             output_dir.chmod(0o700)
             job_root.chmod(0o700)
         except OSError:
