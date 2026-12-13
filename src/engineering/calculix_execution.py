@@ -409,12 +409,6 @@ def run_calculix_job(
         raise PermissionError("Staged CalculiX input changed after staging")
     if list(output_dir.iterdir()):
         raise ValueError("CalculiX output directory must be empty before execution")
-    output_input = output_dir / "model.inp"
-    with staged_input.open("rb") as src, output_input.open("xb") as dst:
-        shutil.copyfileobj(src, dst, length=1024 * 1024)
-    if sha256_file(output_input) != record["sha256"]:
-        raise PermissionError("Container input copy does not match the governed CalculiX deck")
-    output_input.chmod(0o444)
     cid_file = job_root / "container.cid"
     if cid_file.exists() or cid_file.is_symlink():
         raise ValueError("CalculiX Docker container ID file already exists")
@@ -447,6 +441,12 @@ def run_calculix_job(
                  "timeout_seconds": timeout_seconds, "deck_sha256": record["sha256"]},
     )
     try:
+        output_input = output_dir / "model.inp"
+        with staged_input.open("rb") as src, output_input.open("xb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        if sha256_file(output_input) != record["sha256"]:
+            raise PermissionError("Container input copy does not match the governed CalculiX deck")
+        output_input.chmod(0o444)
         log_path = job_root / "solver.log"
         if log_path.exists() or log_path.is_symlink():
             raise ValueError("CalculiX solver log path already exists")
