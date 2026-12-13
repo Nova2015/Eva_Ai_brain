@@ -574,8 +574,12 @@ def test_adapter_catalog_distinguishes_real_execution_from_planning_only():
     assert gmsh["handler_status"] == "implemented"
     assert gmsh["handler_route"] == "/engineering/mesh/gmsh/execute"
     assert gmsh["approval_model"] == "one_use_artifact_hash_and_pinned_image_identity"
-    assert calculix["handler_status"] == "plan_only"
+    assert calculix["handler_status"] == "implemented"
+    assert calculix["handler_route"] == "/engineering/fea/calculix/execute"
+    assert calculix["approval_model"] == "one_use_artifact_hash_and_pinned_image_identity"
+    assert calculix["runtime_tool_id"] == "docker"
     assert blender["handler_status"] == "plan_only"
+    assert blender["approval_required"] is True
     assert all(
         item["launch_allowed"] is False
         for item in execution_adapters.list_execution_adapters()
