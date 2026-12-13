@@ -340,6 +340,8 @@ def test_workflow_readiness_reports_ready_only_after_tool_identity_validation(tm
     )
     result = workflow_engine.assess_workflow_readiness("readiness_test")
     assert result["ready"] is True
+    assert result["execution_ready"] is False
+    assert result["adapters"][0]["launch_allowed"] is False
     assert result["tools"] == [{"tool_id": "freecad", "status": "ready", "reason": None}]
     assert result["execution_performed"] is False
     assert result["approval_granted"] is False
@@ -370,6 +372,7 @@ def test_workflow_readiness_api_is_authenticated_and_read_only(tmp_path, monkeyp
         "readiness_api_test", user_id="owner-1"
     )
     assert response["readiness"]["ready"] is True
+    assert response["readiness"]["execution_ready"] is False
     assert response["readiness"]["execution_performed"] is False
 
 def test_workflow_run_status_api_is_authenticated_and_owner_scoped(tmp_path, monkeypatch):
@@ -461,4 +464,19 @@ def test_execution_adapter_allowlist_fails_closed_and_blocks_machine_jobs():
     )
     assert review["execution_mode"] == "human_review_only"
     assert review["launch_allowed"] is False
+\n
+
+def test_execution_adapter_catalog_api_is_authenticated_and_never_enables_launch():
+    from fastapi import HTTPException
+    from src.engineering import routes
+
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_execution_adapters(user_id="anonymous")
+    assert error.value.status_code == 401
+
+    response = routes.engineering_execution_adapters(user_id="owner-1")
+    assert response["execution_enabled"] is False
+    assert response["machine_start_allowed"] is False
+    assert response["adapters"]
+    assert all(item["launch_allowed"] is False for item in response["adapters"])
 \n
