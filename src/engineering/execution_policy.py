@@ -1864,6 +1864,12 @@ def run_gmsh_job(
         or source_record.get("sha256") != staged_job["staged_step_sha256"]
     ):
         raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+    source_path = Path(source_record["file_path"])
+    if (
+        source_path.is_symlink() or not source_path.is_file()
+        or sha256_file(source_path) != source_record["sha256"]
+    ):
+        raise PermissionError("Governed Gmsh source STEP changed after registration")
     if not authorize_data_action(
         staged_job["source_data_id"], actor_id=actor_id,
         workspace_id=workspace_id, action="execute",
@@ -1921,6 +1927,12 @@ def run_gmsh_job(
             or source_record.get("sha256") != staged_job["staged_step_sha256"]
         ):
             raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+        source_path = Path(source_record["file_path"])
+        if (
+            source_path.is_symlink() or not source_path.is_file()
+            or sha256_file(source_path) != source_record["sha256"]
+        ):
+            raise PermissionError("Governed Gmsh source STEP changed after registration")
         if not authorize_data_action(
             staged_job["source_data_id"], actor_id=actor_id,
             workspace_id=workspace_id, action="execute",
