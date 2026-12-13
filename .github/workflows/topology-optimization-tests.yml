@@ -6,6 +6,8 @@ on:
       - feat/topology-optimization-engine
     paths:
       - "src/engineering/topology_optimization.py"
+      - "src/engineering/execution_policy.py"
+      - "src/engineering/routes.py"
       - "tests/test_engineering_topology_optimization.py"
       - ".github/workflows/topology-optimization-tests.yml"
   pull_request:
