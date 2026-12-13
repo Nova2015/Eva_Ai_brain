@@ -43,6 +43,13 @@ def governed_deck(tmp_path, monkeypatch):
         path, source="engineering_generated:calculix_deck", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", classification="confidential",
     )
+    from src.data_governance import set_permissions
+    record = set_permissions(
+        record["data_id"],
+        permissions={"read": ["owner-1"], "write": ["owner-1"],
+                     "execute": ["owner-1"], "delete": []},
+        actor_id="owner-1",
+    )
     return path, record
 
 
