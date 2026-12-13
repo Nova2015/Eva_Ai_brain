@@ -1856,6 +1856,20 @@ def run_gmsh_job(
     # Add a host-side container ID file so timeout cleanup can target only this job.
     argv[3:3] = ["--cidfile=" + str(cid_file), "--label=eva.gmsh.job=" + staged_job["job_id"]]
 
+    source_record = get_record(staged_job["source_data_id"])
+    if (
+        source_record is None
+        or source_record.get("owner_id") != owner_id
+        or source_record.get("workspace_id") != workspace_id
+        or source_record.get("sha256") != staged_job["staged_step_sha256"]
+    ):
+        raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+    if not authorize_data_action(
+        staged_job["source_data_id"], actor_id=actor_id,
+        workspace_id=workspace_id, action="execute",
+    ):
+        raise PermissionError("Execute permission is required for the governed Gmsh source STEP")
+
     # Consume approval only after all non-mutating preflight checks have passed.
     consume_execution_approval(
         approval_id, script_data_id, tool_id="gmsh",
