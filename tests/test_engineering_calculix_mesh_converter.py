@@ -222,3 +222,125 @@ def test_converter_api_requires_authentication_and_never_runs_solver(tmp_path, m
     assert result["input_deck"]["validation"]["ok"] is True
     assert result["solver_execution_performed"] is False
     assert result["engineering_approval"] == "not_granted"
+
+
+def test_approved_deck_preparation_uses_read_only_mesh_and_one_use_token(
+    tmp_path, monkeypatch
+):
+    material = _approved_material(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering-output"))
+    mesh, mesh_record = _governed_mesh(tmp_path, monkeypatch)
+    # Optimized HEX8 mesh export intentionally carries no execute permission.
+    from src.data_governance import update_permissions
+    update_permissions(
+        mesh_record["data_id"], actor_id="owner-1",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": [], "delete": []},
+    )
+    args = _convert_args(mesh_record, material["material_id"])
+    approval = calculix_mesh_converter.approve_calculix_deck_preparation(
+        **{k: v for k, v in args.items() if k != "approved"}, approved=True,
+    )
+    manifest = calculix_mesh_converter.run_approved_calculix_deck_preparation(
+        approval_id=approval["approval_id"],
+        **{k: v for k, v in args.items() if k != "approved"},
+    )
+    deck = get_record(manifest["deck_data_id"])
+    assert manifest["element_type"] == "C3D4"
+    assert manifest["deck_preparation_approval_verified"] is True
+    assert manifest["solver_execution_performed"] is False
+    assert manifest["engineering_approval"] == "not_granted"
+    assert deck["source"] == "engineering_generated:calculix_deck"
+    assert deck["classification"] == mesh_record["classification"]
+    assert deck["project_id"] == mesh_record["project_id"]
+    assert deck["component_id"] == mesh_record["component_id"]
+    assert not deck.get("permissions", {}).get("execute")
+    with pytest.raises(PermissionError, match="already consumed"):
+        calculix_mesh_converter.run_approved_calculix_deck_preparation(
+            approval_id=approval["approval_id"],
+            **{k: v for k, v in args.items() if k != "approved"},
+        )
+
+
+def test_deck_preparation_approval_binds_loads_and_rejects_mesh_tampering(
+    tmp_path, monkeypatch
+):
+    material = _approved_material(tmp_path, monkeypatch)
+    _, mesh_record = _governed_mesh(tmp_path, monkeypatch)
+    args = _convert_args(mesh_record, material["material_id"])
+    approval = calculix_mesh_converter.approve_calculix_deck_preparation(
+        **{k: v for k, v in args.items() if k != "approved"}, approved=True,
+    )
+    changed = dict(args)
+    changed["concentrated_loads"] = [{"node_id": 2, "dof": 1, "value": 250}]
+    with pytest.raises(PermissionError, match="identity differs"):
+        calculix_mesh_converter.run_approved_calculix_deck_preparation(
+            approval_id=approval["approval_id"],
+            **{k: v for k, v in changed.items() if k != "approved"},
+        )
+
+
+def test_deck_preparation_requires_explicit_approval_and_read_permission(
+    tmp_path, monkeypatch
+):
+    material = _approved_material(tmp_path, monkeypatch)
+    _, mesh_record = _governed_mesh(tmp_path, monkeypatch)
+    args = _convert_args(mesh_record, material["material_id"])
+    with pytest.raises(PermissionError, match="Separate explicit approval"):
+        calculix_mesh_converter.approve_calculix_deck_preparation(
+            **{k: v for k, v in args.items() if k != "approved"}, approved=False,
+        )
+    monkeypatch.setattr(
+        calculix_mesh_converter, "authorize_data_action", lambda *a, **k: False
+    )
+    with pytest.raises(PermissionError, match="Read permission"):
+        calculix_mesh_converter.approve_calculix_deck_preparation(
+            **{k: v for k, v in args.items() if k != "approved"}, approved=True,
+        )
+
+
+def test_deck_preparation_api_requires_auth_and_keeps_solver_unapproved(
+    tmp_path, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.auth_dependency import get_user_id
+    from src.engineering.routes import router
+
+    material = _approved_material(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering-output"))
+    _, mesh_record = _governed_mesh(tmp_path, monkeypatch)
+    args = _convert_args(mesh_record, material["material_id"])
+    app = FastAPI()
+    app.include_router(router, prefix="/engineering")
+    app.dependency_overrides[get_user_id] = lambda: "owner-1"
+    with TestClient(app) as client:
+        approved = client.post("/engineering/fea/calculix/mesh-to-deck/approve", json={
+            **{k: v for k, v in args.items() if k not in {"approved", "owner_id", "actor_id"}},
+            "approved": True,
+        })
+        assert approved.status_code == 200, approved.text
+        response = client.post("/engineering/fea/calculix/mesh-to-deck/prepare", json={
+            **{k: v for k, v in args.items() if k not in {"approved", "owner_id", "actor_id"}},
+            "approval_id": approved.json()["approval"]["approval_id"],
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["solver_execution_performed"] is False
+        assert response.json()["engineering_approval"] == "not_granted"
+
+
+def test_deck_preparation_api_rejects_missing_authentication():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.engineering.routes import router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/engineering")
+    with TestClient(app) as client:
+        response = client.post("/engineering/fea/calculix/mesh-to-deck/approve", json={
+            "mesh_data_id": "missing", "model_name": "Model",
+            "material_id": "missing", "workspace_id": "cad",
+            "boundary_conditions": [{"node_id": 1, "dof_start": 1, "dof_end": 3, "value": 0}],
+            "concentrated_loads": [{"node_id": 2, "dof": 1, "value": 100}],
+            "unit_system": "mm", "approved": True,
+        })
+    assert response.status_code == 401
