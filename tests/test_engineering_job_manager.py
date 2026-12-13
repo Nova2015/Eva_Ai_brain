@@ -67,8 +67,10 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
     )
     assert claimed["job"]["status"] == "running"
     monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
-    artifact_dir = tmp_path / "artifacts"
-    artifact_dir.mkdir()
+    artifact_root = tmp_path / "artifacts"
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
     artifact = artifact_dir / "model.step"
     artifact.write_bytes(b"verified model output")
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
