@@ -48,6 +48,18 @@ jobs:
             *) echo "Docker did not return an immutable image ID"; exit 1 ;;
           esac
           echo "EVA_CALCULIX_E2E_IMAGE=$IMAGE_ID" >> "$GITHUB_ENV"
+      - name: Build pinned Gmsh 4.11.1 test image
+        run: docker build --pull --file tests/docker/gmsh/Dockerfile --tag eva-gmsh-e2e:4.11.1 .
+      - name: Capture immutable local Gmsh image ID
+        run: |
+          IMAGE_ID="$(docker image inspect eva-gmsh-e2e:4.11.1 --format '{{.Id}}')"
+          case "$IMAGE_ID" in
+            sha256:*) ;;
+            *) echo "Docker did not return an immutable Gmsh image ID"; exit 1 ;;
+          esac
+          echo "EVA_GMSH_E2E_IMAGE=$IMAGE_ID" >> "$GITHUB_ENV"
+      - name: Execute real governed STEP to Gmsh to CalculiX E2E
+        run: python -m pytest -q -rs tests/test_engineering_gmsh_calculix_e2e.py
       - name: Test governed CalculiX Docker execution
         run: env -u EVA_CALCULIX_E2E_IMAGE python -m pytest -q -rs tests/test_engineering_calculix_execution.py
       - name: Execute real CalculiX solver inside hardened Docker sandbox
