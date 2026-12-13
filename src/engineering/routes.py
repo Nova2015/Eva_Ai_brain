@@ -261,6 +261,18 @@ class CalculixStageRequest(BaseModel):
     workspace_id: str
 
 
+class CalculixExecutionPermissionApprovalRequest(BaseModel):
+    deck_data_id: str
+    workspace_id: str
+    approved: StrictBool
+
+
+class CalculixExecutionPermissionGrantRequest(BaseModel):
+    deck_data_id: str
+    workspace_id: str
+    approval_id: str
+
+
 class CalculixExecutionApprovalRequest(BaseModel):
     job_id: str
     deck_data_id: str
@@ -1419,6 +1431,46 @@ def engineering_stage_calculix_job(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "staged_job": staged, "solver_execution_performed": False}
+
+
+@router.post("/fea/calculix/execute-permission/approve")
+def engineering_approve_calculix_execute_permission(
+    req: CalculixExecutionPermissionApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        approval = calculix_execution.approve_calculix_execution_permission(
+            req.deck_data_id, owner_id=actor_id, workspace_id=req.workspace_id,
+            actor_id=actor_id, approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed CalculiX deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "approval": approval, "solver_execution_performed": False}
+
+
+@router.post("/fea/calculix/execute-permission/grant")
+def engineering_grant_calculix_execute_permission(
+    req: CalculixExecutionPermissionGrantRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = calculix_execution.grant_approved_calculix_execution_permission(
+            req.approval_id, req.deck_data_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed CalculiX deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "result": result}
 
 
 @router.post("/fea/calculix/approve")
