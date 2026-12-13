@@ -519,3 +519,35 @@ def test_topology_http_api_rejects_missing_bearer_authentication():
         )
     assert response.status_code == 401
     assert response.headers.get("www-authenticate") == "Bearer"
+
+def test_spatial_sensitivity_filter_matches_dense_reference():
+    from src.engineering.topology_optimization import _build_filter
+
+    centroids = np.asarray([
+        [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [2.0, 2.0],
+    ])
+    radius = 1.5
+    actual = _build_filter(centroids, radius).toarray()
+    delta = centroids[:, None, :] - centroids[None, :, :]
+    distances = np.linalg.norm(delta, axis=2)
+    expected = np.maximum(radius - distances, 0.0)
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(actual, actual.T, rtol=0.0, atol=1e-12)
+    assert np.all(np.diag(actual) > 0.0)
+
+
+def test_spatial_sensitivity_filter_enforces_neighbor_entry_limit(monkeypatch):
+    import src.engineering.topology_optimization as topology
+
+    monkeypatch.setattr(topology, "_MAX_FILTER_NEIGHBORS", 4)
+    centroids = np.asarray([[0.0, 0.0], [0.1, 0.0], [0.2, 0.0]])
+    with pytest.raises(ValueError, match="neighbor-entry safety limit"):
+        topology._build_filter(centroids, radius=1.0)
+
+
+def test_spatial_sensitivity_filter_rejects_non_finite_centroids():
+    from src.engineering.topology_optimization import _build_filter
+
+    with pytest.raises(ValueError, match="centroids must be finite"):
+        _build_filter(np.asarray([[0.0, 0.0], [float("nan"), 1.0]]), radius=1.0)
+
