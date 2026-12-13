@@ -294,6 +294,7 @@ def test_governed_topology_requires_and_consumes_one_use_approval(tmp_path, monk
 
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    monkeypatch.setenv("EVA_ENGINEERING_SANDBOX_DIR", str(tmp_path / "sandbox"))
     path, record = _governed_request_file(
         tmp_path, project_id="project-1", component_id="component-1",
     )
@@ -484,6 +485,7 @@ def test_topology_http_api_approval_and_execution_lifecycle(tmp_path, monkeypatc
 
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    monkeypatch.setenv("EVA_ENGINEERING_SANDBOX_DIR", str(tmp_path / "sandbox"))
     _, record = _governed_request_file(tmp_path)
 
     app = FastAPI()
