@@ -276,6 +276,15 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
 
 
 
+def _register_gmsh_source_step(tmp_path):
+    source_path = tmp_path / "governed-source.step"
+    source_path.write_bytes(b"fixture STEP")
+    return register_import(
+        source_path, source="test:step", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", classification="confidential",
+    )
+
+
 @pytest.mark.parametrize("image", [
     "registry.example/eva-gmsh@sha256:" + "d" * 64,
     "sha256:" + "d" * 64,
@@ -286,6 +295,7 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     from types import SimpleNamespace
 
     _, record = governed_macro
+    source_record = _register_gmsh_source_step(tmp_path)
     job_root = tmp_path / "gmsh-job"
     input_dir, output_dir = job_root / "input", job_root / "output"
     input_dir.mkdir(parents=True)
@@ -294,11 +304,11 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\n', encoding="utf-8")
     staged = {
         "job_id": "gmsh-test-job", "script_data_id": record["data_id"],
-        "source_data_id": "governed-step-id", "job_directory": str(job_root),
+        "source_data_id": source_record["data_id"], "job_directory": str(job_root),
         "input_directory": str(input_dir), "output_directory": str(output_dir),
         "input_filename": "job.geo", "output_filename": "mesh.msh",
         "staged_geo_sha256": hashlib.sha256((input_dir / "job.geo").read_bytes()).hexdigest(),
-        "staged_step_sha256": hashlib.sha256((input_dir / "source.step").read_bytes()).hexdigest(),
+        "staged_step_sha256": source_record["sha256"],
     }
     approval = execution_policy.approve_execution(
         record["data_id"], tool_id="gmsh", owner_id="owner-1",
@@ -348,6 +358,13 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     assert result["execution_performed"] is True
     assert result["mesh_generation_performed"] is True
     assert result["mesh"]["status"] == "validated"
+    assert result["mesh"]["data_id"]
+    assert result["mesh"]["classification"] == "confidential"
+    from src.data_governance import get_record
+    mesh_record = get_record(result["mesh"]["data_id"])
+    assert mesh_record["sha256"] == result["mesh"]["sha256"]
+    assert mesh_record["classification"] == source_record["classification"]
+    assert mesh_record["source"].startswith("engineering_generated:gmsh_mesh:")
     assert launch["kwargs"]["shell"] is False
     assert "--network=none" in launch["argv"]
     assert "--pull=never" in launch["argv"]
@@ -370,6 +387,7 @@ def test_gmsh_runner_rejects_wrong_local_image_identity_before_consuming_approva
     from types import SimpleNamespace
 
     _, record = governed_macro
+    source_record = _register_gmsh_source_step(tmp_path)
     job_root = tmp_path / "gmsh-job"
     input_dir, output_dir = job_root / "input", job_root / "output"
     input_dir.mkdir(parents=True)
@@ -378,11 +396,11 @@ def test_gmsh_runner_rejects_wrong_local_image_identity_before_consuming_approva
     (input_dir / "job.geo").write_text("", encoding="utf-8")
     staged = {
         "job_id": "gmsh-test-job", "script_data_id": record["data_id"],
-        "source_data_id": "governed-step-id", "job_directory": str(job_root),
+        "source_data_id": source_record["data_id"], "job_directory": str(job_root),
         "input_directory": str(input_dir), "output_directory": str(output_dir),
         "input_filename": "job.geo", "output_filename": "mesh.msh",
         "staged_geo_sha256": hashlib.sha256((input_dir / "job.geo").read_bytes()).hexdigest(),
-        "staged_step_sha256": hashlib.sha256((input_dir / "source.step").read_bytes()).hexdigest(),
+        "staged_step_sha256": source_record["sha256"],
     }
     approval = execution_policy.approve_execution(
         record["data_id"], tool_id="gmsh", owner_id="owner-1",
@@ -421,6 +439,7 @@ def test_gmsh_runner_rejects_staged_input_tampering_without_consuming_approval(
     governed_macro, tmp_path, monkeypatch
 ):
     _, record = governed_macro
+    source_record = _register_gmsh_source_step(tmp_path)
     image = "registry.example/eva-gmsh@sha256:" + "a" * 64
     job_root = tmp_path / "gmsh-job"
     input_dir, output_dir = job_root / "input", job_root / "output"
@@ -432,11 +451,11 @@ def test_gmsh_runner_rejects_staged_input_tampering_without_consuming_approval(
     geo.write_text("original reviewed script", encoding="utf-8")
     staged = {
         "job_id": "gmsh-tamper-test", "script_data_id": record["data_id"],
-        "source_data_id": "governed-step-id", "job_directory": str(job_root),
+        "source_data_id": source_record["data_id"], "job_directory": str(job_root),
         "input_directory": str(input_dir), "output_directory": str(output_dir),
         "input_filename": "job.geo", "output_filename": "mesh.msh",
         "staged_geo_sha256": hashlib.sha256(geo.read_bytes()).hexdigest(),
-        "staged_step_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "staged_step_sha256": source_record["sha256"],
     }
     identity = execution_policy.build_gmsh_execution_identity(staged, image)
     approval = execution_policy.approve_execution(
