@@ -55,7 +55,7 @@ def test_runner_claim_issues_one_time_token_and_does_not_expose_hash(tmp_path, m
     assert claimed["tool_identity"]["executable_sha256"] == registered_tool["executable_sha256"]
     assert claimed["tool_identity"]["machine_start_allowed"] is False
     assert claimed["execution_adapter"]["adapter_id"] == "freecad_analysis"
-    assert claimed["execution_adapter"]["implementation_status"] == "contract_only"
+    assert claimed["execution_adapter"]["implementation_status"] == "implemented"
     assert claimed["execution_adapter"]["launch_allowed"] is False
     assert claimed["execution_performed"] is False
     assert claimed["machine_started"] is False
