@@ -250,3 +250,65 @@ def test_workflow_instantiation_rejects_owner_spoofing_before_creating_jobs(tmp_
             input_manifest={"part": "bracket"},
         )
     assert job_manager.list_jobs(owner_id="owner-1", workspace_id="cad") == []
+
+
+
+def test_workflow_readiness_reports_disabled_tools_without_side_effects(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    result = workflow_engine.assess_workflow_readiness("plastic_bracket")
+    assert result["valid"] is True
+    assert result["ready"] is False
+    assert result["execution_performed"] is False
+    assert result["approval_granted"] is False
+    assert result["machine_started"] is False
+    assert all(item["status"] == "disabled" for item in result["tools"])
+    assert job_manager.list_jobs(owner_id="owner-1", workspace_id="cad") == []
+
+
+def test_workflow_readiness_reports_ready_only_after_tool_identity_validation(tmp_path, monkeypatch):
+    _enable_freecad(tmp_path, monkeypatch)
+    monkeypatch.setitem(
+        workflow_engine._WORKFLOWS,
+        "readiness_test",
+        {
+            "name": "Readiness Test",
+            "description": "one validated local tool",
+            "steps": [
+                {"step_id": "inspect", "tool_id": "freecad", "job_type": "analysis",
+                 "depends_on": [], "requires_approval": True},
+            ],
+        },
+    )
+    result = workflow_engine.assess_workflow_readiness("readiness_test")
+    assert result["ready"] is True
+    assert result["tools"] == [{"tool_id": "freecad", "status": "ready", "reason": None}]
+    assert result["execution_performed"] is False
+    assert result["approval_granted"] is False
+
+
+def test_workflow_readiness_api_is_authenticated_and_read_only(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from src.engineering import routes
+
+    _enable_freecad(tmp_path, monkeypatch)
+    monkeypatch.setitem(
+        workflow_engine._WORKFLOWS,
+        "readiness_api_test",
+        {
+            "name": "Readiness API Test",
+            "description": "route coverage",
+            "steps": [
+                {"step_id": "inspect", "tool_id": "freecad", "job_type": "analysis",
+                 "depends_on": [], "requires_approval": True},
+            ],
+        },
+    )
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_workflow_readiness("readiness_api_test", user_id="anonymous")
+    assert error.value.status_code == 401
+
+    response = routes.engineering_workflow_readiness(
+        "readiness_api_test", user_id="owner-1"
+    )
+    assert response["readiness"]["ready"] is True
+    assert response["readiness"]["execution_performed"] is False
