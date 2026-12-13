@@ -344,10 +344,16 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
             launch["kwargs"] = kwargs
             assert (output_dir.stat().st_mode & 0o777) == 0o777
             (job_root / "container.cid").write_text("e" * 64, encoding="ascii")
-
-        def wait(self, timeout):
             (output_dir / "mesh.msh").write_text(mesh_text, encoding="ascii")
-            return 0
+            self.stdout = io.BytesIO(b"gmsh stdout")
+            self.stderr = io.BytesIO(b"" )
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
 
     monkeypatch.setattr(execution_policy.subprocess, "Popen", FakeProcess)
     result = execution_policy.run_gmsh_job(
@@ -371,6 +377,10 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     assert mesh_record["component_id"] == source_record["component_id"] == "component-1"
     assert mesh_record["source"].startswith("engineering_generated:gmsh_mesh:")
     assert launch["kwargs"]["shell"] is False
+    assert launch["kwargs"]["stdout"] == execution_policy.subprocess.PIPE
+    assert launch["kwargs"]["stderr"] == execution_policy.subprocess.PIPE
+    assert (job_root / "gmsh.stdout.log").read_bytes() == b"gmsh stdout"
+    assert (job_root / "gmsh.stderr.log").read_bytes() == b""
     assert "--network=none" in launch["argv"]
     assert "--pull=never" in launch["argv"]
     assert "--cidfile=" + str(job_root / "container.cid") in launch["argv"]
