@@ -27,7 +27,6 @@ from .domain_validation import validate_calculix_input
 
 
 _JOB_ID = re.compile(r"^calculix-[0-9a-f]{32}$")
-_SAFE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,50}$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 _MAX_INPUT_BYTES = 256 * 1024 * 1024
 _MAX_OUTPUT_BYTES = 2 * 1024 * 1024 * 1024
@@ -534,7 +533,7 @@ def run_calculix_job(
             "machine_started": False, "return_code": return_code,
             "deck_data_id": deck_data_id, "deck_sha256": record["sha256"],
             "validation": validation,
-            "outputs": {**validated, "completion_marker": solver_log["completion_marker"], "artifacts": registered},
+            "outputs": {**validated, "artifact_count": len(registered), "total_size_bytes": validated["total_size_bytes"] + solver_log["size_bytes"], "completion_marker": solver_log["completion_marker"], "artifacts": registered},
         }
         record_governance_event(
             deck_data_id, "calculix_execution_completed",
