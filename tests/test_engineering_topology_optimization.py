@@ -419,3 +419,71 @@ def test_topology_router_exposes_expected_paths():
     paths = {route.path for route in router.routes}
     assert "/topology/approve" in paths
     assert "/topology/optimize" in paths
+
+
+def test_topology_http_api_approval_and_execution_lifecycle(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.auth_dependency import get_user_id
+    from src.engineering.topology_routes import router as topology_router
+
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    _, record = _governed_request_file(tmp_path)
+
+    app = FastAPI()
+    app.include_router(topology_router, prefix="/engineering")
+    app.dependency_overrides[get_user_id] = lambda: "owner-1"
+
+    with TestClient(app) as client:
+        approval_response = client.post(
+            "/engineering/topology/approve",
+            json={
+                "request_data_id": record["data_id"],
+                "workspace_id": "engineering",
+                "approved": True,
+            },
+        )
+        assert approval_response.status_code == 200, approval_response.text
+        approval_body = approval_response.json()
+        assert approval_body["ok"] is True
+        assert approval_body["execution_performed"] is False
+        assert approval_body["machine_started"] is False
+
+        execution_response = client.post(
+            "/engineering/topology/optimize",
+            json={
+                "request_data_id": record["data_id"],
+                "workspace_id": "engineering",
+                "approval_id": approval_body["approval"]["approval_id"],
+            },
+        )
+        assert execution_response.status_code == 200, execution_response.text
+        execution_body = execution_response.json()
+        assert execution_body["ok"] is True
+        assert execution_body["result"]["approval"]["approval_token_verified"] is True
+        assert execution_body["execution_performed"] is True
+        assert execution_body["external_solver_invoked"] is False
+        assert execution_body["geometry_export_performed"] is False
+        assert execution_body["machine_started"] is False
+
+
+def test_topology_http_api_rejects_missing_bearer_authentication():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.engineering.topology_routes import router as topology_router
+
+    app = FastAPI()
+    app.include_router(topology_router, prefix="/engineering")
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/engineering/topology/approve",
+            json={
+                "request_data_id": "not-used",
+                "workspace_id": "engineering",
+                "approved": True,
+            },
+        )
+    assert response.status_code == 401
+    assert response.headers.get("www-authenticate") == "Bearer"
