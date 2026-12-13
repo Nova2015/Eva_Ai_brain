@@ -198,6 +198,11 @@ def claim_runner_job(
         adapter = execution_adapters.resolve_execution_adapter(
             row["tool_id"], row["job_type"]
         )
+        if adapter["handler_status"] != "implemented":
+            raise PermissionError(
+                "No executable adapter handler is available for this tool/job type; "
+                "planning-only and unimplemented steps cannot be claimed"
+            )
         if adapter["execution_mode"] == "human_review_only":
             raise PermissionError(
                 "This workflow step is a human review gate and cannot be claimed by an execution runner"
