@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import execution_adapters, report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -537,6 +537,16 @@ def engineering_fail_job(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return {"ok": True, "job": job, "execution_performed": False}
+
+
+@router.get("/execution-adapters")
+def engineering_execution_adapters(user_id: str = Depends(get_user_id)):
+    _authenticated(user_id)
+    return {
+        "adapters": execution_adapters.list_execution_adapters(),
+        "execution_enabled": False,
+        "machine_start_allowed": False,
+    }
 
 
 @router.get("/workflows")
