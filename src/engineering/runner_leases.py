@@ -293,6 +293,21 @@ def complete_runner_job(
         raise ValueError(
             "A trusted on-disk artifact directory is required before a runner job can complete"
         )
+    trusted_dir = job_manager.resolve_job_artifact_dir(
+        job_id, owner_id=owner_id, workspace_id=workspace_id
+    )
+    supplied_dir = Path(verify_dir)
+    if supplied_dir.is_symlink():
+        raise PermissionError("Runner output directory cannot be a symlink")
+    try:
+        supplied_dir = supplied_dir.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("Runner output directory does not exist") from exc
+    if supplied_dir != trusted_dir:
+        raise PermissionError(
+            "Runner output directory must match the server-configured job artifact location"
+        )
+    verify_dir = trusted_dir
     output_json = job_manager._validate_output_manifest(output_manifest, verify_dir)
     now = datetime.now(timezone.utc)
 
