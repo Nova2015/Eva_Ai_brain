@@ -49,6 +49,7 @@ jobs:
           tests/test_engineering_dfm.py
           tests/test_engineering_domain_validation.py
           tests/test_engineering_execution_policy.py
+          tests/test_engineering_execution_routes.py
           tests/test_engineering_freecad_adapter.py
           tests/test_engineering_freecad_units.py
           tests/test_engineering_gmsh_adapter.py
