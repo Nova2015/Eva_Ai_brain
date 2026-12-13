@@ -81,7 +81,71 @@ _WORKFLOWS: dict[str, dict[str, Any]] = {
             {"step_id": "exploded_visualization", "tool_id": "blender", "job_type": "visualization", "depends_on": ["assembly_fea"], "requires_approval": False},
             {"step_id": "assembly_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["exploded_visualization"], "requires_approval": True},
         ],
+    },,
+    "blow_molding": {
+        "name": "Blow Molding Engineering",
+        "description": "Governed parison, mold, wall-thickness, flow and quality engineering.",
+        "steps": [
+            {"step_id": "part_and_parison_cad", "tool_id": "freecad", "job_type": "cad_modify", "depends_on": [], "requires_approval": True},
+            {"step_id": "mesh_generation", "tool_id": "gmsh", "job_type": "mesh_generate", "depends_on": ["part_and_parison_cad"], "requires_approval": True},
+            {"step_id": "flow_and_thermal_analysis", "tool_id": "openfoam", "job_type": "cfd_solve", "depends_on": ["mesh_generation"], "requires_approval": True},
+            {"step_id": "structural_review", "tool_id": "calculix", "job_type": "fea_solve", "depends_on": ["flow_and_thermal_analysis"], "requires_approval": True},
+            {"step_id": "quality_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["structural_review"], "requires_approval": True},
+        ],
     },
+    "thermoforming": {
+        "name": "Thermoforming and Vacuum Forming Engineering",
+        "description": "Tool design, sheet forming, thinning, venting and springback review.",
+        "steps": [
+            {"step_id": "tool_and_trim_cad", "tool_id": "freecad", "job_type": "cad_modify", "depends_on": [], "requires_approval": True},
+            {"step_id": "forming_mesh", "tool_id": "gmsh", "job_type": "mesh_generate", "depends_on": ["tool_and_trim_cad"], "requires_approval": True},
+            {"step_id": "forming_analysis", "tool_id": "calculix", "job_type": "fea_solve", "depends_on": ["forming_mesh"], "requires_approval": True},
+            {"step_id": "surface_review", "tool_id": "blender", "job_type": "visualization", "depends_on": ["forming_analysis"], "requires_approval": True},
+            {"step_id": "forming_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["surface_review"], "requires_approval": True},
+        ],
+    },
+    "compression_molding": {
+        "name": "Compression Molding Engineering",
+        "description": "Charge, mold, thermal/process and structural review.",
+        "steps": [
+            {"step_id": "mold_and_charge_cad", "tool_id": "freecad", "job_type": "cad_modify", "depends_on": [], "requires_approval": True},
+            {"step_id": "mold_mesh", "tool_id": "gmsh", "job_type": "mesh_generate", "depends_on": ["mold_and_charge_cad"], "requires_approval": True},
+            {"step_id": "thermal_process_analysis", "tool_id": "openfoam", "job_type": "cfd_solve", "depends_on": ["mold_mesh"], "requires_approval": True},
+            {"step_id": "structural_review", "tool_id": "calculix", "job_type": "fea_solve", "depends_on": ["thermal_process_analysis"], "requires_approval": True},
+            {"step_id": "process_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["structural_review"], "requires_approval": True},
+        ],
+    },
+    "rim_rtm": {
+        "name": "RIM and RTM Engineering",
+        "description": "Resin flow, venting, cure thermal response and composite structural review.",
+        "steps": [
+            {"step_id": "mold_and_reinforcement_cad", "tool_id": "freecad", "job_type": "cad_modify", "depends_on": [], "requires_approval": True},
+            {"step_id": "flow_mesh", "tool_id": "gmsh", "job_type": "mesh_generate", "depends_on": ["mold_and_reinforcement_cad"], "requires_approval": True},
+            {"step_id": "resin_flow_analysis", "tool_id": "openfoam", "job_type": "cfd_solve", "depends_on": ["flow_mesh"], "requires_approval": True},
+            {"step_id": "cure_thermal_analysis", "tool_id": "elmer_fem", "job_type": "multiphysics_solve", "depends_on": ["resin_flow_analysis"], "requires_approval": True},
+            {"step_id": "composite_structural_review", "tool_id": "calculix", "job_type": "fea_solve", "depends_on": ["cure_thermal_analysis"], "requires_approval": True},
+            {"step_id": "composite_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["composite_structural_review"], "requires_approval": True},
+        ],
+    },
+    "edm": {
+        "name": "EDM Electrode and Process Engineering",
+        "description": "Electrode geometry, clearance, flushing and quality review; no machine control.",
+        "steps": [
+            {"step_id": "electrode_and_workpiece_cad", "tool_id": "freecad", "job_type": "cad_modify", "depends_on": [], "requires_approval": True},
+            {"step_id": "clearance_and_geometry_review", "tool_id": "calculix", "job_type": "analysis", "depends_on": ["electrode_and_workpiece_cad"], "requires_approval": True},
+            {"step_id": "inspection_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["clearance_and_geometry_review"], "requires_approval": True},
+        ],
+    },
+    "additive_manufacturing": {
+        "name": "Additive Manufacturing Engineering",
+        "description": "Build preparation, orientation, mesh and printability review; no printer start.",
+        "steps": [
+            {"step_id": "part_geometry_review", "tool_id": "freecad", "job_type": "analysis", "depends_on": [], "requires_approval": True},
+            {"step_id": "build_orientation", "tool_id": "blender", "job_type": "visualization", "depends_on": ["part_geometry_review"], "requires_approval": True},
+            {"step_id": "mesh_validation", "tool_id": "gmsh", "job_type": "mesh_generate", "depends_on": ["build_orientation"], "requires_approval": True},
+            {"step_id": "printability_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["mesh_validation"], "requires_approval": True},
+        ],
+    }
 }
 
 
