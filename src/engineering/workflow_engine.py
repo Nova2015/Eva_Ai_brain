@@ -343,9 +343,15 @@ def instantiate_workflow(
             raise PermissionError("Workflow source is outside the requested owner/workspace scope")
         classification = source_record["classification"]
 
-    # Preflight all tool gates before creating any partial workflow.
+    # Preflight every handler and runtime dependency before creating partial jobs.
+    required_tool_ids = {step["tool_id"] for step in ordered_steps}
     for step in ordered_steps:
-        tool_registry.resolve_tool(step["tool_id"])
+        adapter = execution_adapters.resolve_execution_adapter(
+            step["tool_id"], step["job_type"]
+        )
+        required_tool_ids.update(adapter.get("runtime_tools", []))
+    for tool_id in sorted(required_tool_ids):
+        tool_registry.resolve_tool(tool_id)
 
     workflow_run_id = "EVA-WORKFLOW-" + uuid.uuid4().hex.upper()
     created_jobs: list[dict[str, Any]] = []
