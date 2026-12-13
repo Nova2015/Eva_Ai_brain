@@ -166,10 +166,8 @@ def claim_runner_job(
                         raise PermissionError(
                             "Workflow job classification cannot be lower than a dependency artifact"
                         )
-                    dependency_dir = job_manager.resolve_job_artifact_dir(
-                        dependency_job["job_id"],
-                        owner_id=owner_id,
-                        workspace_id=workspace_id,
+                    dependency_dir = job_manager._resolve_configured_artifact_dir(
+                        dependency_job["job_id"]
                     )
                     artifact_path = Path(data_record["file_path"])
                     if artifact_path.is_symlink():
