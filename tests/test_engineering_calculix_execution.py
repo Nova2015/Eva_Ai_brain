@@ -326,6 +326,27 @@ def test_calculix_output_validator_ignores_empty_optional_sidecars_only(tmp_path
         calculix_execution._validate_calculix_outputs(output, digest)
 
 
+def test_calculix_output_validator_accepts_only_validated_spooles_sidecar(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    sidecar = output / "spooles.out"
+    sidecar.write_text("SPOOLES solver completed\\n", encoding="utf-8")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+    result = calculix_execution._validate_calculix_outputs(output, digest)
+    assert "spooles.out" in {item["name"] for item in result["artifacts"]}
+
+    sidecar.write_text("FATAL solver error\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="SPOOLES log contains a fatal solver error"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+    sidecar.unlink()
+    (output / "untrusted.out").write_text("unexpected", encoding="utf-8")
+    with pytest.raises(ValueError, match="unexpected output"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
 def test_calculix_output_validator_rejects_changed_input_and_missing_completion(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
