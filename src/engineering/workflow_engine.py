@@ -255,9 +255,16 @@ def assess_workflow_readiness(workflow_id: str) -> dict[str, Any]:
     creates jobs, or grants engineering approval.
     """
     validated = validate_workflow(workflow_id)
+    adapter_results = [
+        execution_adapters.resolve_execution_adapter(step["tool_id"], step["job_type"])
+        for step in validated["steps"]
+    ]
+    required_tool_ids = {step["tool_id"] for step in validated["steps"]}
+    for adapter in adapter_results:
+        required_tool_ids.update(adapter.get("runtime_tools", []))
     tool_results: list[dict[str, Any]] = []
     all_ready = True
-    for tool_id in sorted({step["tool_id"] for step in validated["steps"]}):
+    for tool_id in sorted(required_tool_ids):
         tool = tool_registry.get_tool(tool_id)
         if tool is None:
             status = "missing"
@@ -284,10 +291,6 @@ def assess_workflow_readiness(workflow_id: str) -> dict[str, Any]:
             "status": status,
             "reason": reason,
         })
-    adapter_results = [
-        execution_adapters.resolve_execution_adapter(step["tool_id"], step["job_type"])
-        for step in validated["steps"]
-    ]
     return {
         "workflow_id": workflow_id,
         "valid": True,
