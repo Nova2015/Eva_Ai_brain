@@ -410,3 +410,12 @@ def test_topology_api_requires_explicit_approval(tmp_path, monkeypatch):
             user_id="owner-1",
         )
     assert exc.value.status_code == 403
+
+
+
+def test_topology_router_exposes_expected_paths():
+    from src.engineering.topology_routes import router
+
+    paths = {route.path for route in router.routes}
+    assert "/topology/approve" in paths
+    assert "/topology/optimize" in paths
