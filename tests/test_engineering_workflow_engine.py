@@ -312,6 +312,30 @@ def test_workflow_instantiation_rejects_owner_spoofing_before_creating_jobs(tmp_
 
 
 
+
+def test_calculix_workflow_readiness_includes_docker_runtime_dependency(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setitem(
+        workflow_engine._WORKFLOWS,
+        "calculix_readiness_test",
+        {
+            "name": "CalculiX Readiness Test",
+            "description": "Docker sandbox dependency must be visible",
+            "steps": [
+                {"step_id": "solve", "tool_id": "calculix", "job_type": "fea_solve",
+                 "depends_on": [], "requires_approval": True},
+            ],
+        },
+    )
+    result = workflow_engine.assess_workflow_readiness("calculix_readiness_test")
+    assert result["valid"] is True
+    assert {item["tool_id"] for item in result["tools"]} == {"calculix", "docker"}
+    assert result["ready"] is False
+    assert result["execution_ready"] is False
+    assert result["adapters"][0]["handler_status"] == "implemented"
+    assert result["adapters"][0]["runtime_tools"] == ["docker"]
+    assert result["machine_started"] is False
+
 def test_workflow_readiness_reports_disabled_tools_without_side_effects(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     result = workflow_engine.assess_workflow_readiness("plastic_bracket")
