@@ -1938,6 +1938,8 @@ def run_gmsh_job(
             source=f"engineering_generated:gmsh_mesh:{staged_job['job_id']}",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             classification=source_record["classification"],
+            project_id=source_record.get("project_id"),
+            component_id=source_record.get("component_id"),
             content_sha256=validated["sha256"],
             content_size_bytes=validated["size_bytes"],
         )
