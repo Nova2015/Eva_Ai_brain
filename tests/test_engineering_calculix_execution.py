@@ -317,6 +317,28 @@ def test_calculix_output_validator_rejects_changed_input_and_missing_completion(
         calculix_execution._validate_calculix_outputs(output, hashlib.sha256(_deck_text().encode()).hexdigest())
 
 
+def test_calculix_outputs_reject_non_finite_solver_values_even_after_job_finished(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    with (output / "model.frd").open("a", encoding="ascii") as handle:
+        handle.write("NaN\\n")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+    with pytest.raises(ValueError, match="non-finite numerical values"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_solver_log_requires_completion_and_finite_output(tmp_path):
+    log = tmp_path / "solver.log"
+    log.write_text("Job finished\\nNaN\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="non-finite numerical values"):
+        calculix_execution._validate_calculix_solver_log(log)
+    log.write_text("Solver terminated without completion\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Job finished marker"):
+        calculix_execution._validate_calculix_solver_log(log)
+
+
 def test_calculix_workflow_adapter_is_executable_but_never_machine_start():
     for job_type in ("fea_solve", "analysis"):
         adapter = execution_adapters.resolve_execution_adapter("calculix", job_type)
