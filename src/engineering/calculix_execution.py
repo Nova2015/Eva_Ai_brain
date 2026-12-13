@@ -299,7 +299,7 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
                     for line in stream:
                         if len(line) > 1024 * 1024:
                             raise ValueError("CalculiX SPOOLES log contains an oversized line")
-                        if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
+                        if re.search(r"\b(?:error|fatal)\b", line, re.IGNORECASE):
                             raise ValueError("CalculiX SPOOLES log contains a fatal solver error")
                         if _NONFINITE_OUTPUT.search(line):
                             raise ValueError("CalculiX SPOOLES log contains non-finite numerical values")
