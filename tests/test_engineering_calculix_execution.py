@@ -331,7 +331,7 @@ def test_calculix_outputs_reject_non_finite_solver_values_even_after_job_finishe
 
 def test_calculix_solver_log_requires_completion_and_finite_output(tmp_path):
     log = tmp_path / "solver.log"
-    log.write_text("Job finished\\nNaN\\n", encoding="utf-8")
+    log.write_text(chr(10).join(["Job finished", "NaN", ""]), encoding="utf-8")
     with pytest.raises(ValueError, match="non-finite numerical values"):
         calculix_execution._validate_calculix_solver_log(log)
     log.write_text("Solver terminated without completion\\n", encoding="utf-8")
