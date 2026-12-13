@@ -282,6 +282,7 @@ def _register_gmsh_source_step(tmp_path):
     return register_import(
         source_path, source="test:step", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", classification="confidential",
+        project_id="project-1", component_id="component-1",
     )
 
 
@@ -364,6 +365,8 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     mesh_record = get_record(result["mesh"]["data_id"])
     assert mesh_record["sha256"] == result["mesh"]["sha256"]
     assert mesh_record["classification"] == source_record["classification"]
+    assert mesh_record["project_id"] == source_record["project_id"] == "project-1"
+    assert mesh_record["component_id"] == source_record["component_id"] == "component-1"
     assert mesh_record["source"].startswith("engineering_generated:gmsh_mesh:")
     assert launch["kwargs"]["shell"] is False
     assert "--network=none" in launch["argv"]
