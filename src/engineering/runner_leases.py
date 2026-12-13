@@ -289,6 +289,10 @@ def complete_runner_job(
         _validate_identity(value, field)
     job_manager._require_actor(actor_id)
     supplied_hash = _token_hash(lease_token)
+    if verify_dir is None:
+        raise ValueError(
+            "A trusted on-disk artifact directory is required before a runner job can complete"
+        )
     output_json = job_manager._validate_output_manifest(output_manifest, verify_dir)
     now = datetime.now(timezone.utc)
 
@@ -315,41 +319,40 @@ def complete_runner_job(
             raise PermissionError("Runner lease has expired")
         artifact_data_ids = []
         completed_manifest = json.loads(json.dumps(output_manifest))
-        if verify_dir is not None:
-            governance_classification = {
-                "public": "public",
-                "internal": "internal",
-                "private": "confidential",
-                "ip": "restricted",
-                "confidential": "confidential",
-                "sensitive": "restricted",
-                "restricted": "restricted",
-            }.get(job["classification"])
-            if governance_classification is None:
-                raise ValueError("Job classification cannot be mapped to Data Governance")
-            artifact_root = Path(verify_dir)
-            for artifact in completed_manifest["artifacts"]:
-                artifact_path = artifact_root / artifact["name"]
-                digest = artifact["sha256"]
-                size_bytes = artifact_path.stat().st_size
-                record = register_import(
-                    artifact_path,
-                    source=f"engineering_job:{job_id}:{job['job_type']}",
-                    owner_id=owner_id,
-                    workspace_id=workspace_id,
-                    actor_id=actor_id,
-                    classification=governance_classification,
-                    content_sha256=digest,
-                    content_size_bytes=size_bytes,
+        governance_classification = {
+            "public": "public",
+            "internal": "internal",
+            "private": "confidential",
+            "ip": "restricted",
+            "confidential": "confidential",
+            "sensitive": "restricted",
+            "restricted": "restricted",
+    }.get(job["classification"])
+    if governance_classification is None:
+        raise ValueError("Job classification cannot be mapped to Data Governance")
+    artifact_root = Path(verify_dir)
+    for artifact in completed_manifest["artifacts"]:
+            artifact_path = artifact_root / artifact["name"]
+            digest = artifact["sha256"]
+            size_bytes = artifact_path.stat().st_size
+            record = register_import(
+                artifact_path,
+                source=f"engineering_job:{job_id}:{job['job_type']}",
+                owner_id=owner_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                classification=governance_classification,
+                content_sha256=digest,
+                content_size_bytes=size_bytes,
+            )
+            # Detect a file changed between SHA verification and governance registration.
+            if job_manager._hash_regular_file(artifact_path) != digest:
+                raise ValueError(
+                    f"Artifact changed during Data Governance registration: {artifact['name']}"
                 )
-                # Detect a file changed between SHA verification and governance registration.
-                if job_manager._hash_regular_file(artifact_path) != digest:
-                    raise ValueError(
-                        f"Artifact changed during Data Governance registration: {artifact['name']}"
-                    )
-                artifact["data_id"] = record["data_id"]
-                artifact["classification"] = governance_classification
-                artifact_data_ids.append(record["data_id"])
+            artifact["data_id"] = record["data_id"]
+            artifact["classification"] = governance_classification
+            artifact_data_ids.append(record["data_id"])
         output_json = json.dumps(completed_manifest, sort_keys=True)
         cursor = conn.execute(
             """UPDATE engineering_jobs
