@@ -204,6 +204,7 @@ def test_calculix_execution_consumes_approval_and_registers_validated_outputs(
         ".dat", ".frd", ".sta", ".log",
     }
     assert result["outputs"]["completion_marker"] == "Job finished"
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
     assert all(get_record(a["data_id"])["sha256"] == a["sha256"]
                for a in result["outputs"]["artifacts"])
     assert all(get_record(a["data_id"])["classification"] == record["classification"]
