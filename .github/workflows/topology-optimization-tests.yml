@@ -37,8 +37,23 @@ jobs:
           src/engineering/topology_optimization.py
           src/engineering/topology_routes.py
           src/engineering/workflow_engine.py
+      - name: Build real CalculiX 2.21 test image
+        run: docker build --pull --file tests/docker/calculix/Dockerfile --tag eva-calculix-e2e:2.21 .
+      - name: Capture immutable local CalculiX image ID
+        run: |
+          IMAGE_ID="$(docker image inspect eva-calculix-e2e:2.21 --format '{{.Id}}')"
+          case "$IMAGE_ID" in
+            sha256:*) ;;
+            *) echo "Docker did not return an immutable image ID"; exit 1 ;;
+          esac
+          echo "EVA_CALCULIX_E2E_IMAGE=$IMAGE_ID" >> "$GITHUB_ENV"
       - name: Test governed CalculiX Docker execution
         run: python -m pytest -q -rs tests/test_engineering_calculix_execution.py
+      - name: Execute real CalculiX solver inside hardened Docker sandbox
+        run: >-
+          python -m pytest -q -rs
+          tests/test_engineering_calculix_execution.py
+          -k real_calculix_docker_execution_end_to_end
       - name: Test engineering workflow readiness and runtime gates
         run: python -m pytest -q -rs tests/test_engineering_workflow_engine.py
       - name: Test runner leases and adapter runtime identity
