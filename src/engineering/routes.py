@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine, topology_optimization
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -238,6 +238,18 @@ class GmshExecuteRequest(BaseModel):
     image_digest: str
     approval_id: str
     timeout_seconds: StrictInt = 900
+
+
+class TopologyOptimizationApprovalRequest(BaseModel):
+    request_data_id: str
+    workspace_id: str
+    approved: StrictBool
+
+
+class TopologyOptimizationExecuteRequest(BaseModel):
+    request_data_id: str
+    workspace_id: str
+    approval_id: str
 
 
 class MaterialApprovalRequest(BaseModel):
@@ -1080,6 +1092,61 @@ def engineering_build_gmsh_mesh_script(
         "mesh_generation_performed": False,
         "solver_execution_performed": False,
         "engineering_approval": "not_granted",
+    }
+
+
+@router.post("/topology/approve")
+def engineering_approve_topology_optimization(
+    req: TopologyOptimizationApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        identity = topology_optimization.build_topology_optimization_identity(
+            req.request_data_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+        )
+        approval = execution_policy.approve_execution(
+            req.request_data_id, tool_id="topology_optimization_2d",
+            owner_id=actor_id, workspace_id=req.workspace_id,
+            actor_id=actor_id, approved=req.approved,
+            execution_identity=identity,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed topology request not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True, "approval": approval, "execution_identity": identity,
+        "execution_performed": False, "machine_started": False,
+    }
+
+
+@router.post("/topology/optimize")
+def engineering_run_topology_optimization(
+    req: TopologyOptimizationExecuteRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = topology_optimization.run_governed_topology_optimization(
+            req.request_data_id, req.approval_id,
+            owner_id=actor_id, workspace_id=req.workspace_id, actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed topology request not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (RuntimeError, ArithmeticError) as exc:
+        raise HTTPException(status_code=422, detail=f"Topology optimization failed: {type(exc).__name__}")
+    return {
+        "ok": True, "result": result,
+        "execution_performed": True, "external_solver_invoked": False,
+        "geometry_export_performed": False, "machine_started": False,
     }
 
 
