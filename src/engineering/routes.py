@@ -16,6 +16,8 @@ from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
 
+from .topology_routes import router as topology_router
+
 
 def _authenticated(user_id: str) -> str:
     if not user_id or user_id == "anonymous":
@@ -1095,61 +1097,6 @@ def engineering_build_gmsh_mesh_script(
     }
 
 
-@router.post("/topology/approve")
-def engineering_approve_topology_optimization(
-    req: TopologyOptimizationApprovalRequest,
-    user_id: str = Depends(get_user_id),
-):
-    actor_id = _authenticated(user_id)
-    try:
-        identity = topology_optimization.build_topology_optimization_identity(
-            req.request_data_id, owner_id=actor_id,
-            workspace_id=req.workspace_id, actor_id=actor_id,
-        )
-        approval = execution_policy.approve_execution(
-            req.request_data_id, tool_id="topology_optimization_2d",
-            owner_id=actor_id, workspace_id=req.workspace_id,
-            actor_id=actor_id, approved=req.approved,
-            execution_identity=identity,
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Governed topology request not found")
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return {
-        "ok": True, "approval": approval, "execution_identity": identity,
-        "execution_performed": False, "machine_started": False,
-    }
-
-
-@router.post("/topology/optimize")
-def engineering_run_topology_optimization(
-    req: TopologyOptimizationExecuteRequest,
-    user_id: str = Depends(get_user_id),
-):
-    actor_id = _authenticated(user_id)
-    try:
-        result = topology_optimization.run_governed_topology_optimization(
-            req.request_data_id, req.approval_id,
-            owner_id=actor_id, workspace_id=req.workspace_id, actor_id=actor_id,
-        )
-    except KeyError:
-        raise HTTPException(status_code=404, detail="Governed topology request not found")
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except (RuntimeError, ArithmeticError) as exc:
-        raise HTTPException(status_code=422, detail=f"Topology optimization failed: {type(exc).__name__}")
-    return {
-        "ok": True, "result": result,
-        "execution_performed": True, "external_solver_invoked": False,
-        "geometry_export_performed": False, "machine_started": False,
-    }
-
-
 @router.post("/mesh/gmsh/stage")
 def engineering_stage_gmsh_job(
     req: GmshStageRequest,
@@ -1278,3 +1225,6 @@ def engineering_workflow_report(
     if not jobs:
         raise HTTPException(status_code=404, detail="No jobs found for this workflow")
     return HTMLResponse(report.build_workflow_report(jobs, title=f"Workflow {workflow_id}"))
+
+
+router.include_router(topology_router)
