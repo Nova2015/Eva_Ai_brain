@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine, topology_optimization
+from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
