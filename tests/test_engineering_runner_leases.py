@@ -50,6 +50,13 @@ def test_runner_claim_issues_one_time_token_and_does_not_expose_hash(tmp_path, m
     assert claimed["job"]["status"] == "running"
     assert claimed["lease_token"]
     assert claimed["lease_generation"] == 1
+    registered_tool = tool_registry.get_tool("freecad")
+    assert claimed["tool_identity"]["tool_id"] == "freecad"
+    assert claimed["tool_identity"]["executable_sha256"] == registered_tool["executable_sha256"]
+    assert claimed["tool_identity"]["machine_start_allowed"] is False
+    assert claimed["execution_performed"] is False
+    assert claimed["machine_started"] is False
+    assert claimed["job"]["dependency_artifacts"] == []
     assert "lease_token" not in claimed["job"]
     assert "lease_token_hash" not in claimed["job"]
     assert claimed["lease_token"] not in str(
