@@ -547,3 +547,26 @@ def test_engineering_job_completion_api_returns_governed_output_data_ids(tmp_pat
     assert response["job"]["status"] == "succeeded"
     data_id = response["job"]["output_manifest"]["artifacts"][0]["data_id"]
     assert get_record(data_id)["sha256"] == digest
+
+def test_data_governance_rejects_caller_supplied_hash_or_size_mismatch(tmp_path, monkeypatch):
+    from src.data_governance import list_records, register_import
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "output.bin"
+    payload = b"trusted bytes must match the recorded digest"
+    source.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+
+    with pytest.raises(ValueError, match="does not match the current file bytes"):
+        register_import(
+            source, source="test", owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1", content_sha256="0" * 64,
+            content_size_bytes=len(payload),
+        )
+    with pytest.raises(ValueError, match="does not match the current file bytes"):
+        register_import(
+            source, source="test", owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1", content_sha256=digest,
+            content_size_bytes=len(payload) + 1,
+        )
+    assert list_records(owner_id="owner-1", workspace_id="cad") == []
