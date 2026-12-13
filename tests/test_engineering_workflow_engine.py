@@ -78,14 +78,6 @@ def test_workflow_validation_rejects_cycles_and_unknown_dependencies(monkeypatch
 def test_calculix_workflow_instantiation_requires_docker_runtime_before_enqueue(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     tool_registry.list_tools()
-    calculix = tmp_path / "ccx.exe"
-    calculix.write_text("CalculiX executable placeholder", encoding="utf-8")
-    tool_registry.validate_tool_installation(
-        "calculix", executable_path=str(calculix), actor_id="owner-1"
-    )
-    tool_registry.set_tool_enabled(
-        "calculix", enabled=True, actor_id="owner-1", approved=True
-    )
     monkeypatch.setitem(
         workflow_engine._WORKFLOWS,
         "calculix_runtime_gate_test",
@@ -105,6 +97,39 @@ def test_calculix_workflow_instantiation_requires_docker_runtime_before_enqueue(
             input_manifest={"model": "bracket"},
         )
     assert job_manager.list_jobs(owner_id="owner-1", workspace_id="cad") == []
+
+
+def test_calculix_workflow_can_be_created_with_docker_without_host_ccx(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    docker = tmp_path / "docker.exe"
+    docker.write_text("Docker CLI placeholder", encoding="utf-8")
+    tool_registry.validate_tool_installation(
+        "docker", executable_path=str(docker), actor_id="owner-1"
+    )
+    tool_registry.set_tool_enabled(
+        "docker", enabled=True, actor_id="owner-1", approved=True
+    )
+    monkeypatch.setitem(
+        workflow_engine._WORKFLOWS,
+        "calculix_docker_only_test",
+        {
+            "name": "CalculiX Docker Only Test",
+            "description": "Containerized solver must not require host ccx",
+            "steps": [
+                {"step_id": "solve", "tool_id": "calculix", "job_type": "fea_solve",
+                 "depends_on": [], "requires_approval": True},
+            ],
+        },
+    )
+    result = workflow_engine.instantiate_workflow(
+        "calculix_docker_only_test", owner_id="owner-1", workspace_id="cad",
+        machine_id="machine-a", actor_id="owner-1", data_id=None,
+        input_manifest={"model": "bracket"},
+    )
+    assert result["execution_performed"] is False
+    assert result["jobs"][0]["tool_id"] == "calculix"
+    assert result["jobs"][0]["status"] == "queued"
 
 
 def test_workflow_instantiation_preflights_tools_before_creating_jobs(tmp_path, monkeypatch):
@@ -361,7 +386,7 @@ def test_calculix_workflow_readiness_includes_docker_runtime_dependency(tmp_path
     )
     result = workflow_engine.assess_workflow_readiness("calculix_readiness_test")
     assert result["valid"] is True
-    assert {item["tool_id"] for item in result["tools"]} == {"calculix", "docker"}
+    assert {item["tool_id"] for item in result["tools"]} == {"docker"}
     assert result["ready"] is False
     assert result["execution_ready"] is False
     assert result["adapters"][0]["handler_status"] == "implemented"
