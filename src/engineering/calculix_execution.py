@@ -28,6 +28,7 @@ from .domain_validation import validate_calculix_input
 
 _JOB_ID = re.compile(r"^calculix-[0-9a-f]{32}$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
+_NONFINITE_OUTPUT = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:nan|[+-]?inf(?:inity)?)(?![A-Za-z0-9_])")
 _MAX_INPUT_BYTES = 256 * 1024 * 1024
 _MAX_OUTPUT_BYTES = 2 * 1024 * 1024 * 1024
 _MAX_SOLVER_LOG_BYTES = 10 * 1024 * 1024
@@ -299,16 +300,32 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
                     raise ValueError("CalculiX .dat result contains an oversized line")
                 if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
                     raise ValueError("CalculiX .dat result contains a fatal solver error")
+                if _NONFINITE_OUTPUT.search(line):
+                    raise ValueError("CalculiX .dat result contains non-finite numerical values")
     except OSError as exc:
         raise ValueError("CalculiX .dat result could not be read") from exc
-    with (output_dir / "model.frd").open("rb") as stream:
-        frd_head = stream.read(16).decode("ascii", errors="replace").lstrip()
-    if not frd_head.startswith("1C"):
-        raise ValueError("CalculiX .frd result has an invalid header")
-    with (output_dir / "model.sta").open("rb") as stream:
-        sta_head = stream.read(4096).decode("ascii", errors="replace").upper()
-    if "STEP" not in sta_head or not re.search(r"\bINC\b", sta_head):
-        raise ValueError("CalculiX .sta result has an invalid status header")
+    frd_path = output_dir / "model.frd"
+    try:
+        with frd_path.open("r", encoding="ascii", errors="replace") as stream:
+            frd_head = stream.readline(1024).lstrip()
+            if not frd_head.startswith("1C"):
+                raise ValueError("CalculiX .frd result has an invalid header")
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .frd result contains an oversized record")
+                if _NONFINITE_OUTPUT.search(line):
+                    raise ValueError("CalculiX .frd result contains non-finite numerical values")
+        sta_path = output_dir / "model.sta"
+        with sta_path.open("r", encoding="ascii", errors="replace") as stream:
+            sta_head = stream.read(4096).upper()
+            if "STEP" not in sta_head or not re.search(r"\bINC\b", sta_head):
+                raise ValueError("CalculiX .sta result has an invalid status header")
+            stream.seek(0)
+            for line in stream:
+                if _NONFINITE_OUTPUT.search(line):
+                    raise ValueError("CalculiX .sta result contains non-finite numerical values")
+    except OSError as exc:
+        raise ValueError("CalculiX result files could not be read") from exc
     return {
         "status": "validated",
         "artifact_count": len(artifacts),
@@ -328,6 +345,8 @@ def _validate_calculix_solver_log(log_path: Path) -> dict[str, Any]:
         raise ValueError("CalculiX stdout does not contain the successful Job finished marker")
     if re.search(r"\*+\s*(?:error|fatal)", content, re.IGNORECASE):
         raise ValueError("CalculiX stdout contains a fatal solver error")
+    if _NONFINITE_OUTPUT.search(content):
+        raise ValueError("CalculiX stdout contains non-finite numerical values")
     return {
         "name": "solver.log", "path": str(log_path.resolve(strict=True)),
         "size_bytes": size, "sha256": sha256_file(log_path),
