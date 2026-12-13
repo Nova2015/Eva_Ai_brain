@@ -38,7 +38,7 @@ def test_all_twelve_engineering_workflow_templates_are_valid_dags():
                 step["tool_id"], step["job_type"]
             )
             assert adapter["launch_allowed"] is False
-            assert adapter["implementation_status"] == "contract_only"
+            assert adapter["implementation_status"] in {"implemented", "plan_only", "not_implemented", "validation_only", "human_review_only"}
 
 
 def test_workflow_validation_rejects_cycles_and_unknown_dependencies(monkeypatch):
@@ -479,4 +479,26 @@ def test_execution_adapter_catalog_api_is_authenticated_and_never_enables_launch
     assert response["machine_start_allowed"] is False
     assert response["adapters"]
     assert all(item["launch_allowed"] is False for item in response["adapters"])
+\n
+
+def test_adapter_catalog_distinguishes_real_execution_from_planning_only():
+    from src.engineering import execution_adapters
+
+    freecad = execution_adapters.resolve_execution_adapter("freecad", "analysis")
+    gmsh = execution_adapters.resolve_execution_adapter("gmsh", "mesh_generate")
+    calculix = execution_adapters.resolve_execution_adapter("calculix", "fea_solve")
+    blender = execution_adapters.resolve_execution_adapter("blender", "visualization")
+
+    assert freecad["handler_status"] == "implemented"
+    assert freecad["handler_route"] == "/engineering/cad/freecad/execute"
+    assert freecad["approval_model"] == "one_use_artifact_hash_and_runtime_identity"
+    assert gmsh["handler_status"] == "implemented"
+    assert gmsh["handler_route"] == "/engineering/mesh/gmsh/execute"
+    assert gmsh["approval_model"] == "one_use_artifact_hash_and_pinned_image_identity"
+    assert calculix["handler_status"] == "plan_only"
+    assert blender["handler_status"] == "plan_only"
+    assert all(
+        item["launch_allowed"] is False
+        for item in execution_adapters.list_execution_adapters()
+    )
 \n
