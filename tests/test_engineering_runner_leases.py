@@ -34,7 +34,9 @@ def _claim(job, runner="runner-a", machine="machine-a"):
 
 def _verified_output(tmp_path, job, monkeypatch):
     monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
-    artifact_dir = tmp_path / "artifacts" / job["job_id"]
+    artifact_root = tmp_path / "artifacts"
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
+    artifact_dir = artifact_root / job["job_id"]
     artifact_dir.mkdir(parents=True)
     artifact = artifact_dir / "mesh.msh"
     artifact.write_bytes(b"verified runner output")
@@ -191,4 +193,20 @@ def test_runner_completion_rejects_expired_lease(tmp_path, monkeypatch):
             machine_id="machine-a", runner_id="runner-a",
             lease_token=claimed["lease_token"], actor_id="owner-1",
             output_manifest=output_manifest, verify_dir=verify_dir,
+        )
+
+def test_runner_completion_rejects_artifact_directory_outside_server_root(tmp_path, monkeypatch):
+    job = _queued_job(tmp_path, monkeypatch)
+    output_manifest, trusted_dir = _verified_output(tmp_path, job, monkeypatch)
+    claimed = _claim(job)
+    untrusted_dir = tmp_path / "attacker-controlled"
+    untrusted_dir.mkdir()
+    (untrusted_dir / "mesh.msh").write_bytes((trusted_dir / "mesh.msh").read_bytes())
+
+    with pytest.raises(PermissionError, match="server-configured job artifact location"):
+        runner_leases.complete_runner_job(
+            job["job_id"], owner_id="owner-1", workspace_id="cad",
+            machine_id="machine-a", runner_id="runner-a",
+            lease_token=claimed["lease_token"], actor_id="owner-1",
+            output_manifest=output_manifest, verify_dir=untrusted_dir,
         )
