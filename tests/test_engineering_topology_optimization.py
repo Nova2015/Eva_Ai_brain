@@ -106,10 +106,16 @@ def test_rejects_invalid_geometry_or_material(field, value):
         optimize_topology_2d(**_case(**{field: value}))
 
 
-@pytest.mark.parametrize("value", [-0.1, 0.0, 0.5, 1.0, 1.1])
+@pytest.mark.parametrize("value", [-0.1, 0.0, 1.0, 1.1])
 def test_rejects_invalid_volume_fraction(value):
     with pytest.raises(ValueError, match="volume_fraction"):
         optimize_topology_2d(**_case(volume_fraction=value))
+
+
+def test_accepts_valid_volume_fraction_of_half():
+    result = optimize_topology_2d(**_case(volume_fraction=0.5))
+    assert result["volume_fraction_target"] == pytest.approx(0.5)
+    assert result["volume_fraction_achieved"] == pytest.approx(0.5, abs=1e-8)
 
 
 def test_rejects_empty_loads():
