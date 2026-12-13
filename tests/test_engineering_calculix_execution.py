@@ -711,3 +711,43 @@ def test_calculix_staging_symlinks_are_rejected_without_consuming_solver_approva
         execution_identity=calculix_execution.build_calculix_execution_identity(staged, _IMAGE),
     )
     assert consumed["status"] == "consumed"
+
+
+def test_calculix_result_tampering_during_governance_registration_is_rejected(
+    governed_deck, tmp_path, monkeypatch,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+    real_register_import = calculix_execution.register_import
+    registered = []
+
+    def register_then_tamper(path, **kwargs):
+        imported = real_register_import(path, **kwargs)
+        registered.append((Path(path), imported))
+        Path(path).write_bytes(Path(path).read_bytes() + b"tampered-after-register")
+        return imported
+
+    monkeypatch.setattr(calculix_execution, "register_import", register_then_tamper)
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = io.BytesIO(b"CalculiX solver output\\nJob finished\\n")
+            cid_file = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
+            cid_file.write_text("d" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            _write_valid_outputs(Path(staged["output_directory"]))
+            return 0
+
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", FakeProcess)
+    with pytest.raises(PermissionError, match="changed during governance registration"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+        )
+    assert registered
+    artifact_path, imported = registered[0]
+    assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() != imported["sha256"]
