@@ -1,7 +1,7 @@
 """Fail-closed mapping from engineering jobs to approved adapter contracts.
 
-This module does not launch software. Every entry is a reviewed contract only;
-real execution remains disabled until a dedicated, sandboxed handler is implemented.
+This module does not launch software. Handler status describes whether a dedicated,
+governed execution route exists; runner leases still cannot start physical machines.
 """
 from __future__ import annotations
 
