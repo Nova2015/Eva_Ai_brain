@@ -10,7 +10,7 @@ import re
 import uuid
 from typing import Any, Optional
 
-from . import job_manager, tool_registry
+from . import execution_adapters, job_manager, tool_registry
 
 
 _WORKFLOWS: dict[str, dict[str, Any]] = {
@@ -192,6 +192,18 @@ def validate_workflow(workflow_id: str) -> dict[str, Any]:
             raise ValueError("Workflow contains duplicate step IDs")
         if step["job_type"] == "machine_start":
             raise ValueError("Workflow templates cannot contain automatic machine start")
+        try:
+            adapter = execution_adapters.resolve_execution_adapter(
+                step["tool_id"], step["job_type"]
+            )
+        except PermissionError as exc:
+            raise ValueError(
+                f"Workflow step {step['step_id']} has no approved adapter contract"
+            ) from exc
+        if step["requires_approval"] and not adapter["approval_required"]:
+            raise ValueError(
+                f"Workflow step {step['step_id']} cannot weaken adapter approval requirements"
+            )
         dependencies = step["depends_on"]
         if not isinstance(dependencies, list) or any(
             not isinstance(item, str) or not item.strip() for item in dependencies
