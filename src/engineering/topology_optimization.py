@@ -156,18 +156,18 @@ def _build_filter(centroids: np.ndarray, radius: float) -> csr_matrix:
         raise ValueError("Sensitivity filter centroids must be finite")
 
     tree = cKDTree(centroids)
-    neighbor_lists = tree.query_ball_point(centroids, r=radius, workers=1)
-    neighbor_count = sum(len(neighbors) for neighbors in neighbor_lists)
-    if neighbor_count > _MAX_FILTER_NEIGHBORS:
-        raise ValueError(
-            "Sensitivity filter exceeds the "
-            f"{_MAX_FILTER_NEIGHBORS} neighbor-entry safety limit"
-        )
-
     rows: list[int] = []
     cols: list[int] = []
     values: list[float] = []
-    for i, neighbors in enumerate(neighbor_lists):
+    neighbor_count = 0
+    for i in range(count):
+        neighbors = tree.query_ball_point(centroids[i], r=radius, workers=1)
+        neighbor_count += len(neighbors)
+        if neighbor_count > _MAX_FILTER_NEIGHBORS:
+            raise ValueError(
+                "Sensitivity filter exceeds the "
+                f"{_MAX_FILTER_NEIGHBORS} neighbor-entry safety limit"
+            )
         delta = centroids[neighbors] - centroids[i]
         distances = np.linalg.norm(delta, axis=1)
         for j, distance in zip(neighbors, distances):
