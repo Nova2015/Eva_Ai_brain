@@ -148,3 +148,65 @@ def engineering_run_topology_optimization_3d(
         "execution_performed": True, "external_solver_invoked": False,
         "geometry_export_performed": False, "machine_started": False,
     }
+
+
+class TopologyOptimization3DMeshExportApprovalRequest(BaseModel):
+    result_data_id: str
+    workspace_id: str
+    density_threshold: float
+    approved: StrictBool
+
+
+class TopologyOptimization3DMeshExportRequest(BaseModel):
+    result_data_id: str
+    workspace_id: str
+    density_threshold: float
+    approval_id: str
+
+
+@router.post("/3d/mesh-export/approve")
+def engineering_approve_topology_optimization_3d_mesh_export(
+    req: TopologyOptimization3DMeshExportApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        approval = topology_optimization_3d.approve_topology_optimization_3d_mesh_export(
+            req.result_data_id, density_threshold=req.density_threshold,
+            owner_id=actor_id, workspace_id=req.workspace_id,
+            actor_id=actor_id, approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed 3D topology result not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True, "approval": approval,
+        "mesh_export_performed": False, "execution_performed": False,
+        "solver_execution_performed": False, "machine_started": False,
+    }
+
+
+@router.post("/3d/mesh-export")
+def engineering_run_topology_optimization_3d_mesh_export(
+    req: TopologyOptimization3DMeshExportRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = topology_optimization_3d.run_governed_topology_optimization_3d_mesh_export(
+            req.result_data_id, req.approval_id,
+            density_threshold=req.density_threshold,
+            owner_id=actor_id, workspace_id=req.workspace_id, actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed 3D topology result not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (RuntimeError, ArithmeticError) as exc:
+        raise HTTPException(status_code=422, detail=f"3D mesh export failed: {type(exc).__name__}")
+    return {"ok": True, "result": result}
