@@ -1,0 +1,327 @@
+"""Local 3D HEX8 solid SIMP topology optimization.
+
+Numerical optimization only: no external solver, CAD export, artifact writes,
+or machine/controller execution. Governed execution is intentionally separate.
+"""
+from __future__ import annotations
+
+import math
+import warnings
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.linalg import MatrixRankWarning, spsolve
+from scipy.spatial import cKDTree
+
+_MAX_ELEMENTS = 5_000
+_MAX_ITERATIONS = 300
+_MAX_FILTER_NEIGHBORS = 2_000_000
+_DOF_MAP = {"x": 0, "y": 1, "z": 2}
+_SIGNS = np.asarray([
+    [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+    [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+], dtype=float)
+
+
+def _number(name: str, value: Any, low: float | None = None,
+            high: float | None = None, strict: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise TypeError(f"{name} must be a finite number")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite")
+    if low is not None and (result <= low if strict else result < low):
+        raise ValueError(f"{name} is outside its allowed range")
+    if high is not None and result > high:
+        raise ValueError(f"{name} is outside its allowed range")
+    return result
+
+
+def _positive_int(name: str, value: Any, maximum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if value <= 0 or (maximum is not None and value > maximum):
+        raise ValueError(f"{name} is outside its allowed range")
+    return value
+
+
+def _dof(value: Any) -> int:
+    if isinstance(value, str) and value.lower() in _DOF_MAP:
+        return _DOF_MAP[value.lower()]
+    if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1, 2):
+        return value
+    raise ValueError("dof must be x, y, z, 0, 1 or 2")
+
+
+def _parse_conditions(items: Sequence[Mapping[str, Any]], node_count: int,
+                      *, loads: bool) -> dict[int, float] | np.ndarray:
+    if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+        raise TypeError("loads and fixed_dofs must be sequences")
+    if loads and not items:
+        raise ValueError("At least one concentrated load is required")
+    values: dict[int, float] = {}
+    for item in items:
+        if not isinstance(item, Mapping):
+            raise TypeError("Each boundary condition must be a mapping")
+        node = item.get("node_id")
+        if isinstance(node, bool) or not isinstance(node, int) or not 1 <= node <= node_count:
+            raise ValueError("node_id must be a valid 1-based node ID")
+        index = 3 * (node - 1) + _dof(item.get("dof"))
+        if loads:
+            value = _number("load value", item.get("value"))
+            values[index] = values.get(index, 0.0) + value
+    if loads:
+        if not any(v != 0.0 for v in values.values()):
+            raise ValueError("At least one non-zero concentrated load is required")
+        return values
+    for item in items:
+        node = item["node_id"]
+        values[3 * (node - 1) + _dof(item.get("dof"))] = 0.0
+    if not values:
+        raise ValueError("At least one fixed degree of freedom is required")
+    return np.asarray(sorted(values), dtype=np.int64)
+
+
+def _hex8_stiffness(dx: float, dy: float, dz: float,
+                    young: float, poisson: float) -> np.ndarray:
+    """Isotropic 3D elasticity HEX8 stiffness, 2x2x2 Gauss integration."""
+    lam = young * poisson / ((1.0 + poisson) * (1.0 - 2.0 * poisson))
+    mu = young / (2.0 * (1.0 + poisson))
+    constitutive = np.zeros((6, 6), dtype=float)
+    constitutive[:3, :3] = lam
+    np.fill_diagonal(constitutive[:3, :3], lam + 2.0 * mu)
+    constitutive[3, 3] = constitutive[4, 4] = constitutive[5, 5] = mu
+    ke = np.zeros((24, 24), dtype=float)
+    scale = np.asarray([2.0 / dx, 2.0 / dy, 2.0 / dz])
+    g = 1.0 / math.sqrt(3.0)
+    for xi in (-g, g):
+        for eta in (-g, g):
+            for zeta in (-g, g):
+                deriv_nat = np.empty((8, 3), dtype=float)
+                for n, (sx, sy, sz) in enumerate(_SIGNS):
+                    deriv_nat[n] = (
+                        sx * (1 + sy * eta) * (1 + sz * zeta) / 8.0,
+                        sy * (1 + sx * xi) * (1 + sz * zeta) / 8.0,
+                        sz * (1 + sx * xi) * (1 + sy * eta) / 8.0,
+                    )
+                deriv = deriv_nat * scale
+                b = np.zeros((6, 24), dtype=float)
+                for n, (gx, gy, gz) in enumerate(deriv):
+                    c = 3 * n
+                    b[0, c] = gx
+                    b[1, c + 1] = gy
+                    b[2, c + 2] = gz
+                    b[3, c] = gy
+                    b[3, c + 1] = gx
+                    b[4, c + 1] = gz
+                    b[4, c + 2] = gy
+                    b[5, c] = gz
+                    b[5, c + 2] = gx
+                det_j = dx * dy * dz / 8.0
+                ke += b.T @ constitutive @ b * det_j
+    return ke
+
+
+def _mesh(nx: int, ny: int, nz: int, lx: float, ly: float, lz: float):
+    dx, dy, dz = lx / nx, ly / ny, lz / nz
+    node_id = lambda i, j, k: (k * (ny + 1) + j) * (nx + 1) + i
+    coordinates = np.empty(((nx + 1) * (ny + 1) * (nz + 1), 3), dtype=float)
+    for k in range(nz + 1):
+        for j in range(ny + 1):
+            for i in range(nx + 1):
+                coordinates[node_id(i, j, k)] = (i * dx, j * dy, k * dz)
+    connectivity = np.empty((nx * ny * nz, 8), dtype=np.int64)
+    centroids = np.empty((nx * ny * nz, 3), dtype=float)
+    e = 0
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                connectivity[e] = (
+                    node_id(i, j, k), node_id(i + 1, j, k),
+                    node_id(i + 1, j + 1, k), node_id(i, j + 1, k),
+                    node_id(i, j, k + 1), node_id(i + 1, j, k + 1),
+                    node_id(i + 1, j + 1, k + 1), node_id(i, j + 1, k + 1),
+                )
+                centroids[e] = ((i + .5) * dx, (j + .5) * dy, (k + .5) * dz)
+                e += 1
+    return coordinates, connectivity, centroids, (dx, dy, dz), node_id
+
+
+def _filter(centroids: np.ndarray, radius: float):
+    tree = cKDTree(centroids)
+    rows: list[int] = []
+    cols: list[int] = []
+    data: list[float] = []
+    count = 0
+    for i, point in enumerate(centroids):
+        neighbors = tree.query_ball_point(point, radius, workers=1)
+        count += len(neighbors)
+        if count > _MAX_FILTER_NEIGHBORS:
+            raise ValueError("3D sensitivity filter exceeds neighbor-entry safety limit")
+        distances = np.linalg.norm(centroids[neighbors] - point, axis=1)
+        for j, distance in zip(neighbors, distances):
+            weight = radius - float(distance)
+            if weight > 0:
+                rows.append(i); cols.append(int(j)); data.append(weight)
+    matrix = coo_matrix((data, (rows, cols)), shape=(len(centroids),) * 2).tocsr()
+    sums = np.asarray(matrix.sum(axis=1)).ravel()
+    if np.any(sums <= 0):
+        raise ValueError("filter_radius_elements is too small")
+    return matrix, sums
+
+
+def _solve(density: np.ndarray, connectivity: np.ndarray, ke: np.ndarray,
+           force: np.ndarray, fixed: np.ndarray, penalty: float,
+           minimum: float):
+    edofs = (3 * connectivity[:, :, None] + np.arange(3)).reshape(-1, 24)
+    scale = minimum + (1.0 - minimum) * density ** penalty
+    rows = np.repeat(edofs, 24, axis=1).ravel()
+    cols = np.tile(edofs, (1, 24)).ravel()
+    vals = (scale[:, None, None] * ke[None, :, :]).ravel()
+    stiffness = coo_matrix((vals, (rows, cols)), shape=(len(force),) * 2).tocsr()
+    free = np.setdiff1d(np.arange(len(force)), fixed, assume_unique=False)
+    if not len(free):
+        raise ValueError("All degrees of freedom are fixed")
+    displacement = np.zeros(len(force), dtype=float)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", MatrixRankWarning)
+        try:
+            displacement[free] = spsolve(stiffness[free][:, free], force[free])
+        except (MatrixRankWarning, RuntimeError, ValueError) as exc:
+            raise ValueError("3D structural stiffness matrix is singular or unsolvable") from exc
+    if not np.all(np.isfinite(displacement)):
+        raise ValueError("3D solution contains non-finite displacement")
+    ue = displacement[edofs]
+    energy = np.einsum("ei,ij,ej->e", ue, ke, ue)
+    compliance = float(force @ displacement)
+    if not math.isfinite(compliance) or compliance <= 0:
+        raise ValueError("3D compliance must be finite and positive")
+    sensitivity = -penalty * (1.0 - minimum) * density ** (penalty - 1.0) * energy
+    return compliance, sensitivity
+
+
+def _oc(density: np.ndarray, sensitivity: np.ndarray, volume: float,
+        move: float, minimum: float) -> np.ndarray:
+    negative = np.minimum(sensitivity, -1e-30)
+    def candidate(multiplier: float):
+        return np.maximum(minimum, np.maximum(
+            density - move, np.minimum(1.0, np.minimum(
+                density + move, density * np.sqrt(np.maximum(0.0, -negative / multiplier))
+            ))
+        ))
+    low, high = 0.0, 1.0
+    trial = candidate(high)
+    while float(np.mean(trial)) > volume and high < 1e30:
+        high *= 2.0
+        trial = candidate(high)
+    if float(np.mean(trial)) > volume:
+        raise ValueError("Could not bracket the 3D volume constraint multiplier")
+    for _ in range(100):
+        mid = 0.5 * (low + high)
+        trial = candidate(mid)
+        if float(np.mean(trial)) > volume:
+            low = mid
+        else:
+            high = mid
+        if high - low <= 1e-12 * max(1.0, high):
+            break
+    return trial
+
+
+def optimize_topology_3d_hex8(
+    *, nx: int, ny: int, nz: int,
+    length_mm: float, width_mm: float, height_mm: float,
+    young_modulus_mpa: float, poisson_ratio: float, volume_fraction: float,
+    loads: Sequence[Mapping[str, Any]], fixed_dofs: Sequence[Mapping[str, Any]],
+    owner_id: str, actor_id: str, approved: bool,
+    penalization: float = 3.0, filter_radius_elements: float = 1.5,
+    minimum_density: float = 0.001, max_iterations: int = 80,
+    convergence_tolerance: float = 0.01, move_limit: float = 0.2,
+) -> dict[str, Any]:
+    """Run owner-gated 3D solid HEX8 SIMP compliance minimization."""
+    nx = _positive_int("nx", nx); ny = _positive_int("ny", ny); nz = _positive_int("nz", nz)
+    element_count = nx * ny * nz
+    if element_count > _MAX_ELEMENTS:
+        raise ValueError(f"3D mesh exceeds {_MAX_ELEMENTS} element safety limit")
+    node_count = (nx + 1) * (ny + 1) * (nz + 1)
+    if 3 * node_count > 150_000:
+        raise ValueError("3D mesh exceeds 150000 degree-of-freedom safety limit")
+    iterations = _positive_int("max_iterations", max_iterations, _MAX_ITERATIONS)
+    lx = _number("length_mm", length_mm, 0, strict=True)
+    ly = _number("width_mm", width_mm, 0, strict=True)
+    lz = _number("height_mm", height_mm, 0, strict=True)
+    young = _number("young_modulus_mpa", young_modulus_mpa, 0, strict=True)
+    poisson = _number("poisson_ratio", poisson_ratio, -0.99, 0.49)
+    if not -1.0 < poisson < 0.5:
+        raise ValueError("poisson_ratio must be in the stable 3D isotropic range (-1, 0.5)")
+    volume = _number("volume_fraction", volume_fraction, 0, 1)
+    if not 0 < volume < 1:
+        raise ValueError("volume_fraction must be strictly between 0 and 1")
+    penalty = _number("penalization", penalization, 1, 5)
+    minimum = _number("minimum_density", minimum_density, 1e-6, 0.1)
+    radius = _number("filter_radius_elements", filter_radius_elements, 0, 20, strict=True)
+    tolerance = _number("convergence_tolerance", convergence_tolerance, 0, 0.1, strict=True)
+    move = _number("move_limit", move_limit, 0, 0.5, strict=True)
+    if not isinstance(owner_id, str) or not owner_id.strip() or not isinstance(actor_id, str) or not actor_id.strip():
+        raise ValueError("owner_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the data owner may request 3D topology optimization")
+    if approved is not True:
+        raise PermissionError("Explicit caller approval is required for 3D topology optimization")
+
+    coordinates, connectivity, centroids, sizes, node_id = _mesh(nx, ny, nz, lx, ly, lz)
+    force = np.zeros(3 * node_count, dtype=float)
+    for index, value in _parse_conditions(loads, node_count, loads=True).items():
+        force[index] = value
+    fixed = _parse_conditions(fixed_dofs, node_count, loads=False)
+    ke = _hex8_stiffness(*sizes, young, poisson)
+    filt, sums = _filter(centroids, radius * min(sizes))
+    density = np.full(element_count, volume, dtype=float)
+    history: list[dict[str, float]] = []
+    converged = False
+    compliance = float("nan")
+    for iteration in range(1, iterations + 1):
+        compliance, raw = _solve(density, connectivity, ke, force, fixed, penalty, minimum)
+        filtered = np.asarray(filt @ (density * raw)).ravel() / (sums * np.maximum(density, minimum))
+        updated = _oc(density, filtered, volume, move, minimum)
+        change = float(np.max(np.abs(updated - density)))
+        density = updated
+        history.append({
+            "iteration": float(iteration), "compliance_before_update": compliance,
+            "volume_fraction_after_update": float(np.mean(density)),
+            "max_density_change": change,
+        })
+        if change <= tolerance:
+            converged = True
+            break
+    compliance, _ = _solve(density, connectivity, ke, force, fixed, penalty, minimum)
+    achieved = float(np.mean(density))
+    return {
+        "status": "converged" if converged else "max_iterations_reached",
+        "method": "SIMP", "element_type": "HEX8", "analysis_type": "3D_solid",
+        "objective": "minimize_compliance",
+        "mesh": {
+            "nx": nx, "ny": ny, "nz": nz, "node_count": node_count,
+            "element_count": element_count, "element_size_mm": list(sizes),
+            "domain_mm": [lx, ly, lz],
+        },
+        "material": {
+            "young_modulus_mpa": young, "poisson_ratio": poisson,
+            "minimum_density": minimum, "penalization": penalty,
+        },
+        "compliance": compliance, "volume_fraction_target": volume,
+        "volume_fraction_achieved": achieved,
+        "volume_constraint_satisfied": achieved <= volume + 1e-8,
+        "iterations": len(history), "convergence_tolerance": tolerance,
+        "last_max_density_change": history[-1]["max_density_change"],
+        "density_grid_z_y_x": density.reshape((nz, ny, nx)).tolist(),
+        "history": history,
+        "approval": {"approved": True, "owner_id": owner_id, "actor_id": actor_id,
+                     "approval_token_verified": False},
+        "external_solver_invoked": False, "solver_execution_performed": False,
+        "geometry_export_performed": False, "machine_or_controller_started": False,
+    }
+
+
+__all__ = ["optimize_topology_3d_hex8"]
