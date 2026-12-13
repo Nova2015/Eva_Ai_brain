@@ -501,6 +501,26 @@ def list_jobs(
     return [_job_dict(row) for row in rows]  # type: ignore[list-item]
 
 
+def list_workflow_jobs(
+    workflow_run_id: str, *, owner_id: str, workspace_id: str
+) -> list[dict[str, Any]]:
+    """List only jobs belonging to one workflow run in the authenticated scope."""
+    if not isinstance(workflow_run_id, str) or not workflow_run_id.startswith("EVA-WORKFLOW-"):
+        raise ValueError("invalid workflow run ID")
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("owner_id is required")
+    if not isinstance(workspace_id, str) or not workspace_id.strip():
+        raise ValueError("workspace_id is required")
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT * FROM engineering_jobs
+               WHERE workflow_id=? AND owner_id=? AND workspace_id=?
+               ORDER BY created_at, step_id""",
+            (workflow_run_id, owner_id, workspace_id),
+        ).fetchall()
+    return [_job_dict(row) for row in rows]  # type: ignore[list-item]
+
+
 def list_job_events(
     job_id: str, *, owner_id: str, workspace_id: str
 ) -> list[dict[str, Any]]:
