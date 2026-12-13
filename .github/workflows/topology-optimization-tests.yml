@@ -1,0 +1,35 @@
+name: EVA Topology Optimization Tests
+
+on:
+  push:
+    branches:
+      - feat/topology-optimization-engine
+    paths:
+      - "src/engineering/topology_optimization.py"
+      - "tests/test_engineering_topology_optimization.py"
+      - ".github/workflows/topology-optimization-tests.yml"
+  pull_request:
+    branches:
+      - feat/freecad-step-export-secure
+    paths:
+      - "src/engineering/topology_optimization.py"
+      - "tests/test_engineering_topology_optimization.py"
+      - ".github/workflows/topology-optimization-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  topology-optimization-unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install focused numerical test dependencies
+        run: python -m pip install --upgrade pip pytest numpy scipy
+      - name: Run topology optimization tests
+        run: python -m pytest -q -rs tests/test_engineering_topology_optimization.py
