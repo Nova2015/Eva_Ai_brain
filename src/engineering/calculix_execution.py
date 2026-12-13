@@ -467,6 +467,9 @@ def run_calculix_job(
         if sha256_file(output_input) != record["sha256"]:
             raise PermissionError("Container input copy does not match the governed CalculiX deck")
         output_input.chmod(0o444)
+        # The isolated container runs as UID/GID 1000. The job root remains
+        # owner-only, so temporarily make only this bind-mounted child writable.
+        output_dir.chmod(0o777)
         log_path = job_root / "solver.log"
         if log_path.exists() or log_path.is_symlink():
             raise ValueError("CalculiX solver log path already exists")
@@ -523,6 +526,7 @@ def run_calculix_job(
                 raise ValueError("CalculiX solver log exceeded the 10 MiB limit")
             if stream_errors:
                 raise RuntimeError("CalculiX solver output capture failed") from stream_errors[0]
+        output_dir.chmod(0o700)
         if return_code != 0:
             raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
         solver_log = _validate_calculix_solver_log(log_path)
@@ -568,3 +572,6 @@ def run_calculix_job(
             details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
         )
         raise
+    finally:
+        # Re-lock the bind mount even after timeout, log overflow, or solver failure.
+        output_dir.chmod(0o700)
