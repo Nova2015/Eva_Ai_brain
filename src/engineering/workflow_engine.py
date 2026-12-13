@@ -330,7 +330,7 @@ def instantiate_workflow(
         raise ValueError("data_id must be a non-empty string when provided")
     validated = validate_workflow(workflow_id)
     ordered_steps = validated["steps"]
-    classification = "private"
+    classification = "confidential"
     if data_id is not None:
         from ..data_governance import get_record
 
