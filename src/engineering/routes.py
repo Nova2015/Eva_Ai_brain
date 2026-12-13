@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import execution_adapters, report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -221,6 +221,28 @@ class GmshStageRequest(BaseModel):
     script_data_id: str
     source_data_id: str
     workspace_id: str
+
+class CalculixStageRequest(BaseModel):
+    deck_data_id: str
+    workspace_id: str
+
+
+class CalculixExecutionApprovalRequest(BaseModel):
+    job_id: str
+    deck_data_id: str
+    workspace_id: str
+    image_digest: str
+    approved: StrictBool
+
+
+class CalculixExecuteRequest(BaseModel):
+    job_id: str
+    deck_data_id: str
+    workspace_id: str
+    image_digest: str
+    approval_id: str
+    timeout_seconds: StrictInt = 1800
+
 
 
 class GmshExecutionApprovalRequest(BaseModel):
@@ -1253,6 +1275,86 @@ def engineering_build_calculix_deck(
         "solver_execution_performed": False,
         "engineering_approval": "not_granted",
     }
+
+
+@router.post("/fea/calculix/stage")
+def engineering_stage_calculix_job(
+    req: CalculixStageRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        staged = calculix_execution.stage_calculix_job(
+            req.deck_data_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed CalculiX deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "staged_job": staged, "solver_execution_performed": False}
+
+
+@router.post("/fea/calculix/approve")
+def engineering_approve_calculix_execution(
+    req: CalculixExecutionApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        staged = calculix_execution.load_staged_calculix_job(
+            req.job_id, deck_data_id=req.deck_data_id,
+            owner_id=actor_id, workspace_id=req.workspace_id,
+        )
+        identity = calculix_execution.build_calculix_execution_identity(
+            staged, req.image_digest
+        )
+        approval = execution_policy.approve_execution(
+            req.deck_data_id, tool_id="calculix", owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+            approved=req.approved, execution_identity=identity,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Staged CalculiX job or governed deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "approval": approval, "execution_identity": identity,
+            "solver_execution_performed": False}
+
+
+@router.post("/fea/calculix/execute")
+def engineering_execute_calculix_job(
+    req: CalculixExecuteRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        staged = calculix_execution.load_staged_calculix_job(
+            req.job_id, deck_data_id=req.deck_data_id,
+            owner_id=actor_id, workspace_id=req.workspace_id,
+        )
+        result = calculix_execution.run_calculix_job(
+            staged, image_digest=req.image_digest, approval_id=req.approval_id,
+            deck_data_id=req.deck_data_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+            timeout_seconds=req.timeout_seconds,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Staged CalculiX job or governed deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"ok": True, "result": result, "machine_started": False}
+
 
 # Material registration requires an assigned independent reviewer before approval.
 
