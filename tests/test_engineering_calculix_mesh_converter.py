@@ -113,6 +113,35 @@ def test_msh22_rejects_unsupported_or_invalid_volume_elements(
         calculix_mesh_converter.parse_gmsh_msh22_ascii(mesh)
 
 
+@pytest.mark.parametrize("element_line,match", [
+    ("1 2 2 1 1 1 2", "invalid connectivity"),
+    ("1 2 2 1 1 1 2 99", "references a missing node"),
+    ("1 2 1 not-an-integer 1 2 3", "Invalid MSH element tags"),
+])
+def test_msh22_validates_ignored_lower_dimensional_elements(
+    tmp_path, element_line, match
+):
+    mesh = tmp_path / "malformed-boundary.msh"
+    mesh.write_text(_msh(
+        elements=[element_line, "2 4 2 1 1 1 2 3 4"],
+    ), encoding="ascii")
+    with pytest.raises(ValueError, match=match):
+        calculix_mesh_converter.parse_gmsh_msh22_ascii(mesh)
+
+
+def test_msh22_accepts_valid_lower_dimensional_elements_alongside_volume_mesh(tmp_path):
+    mesh = tmp_path / "with-boundaries.msh"
+    mesh.write_text(_msh(
+        elements=[
+            "1 2 2 1 1 1 2 3",
+            "2 4 2 1 1 1 2 3 4",
+        ],
+    ), encoding="ascii")
+    parsed = calculix_mesh_converter.parse_gmsh_msh22_ascii(mesh)
+    assert parsed["element_type"] == "C3D4"
+    assert parsed["elements"] == [{"id": 2, "nodes": [1, 2, 3, 4]}]
+
+
 def test_msh22_rejects_mixed_tetra_and_hexa_volume_elements(tmp_path):
     nodes = [
         "1 0 0 0", "2 1 0 0", "3 1 1 0", "4 0 1 0",
