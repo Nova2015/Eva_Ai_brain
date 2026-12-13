@@ -277,11 +277,14 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
             raise PermissionError("CalculiX produced a non-regular or symlink output")
         if path.name == "model.inp":
             continue
-        if path.stem != "model" or path.suffix.lower() not in _ALLOWED_OUTPUT_SUFFIXES - {".inp"}:
+        is_spooles_log = path.name == "spooles.out"
+        if not is_spooles_log and (
+            path.stem != "model" or path.suffix.lower() not in _ALLOWED_OUTPUT_SUFFIXES - {".inp"}
+        ):
             raise ValueError("CalculiX produced an unexpected output file: " + path.name)
         size = path.stat().st_size
         suffix = path.suffix.lower()
-        if size == 0 and suffix not in {".dat", ".frd", ".sta"}:
+        if size == 0 and (is_spooles_log or suffix not in {".dat", ".frd", ".sta"}):
             # CalculiX may emit empty optional sidecar files (for example .12d).
             # They carry no result data and are deliberately not registered.
             continue
@@ -290,6 +293,18 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         total_bytes += size
         if total_bytes > _MAX_OUTPUT_BYTES:
             raise ValueError("CalculiX outputs exceed the 2 GiB total limit")
+        if is_spooles_log:
+            try:
+                with path.open("r", encoding="utf-8", errors="replace") as stream:
+                    for line in stream:
+                        if len(line) > 1024 * 1024:
+                            raise ValueError("CalculiX SPOOLES log contains an oversized line")
+                        if re.search(r"\\*+\\s*(?:error|fatal)", line, re.IGNORECASE):
+                            raise ValueError("CalculiX SPOOLES log contains a fatal solver error")
+                        if _NONFINITE_OUTPUT.search(line):
+                            raise ValueError("CalculiX SPOOLES log contains non-finite numerical values")
+            except OSError as exc:
+                raise ValueError("CalculiX SPOOLES log could not be read") from exc
         artifacts.append({
             "name": path.name, "path": str(path.resolve(strict=True)),
             "size_bytes": size, "sha256": sha256_file(path),
