@@ -496,3 +496,44 @@ def test_verified_job_outputs_are_registered_as_governed_data_ids(tmp_path, monk
     )
     completion_event = next(event for event in job_events if event["action"] == "job_completed")
     assert output_artifact["data_id"] in completion_event["details"]["artifact_data_ids"]
+
+def test_engineering_job_completion_api_returns_governed_output_data_ids(tmp_path, monkeypatch):
+    from src.data_governance import get_record
+    from src.engineering import routes
+
+    _enable_tool(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    created = routes.engineering_create_job(
+        routes.EngineeringJobRequest(
+            job_type="analysis", tool_id="freecad", workspace_id="cad",
+            machine_id="machine-b", input_manifest={"operation": "mesh_check"},
+            classification="internal", requires_approval=False,
+        ),
+        user_id="owner-1",
+    )
+    job_id = created["job"]["job_id"]
+    claimed = routes.engineering_claim_job(
+        job_id, workspace_id="cad",
+        req=routes.JobClaimRequest(machine_id="machine-b", runner_id="runner-api"),
+        user_id="owner-1",
+    )
+    artifact_root = tmp_path / "api-artifacts"
+    artifact_dir = artifact_root / job_id
+    artifact_dir.mkdir(parents=True)
+    artifact = artifact_dir / "mesh.msh"
+    artifact.write_bytes(b"api verified mesh")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
+
+    response = routes.engineering_complete_job(
+        job_id, workspace_id="cad",
+        req=routes.JobCompletionRequest(
+            machine_id="machine-b", runner_id="runner-api",
+            lease_token=claimed["lease_token"],
+            output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": digest}]},
+        ),
+        user_id="owner-1",
+    )
+    assert response["job"]["status"] == "succeeded"
+    data_id = response["job"]["output_manifest"]["artifacts"][0]["data_id"]
+    assert get_record(data_id)["sha256"] == digest
