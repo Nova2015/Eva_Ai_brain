@@ -1,7 +1,7 @@
-"""Fail-closed CAD execution approvals, local FreeCAD CLI runtime, and Docker sandbox runtime.
+"""Fail-closed engineering execution approvals and restricted local runtimes.
 
-FreeCAD is owner-approved local CLI execution (not container-sandboxed). Gmsh is limited to a staged,
-digest-pinned, offline Docker job with one-use governance approval.
+FreeCAD uses owner-approved CLI execution. Gmsh and CalculiX use staged, digest-pinned,
+offline Docker jobs with one-use governance approval. Physical machine start is prohibited.
 """
 from __future__ import annotations
 
