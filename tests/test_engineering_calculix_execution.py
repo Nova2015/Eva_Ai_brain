@@ -268,6 +268,7 @@ def test_calculix_deck_sha_tampering_does_not_consume_solver_approval(
     staged = _stage(governed_deck)
     approval = _approve(governed_deck, staged)
     _install_fake_docker(tmp_path, monkeypatch)
+    original_deck = path.read_bytes()
     path.write_text(path.read_text(encoding="utf-8") + "** tampered after approval\\n", encoding="utf-8")
 
     with pytest.raises(PermissionError, match="SHA-256 changed"):
@@ -277,6 +278,9 @@ def test_calculix_deck_sha_tampering_does_not_consume_solver_approval(
             workspace_id="cad", actor_id="owner-1",
         )
 
+    # Restore the governed bytes so the policy-level token check can validate scope.
+    # This proves the failed preflight left the approval unused.
+    path.write_bytes(original_deck)
     # The failed preflight must not consume the one-use solver approval.
     consumed = execution_policy.consume_execution_approval(
         approval["approval_id"], record["data_id"], tool_id="calculix",
