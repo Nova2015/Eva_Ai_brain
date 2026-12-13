@@ -24,7 +24,7 @@ def _deck_text():
         "*ELEMENT, TYPE=C3D4, ELSET=EALL\n1, 1, 2, 3, 4\n"
         "*MATERIAL, NAME=EVA_MATERIAL\n*ELASTIC\n210000, 0.3\n"
         "*SOLID SECTION, ELSET=EALL, MATERIAL=EVA_MATERIAL\n"
-        "*STEP\n*STATIC\n*BOUNDARY\n1, 1, 3, 0\n"
+        "*STEP\n*STATIC\n*BOUNDARY\n1, 1, 3, 0\n2, 2, 3, 0\n3, 3, 3, 0\n"
         "*CLOAD\n2, 1, 100\n"
         "*NODE FILE\nU\n*EL FILE\nS,E\n*END STEP\n"
     )
