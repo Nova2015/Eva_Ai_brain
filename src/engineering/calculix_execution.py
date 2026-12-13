@@ -177,6 +177,144 @@ def load_staged_calculix_job(
     return manifest
 
 
+
+
+def _validate_deck_for_execution_permission(
+    deck_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str,
+) -> tuple[dict[str, Any], Path, str]:
+    if actor_id != owner_id:
+        raise PermissionError("Only the authenticated data owner may grant CalculiX execute permission")
+    record = get_record(deck_data_id)
+    if record is None:
+        raise KeyError("Governed CalculiX input deck was not found")
+    if (
+        record.get("source") != "engineering_generated:calculix_deck"
+        or record.get("owner_id") != owner_id
+        or record.get("workspace_id") != workspace_id
+    ):
+        raise PermissionError("CalculiX deck is outside the requested owner/workspace scope")
+    path = Path(record.get("file_path", ""))
+    if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".inp":
+        raise PermissionError("CalculiX deck must be a regular non-symlink .inp file")
+    digest = sha256_file(path)
+    if digest != record.get("sha256"):
+        raise PermissionError("Governed CalculiX deck SHA-256 changed")
+    if authorize_data_action(
+        deck_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
+    ):
+        raise ValueError("CalculiX deck already has execute permission")
+    permissions = record.get("permissions")
+    if not isinstance(permissions, dict):
+        raise ValueError("Governed CalculiX deck permissions are invalid")
+    canonical = json.dumps(permissions, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    permissions_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return record, path, permissions_sha
+
+
+def approve_calculix_execution_permission(
+    deck_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str,
+    approved: bool,
+) -> dict[str, str]:
+    """Create a one-use approval to grant execute permission to a prepared deck."""
+    if approved is not True:
+        raise PermissionError("Separate explicit approval is required to grant CalculiX execute permission")
+    record, _, permissions_sha = _validate_deck_for_execution_permission(
+        deck_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+    )
+    approval_id = "EVA-CALCULIX-PERM-" + uuid.uuid4().hex.upper()
+    with execution_policy._connect() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS calculix_execute_permission_approvals (
+            approval_id TEXT PRIMARY KEY, deck_data_id TEXT NOT NULL,
+            deck_sha256 TEXT NOT NULL, permissions_sha256 TEXT NOT NULL,
+            owner_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+            approved_by TEXT NOT NULL, consumed_at TEXT, revoked_at TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute(
+            """INSERT INTO calculix_execute_permission_approvals
+               (approval_id, deck_data_id, deck_sha256, permissions_sha256,
+                owner_id, workspace_id, approved_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (approval_id, deck_data_id, record["sha256"], permissions_sha,
+             owner_id, workspace_id, actor_id),
+        )
+        conn.commit()
+    record_governance_event(
+        deck_data_id, "calculix_execute_permission_approval_granted",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "deck_sha256": record["sha256"],
+                 "permissions_sha256": permissions_sha},
+    )
+    return {
+        "approval_id": approval_id, "deck_data_id": deck_data_id,
+        "deck_sha256": record["sha256"], "status": "approved_once",
+    }
+
+
+def grant_approved_calculix_execution_permission(
+    approval_id: str, deck_data_id: str, *,
+    owner_id: str, workspace_id: str, actor_id: str,
+) -> dict[str, Any]:
+    """Consume a one-use permission approval, then grant execute to the owner only."""
+    from ..data_governance import set_permissions
+
+    record, _, permissions_sha = _validate_deck_for_execution_permission(
+        deck_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+    )
+    with execution_policy._connect() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS calculix_execute_permission_approvals (
+            approval_id TEXT PRIMARY KEY, deck_data_id TEXT NOT NULL,
+            deck_sha256 TEXT NOT NULL, permissions_sha256 TEXT NOT NULL,
+            owner_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+            approved_by TEXT NOT NULL, consumed_at TEXT, revoked_at TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM calculix_execute_permission_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        if row is None:
+            raise PermissionError("CalculiX execute-permission approval was not found")
+        if row["revoked_at"] is not None or row["consumed_at"] is not None:
+            raise PermissionError("CalculiX execute-permission approval is revoked or already consumed")
+        if (
+            row["deck_data_id"] != deck_data_id or row["deck_sha256"] != record["sha256"]
+            or row["permissions_sha256"] != permissions_sha
+            or row["owner_id"] != owner_id or row["workspace_id"] != workspace_id
+            or row["approved_by"] != actor_id
+        ):
+            raise PermissionError("CalculiX execute-permission approval scope or deck identity differs")
+        changed = conn.execute(
+            """UPDATE calculix_execute_permission_approvals SET consumed_at=CURRENT_TIMESTAMP
+               WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+            (approval_id,),
+        ).rowcount
+        if changed != 1:
+            raise PermissionError("CalculiX execute-permission approval was concurrently consumed")
+        conn.commit()
+
+    permissions = dict(record["permissions"])
+    permissions["execute"] = [owner_id]
+    updated = set_permissions(deck_data_id, permissions, actor_id=actor_id)
+    if not authorize_data_action(
+        deck_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
+    ):
+        raise PermissionError("Execute permission grant could not be verified")
+    record_governance_event(
+        deck_data_id, "calculix_execute_permission_granted",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "deck_sha256": record["sha256"],
+                 "execute_granted_to": owner_id},
+    )
+    return {
+        "deck_data_id": deck_data_id, "deck_sha256": record["sha256"],
+        "permissions": updated.get("permissions", permissions),
+        "execute_permission_granted": True,
+        "solver_execution_performed": False,
+    }
+
+
 def build_calculix_execution_identity(staged_job: dict[str, Any], image_digest: str) -> str:
     required = ("job_id", "deck_data_id", "deck_sha256", "owner_id", "workspace_id")
     if not isinstance(staged_job, dict) or any(
