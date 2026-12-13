@@ -284,11 +284,17 @@ def assess_workflow_readiness(workflow_id: str) -> dict[str, Any]:
             "status": status,
             "reason": reason,
         })
+    adapter_results = [
+        execution_adapters.resolve_execution_adapter(step["tool_id"], step["job_type"])
+        for step in validated["steps"]
+    ]
     return {
         "workflow_id": workflow_id,
         "valid": True,
         "ready": all_ready,
+        "execution_ready": False,
         "tools": tool_results,
+        "adapters": adapter_results,
         "execution_performed": False,
         "approval_granted": False,
         "machine_started": False,
