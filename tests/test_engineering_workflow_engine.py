@@ -131,9 +131,10 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
     first_artifact_dir = artifact_root / jobs["first"]["job_id"]
     first_artifact_dir.mkdir(parents=True)
     first_artifact = first_artifact_dir / "workflow.out"
-    first_artifact.write_bytes(b"first workflow step output")
+    first_payload = b"first workflow step output"
+    first_artifact.write_bytes(first_payload)
     import hashlib
-    first_digest = hashlib.sha256(first_artifact.read_bytes()).hexdigest()
+    first_digest = hashlib.sha256(first_payload).hexdigest()
     first_completed = runner_leases.complete_runner_job(
         jobs["first"]["job_id"],
         owner_id="owner-1",
@@ -149,6 +150,17 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
         verify_dir=first_artifact_dir,
     )
     assert first_completed["output_manifest"]["artifacts"][0]["data_id"].startswith("EVA-DATA-")
+    first_artifact.write_bytes(b"tampered after governance registration")
+    with pytest.raises(PermissionError, match="changed after registration"):
+        runner_leases.claim_runner_job(
+            jobs["second"]["job_id"],
+            owner_id="owner-1",
+            workspace_id="cad",
+            machine_id="machine-b",
+            runner_id="runner-1",
+            actor_id="worker-1",
+        )
+    first_artifact.write_bytes(first_payload)
     claimed = runner_leases.claim_runner_job(
         jobs["second"]["job_id"],
         owner_id="owner-1",
@@ -158,6 +170,8 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
         actor_id="worker-1",
     )
     assert claimed["job"]["status"] == "running"
+    assert claimed["job"]["dependency_artifacts"][0]["data_id"] == first_completed["output_manifest"]["artifacts"][0]["data_id"]
+    assert claimed["job"]["dependency_artifacts"][0]["file_path"] == str(first_artifact)
     run_status = workflow_engine.get_workflow_run_status(
         "two_step_test", workflow["workflow_run_id"],
         owner_id="owner-1", workspace_id="cad",
