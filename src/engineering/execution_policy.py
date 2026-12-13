@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..data_governance import (
-    authorize_data_action, get_record, record_governance_event, sha256_file,
+    authorize_data_action, get_record, record_governance_event, register_import, sha256_file,
 )
 from . import tool_registry
 from .domain_validation import validate_step_file
@@ -1899,6 +1899,38 @@ def run_gmsh_job(
         if return_code != 0:
             raise RuntimeError(f"Gmsh Docker runner exited with code {return_code}")
         validated = validate_gmsh_output(output_dir, staged_job["output_filename"])
+        source_record = get_record(staged_job["source_data_id"])
+        if (
+            source_record is None
+            or source_record.get("owner_id") != owner_id
+            or source_record.get("workspace_id") != workspace_id
+            or source_record.get("sha256") != staged_job["staged_step_sha256"]
+        ):
+            raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+        if not authorize_data_action(
+            staged_job["source_data_id"], actor_id=actor_id,
+            workspace_id=workspace_id, action="execute",
+        ):
+            raise PermissionError("Execute permission is required for the governed Gmsh source STEP")
+        mesh_path = Path(validated["path"])
+        if (
+            mesh_path.is_symlink() or not mesh_path.is_file()
+            or mesh_path.resolve(strict=True).parent != output_dir
+            or sha256_file(mesh_path) != validated["sha256"]
+        ):
+            raise PermissionError("Validated Gmsh mesh changed or escaped its trusted output directory")
+        mesh_record = register_import(
+            mesh_path,
+            source=f"engineering_generated:gmsh_mesh:{staged_job['job_id']}",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            classification=source_record["classification"],
+            content_sha256=validated["sha256"],
+            content_size_bytes=validated["size_bytes"],
+        )
+        if sha256_file(mesh_path) != validated["sha256"]:
+            raise PermissionError("Gmsh mesh changed during Data Governance registration")
+        validated["data_id"] = mesh_record["data_id"]
+        validated["classification"] = source_record["classification"]
         result = {
             "job_id": staged_job["job_id"],
             "status": "completed",
@@ -1911,8 +1943,15 @@ def run_gmsh_job(
             script_data_id, "gmsh_execution_completed",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"job_id": staged_job["job_id"], "mesh_sha256": validated["sha256"],
+                     "mesh_data_id": validated["data_id"],
                      "node_count": validated["node_count"],
                      "element_count": validated["element_count"]},
+        )
+        record_governance_event(
+            staged_job["source_data_id"], "gmsh_mesh_registered",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "mesh_data_id": validated["data_id"],
+                     "mesh_sha256": validated["sha256"]},
         )
         return result
     except Exception as exc:
