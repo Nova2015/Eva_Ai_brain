@@ -169,7 +169,9 @@ def register_import(
 ) -> dict[str, Any]:
     """Register a local file after verifying any caller-supplied content metadata."""
     path = Path(file_path).expanduser()
-    if content_sha256 is None or content_size_bytes is None:
+    if (content_sha256 is None) != (content_size_bytes is None):
+        raise ValueError("content_sha256 and content_size_bytes must be provided together")
+    if content_sha256 is None and content_size_bytes is None:
         path = path.resolve(strict=True)
         if not path.is_file():
             raise ValueError("file_path must point to a regular file")
