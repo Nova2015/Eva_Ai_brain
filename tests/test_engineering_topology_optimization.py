@@ -255,7 +255,7 @@ def test_12_by_4_cantilever_numerical_benchmark():
 
 
 
-def _governed_request_file(tmp_path):
+def _governed_request_file(tmp_path, *, project_id=None, component_id=None):
     nx, ny = 8, 3
     nodes_per_row = nx + 1
     payload = {
@@ -282,6 +282,7 @@ def _governed_request_file(tmp_path):
         workspace_id="engineering", actor_id="owner-1",
         classification="confidential",
         permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"]},
+        project_id=project_id, component_id=component_id,
     )
     return path, record
 
@@ -293,7 +294,9 @@ def test_governed_topology_requires_and_consumes_one_use_approval(tmp_path, monk
 
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
-    path, record = _governed_request_file(tmp_path)
+    path, record = _governed_request_file(
+        tmp_path, project_id="project-1", component_id="component-1",
+    )
     identity = build_topology_optimization_identity(
         record["data_id"], owner_id="owner-1",
         workspace_id="engineering", actor_id="owner-1",
@@ -309,6 +312,26 @@ def test_governed_topology_requires_and_consumes_one_use_approval(tmp_path, monk
     )
     assert result["approval"]["approval_token_verified"] is True
     assert result["approval"]["approval_id"] == approval["approval_id"]
+    artifact = result["result_artifact"]
+    from src.data_governance import get_record, sha256_file
+    artifact_record = get_record(artifact["data_id"])
+    assert artifact_record is not None
+    assert artifact_record["owner_id"] == "owner-1"
+    assert artifact_record["workspace_id"] == "engineering"
+    assert artifact_record["classification"] == record["classification"] == "confidential"
+    assert artifact_record["project_id"] == "project-1"
+    assert artifact_record["component_id"] == "component-1"
+    assert artifact_record["permissions"] == {
+        "read": ["owner-1"], "write": ["owner-1"],
+    }
+    assert artifact_record["source"] == "engineering_generated:topology_optimization_result"
+    assert sha256_file(artifact_record["file_path"]) == artifact["sha256"]
+    assert artifact_record["sha256"] == artifact["sha256"]
+    with open(artifact_record["file_path"], encoding="utf-8") as handle:
+        saved_result = json.load(handle)
+    assert saved_result["method"] == "SIMP"
+    assert saved_result["analysis_type"] == "2D_plane_stress"
+    assert saved_result["approval"]["approval_id"] == approval["approval_id"]
     assert result["external_solver_invoked"] is False
     assert result["geometry_export_performed"] is False
     assert result["machine_or_controller_started"] is False
