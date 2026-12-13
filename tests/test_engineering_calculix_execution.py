@@ -204,6 +204,8 @@ def test_calculix_execution_consumes_approval_and_registers_validated_outputs(
     assert result["outputs"]["completion_marker"] == "Job finished"
     assert all(get_record(a["data_id"])["sha256"] == a["sha256"]
                for a in result["outputs"]["artifacts"])
+    assert all(get_record(a["data_id"])["classification"] == record["classification"]
+               for a in result["outputs"]["artifacts"])
     assert launch["kwargs"]["shell"] is False
     assert "--network=none" in launch["argv"]
     assert "--pull=never" in launch["argv"]
