@@ -220,3 +220,22 @@ def test_runner_completion_rejects_artifact_directory_outside_server_root(tmp_pa
             lease_token=claimed["lease_token"], actor_id="owner-1",
             output_manifest=output_manifest, verify_dir=untrusted_dir,
         )
+
+def test_runner_claim_rejects_planning_only_adapter_before_tool_resolution(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    job = job_manager.create_job(
+        job_type="fea_solve", tool_id="calculix", owner_id="owner-1",
+        workspace_id="cad", machine_id="machine-a", actor_id="owner-1",
+        input_manifest={"model": "bracket"}, requires_approval=False,
+    )
+    with pytest.raises(PermissionError, match="No executable adapter handler"):
+        _claim(job)
+    current = job_manager.get_job(
+        job["job_id"], owner_id="owner-1", workspace_id="cad"
+    )
+    assert current["status"] == "queued"
+    assert job_manager.list_job_events(
+        job["job_id"], owner_id="owner-1", workspace_id="cad"
+    ) == []
+\n
