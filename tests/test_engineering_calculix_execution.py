@@ -36,7 +36,7 @@ def governed_deck(tmp_path, monkeypatch):
     path = tmp_path / "bracket.inp"
     path.write_text(_deck_text(), encoding="utf-8")
     record = register_import(
-        path, source="test:calculix-input", owner_id="owner-1",
+        path, source="engineering_generated:calculix_deck", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", classification="confidential",
     )
     return path, record
