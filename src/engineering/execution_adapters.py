@@ -71,7 +71,7 @@ _ADAPTERS: dict[tuple[str, str], dict[str, Any]] = {
     ("blender", "visualization"): {
         "adapter_id": "blender_visualization",
         "handler_status": "plan_only",
-        "handler_route": "/engineering/blender/script",
+        "handler_route": "/engineering/3d/blender/script",
         "execution_mode": "isolated_local_process",
         "approval_required": False,
     },
