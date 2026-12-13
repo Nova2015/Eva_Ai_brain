@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from . import job_manager, tool_registry
@@ -312,9 +314,7 @@ def complete_runner_job(
         if _parse_utc(lease["lease_expires_at"]) <= now:
             raise PermissionError("Runner lease has expired")
         artifact_data_ids = []
-        completed_manifest = __import__("json").loads(
-            __import__("json").dumps(output_manifest)
-        )
+        completed_manifest = json.loads(json.dumps(output_manifest))
         if verify_dir is not None:
             governance_classification = {
                 "public": "public",
@@ -327,7 +327,7 @@ def complete_runner_job(
             }.get(job["classification"])
             if governance_classification is None:
                 raise ValueError("Job classification cannot be mapped to Data Governance")
-            artifact_root = __import__("pathlib").Path(verify_dir)
+            artifact_root = Path(verify_dir)
             for artifact in completed_manifest["artifacts"]:
                 artifact_path = artifact_root / artifact["name"]
                 digest = artifact["sha256"]
@@ -350,7 +350,7 @@ def complete_runner_job(
                 artifact["data_id"] = record["data_id"]
                 artifact["classification"] = governance_classification
                 artifact_data_ids.append(record["data_id"])
-        output_json = __import__("json").dumps(completed_manifest, sort_keys=True)
+        output_json = json.dumps(completed_manifest, sort_keys=True)
         cursor = conn.execute(
             """UPDATE engineering_jobs
                SET status='succeeded', output_manifest_json=?, finished_at=?
