@@ -499,6 +499,7 @@ __all__ = [
     "optimize_topology_3d_hex8",
     "build_topology_optimization_3d_identity",
     "run_governed_topology_optimization_3d",
+    "build_gmsh_msh22_from_topology_density",
 ]
 
 
