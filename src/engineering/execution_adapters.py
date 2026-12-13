@@ -80,7 +80,7 @@ _ADAPTERS: dict[tuple[str, str], dict[str, Any]] = {
         "handler_status": "plan_only",
         "handler_route": "/engineering/3d/blender/script",
         "execution_mode": "isolated_local_process",
-        "approval_required": False,
+        "approval_required": True,
     },
     ("python_reporting", "report_generate"): {
         "adapter_id": "python_reporting",
