@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, calculix_mesh_converter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -215,6 +215,17 @@ class CalculixStaticDeckRequest(BaseModel):
     workspace_id: str
     boundary_conditions: list[dict[str, Any]]
     concentrated_loads: list[dict[str, Any]]
+    approved: StrictBool
+
+
+class CalculixMeshConversionRequest(BaseModel):
+    mesh_data_id: str
+    model_name: str
+    material_id: str
+    workspace_id: str
+    boundary_conditions: list[dict[str, Any]]
+    concentrated_loads: list[dict[str, Any]]
+    unit_system: str
     approved: StrictBool
 
 
@@ -1266,6 +1277,39 @@ def engineering_build_calculix_deck(
         manifest = calculix_adapter.build_calculix_static_deck(**payload)
     except KeyError:
         raise HTTPException(status_code=404, detail="Approved material record not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "input_deck": manifest,
+        "solver_execution_performed": False,
+        "engineering_approval": "not_granted",
+    }
+
+
+@router.post("/fea/calculix/mesh-to-deck")
+def engineering_convert_gmsh_mesh_to_calculix_deck(
+    req: CalculixMeshConversionRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        manifest = calculix_mesh_converter.build_calculix_deck_from_gmsh_mesh(
+            mesh_data_id=req.mesh_data_id,
+            model_name=req.model_name,
+            material_id=req.material_id,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            actor_id=actor_id,
+            boundary_conditions=req.boundary_conditions,
+            concentrated_loads=req.concentrated_loads,
+            unit_system=req.unit_system,
+            approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed Gmsh mesh or approved material not found")
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
