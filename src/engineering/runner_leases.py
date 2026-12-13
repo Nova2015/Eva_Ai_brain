@@ -13,6 +13,8 @@ from typing import Any
 
 from . import job_manager, tool_registry
 
+from ..data_governance import register_import
+
 
 _MIN_LEASE_SECONDS = 15
 _MAX_LEASE_SECONDS = 3600
@@ -184,7 +186,7 @@ def heartbeat_runner_job(
         conn.execute("BEGIN IMMEDIATE")
         _ensure_lease_table(conn)
         job = conn.execute(
-            """SELECT status, machine_id FROM engineering_jobs
+            """SELECT status, machine_id, job_type, classification FROM engineering_jobs
                WHERE job_id=? AND owner_id=? AND workspace_id=?""",
             (job_id, owner_id, workspace_id),
         ).fetchone()
@@ -309,6 +311,46 @@ def complete_runner_job(
             raise PermissionError("Runner lease identity or token is invalid")
         if _parse_utc(lease["lease_expires_at"]) <= now:
             raise PermissionError("Runner lease has expired")
+        artifact_data_ids = []
+        completed_manifest = __import__("json").loads(
+            __import__("json").dumps(output_manifest)
+        )
+        if verify_dir is not None:
+            governance_classification = {
+                "public": "public",
+                "internal": "internal",
+                "private": "confidential",
+                "ip": "restricted",
+                "confidential": "confidential",
+                "sensitive": "restricted",
+                "restricted": "restricted",
+            }.get(job["classification"])
+            if governance_classification is None:
+                raise ValueError("Job classification cannot be mapped to Data Governance")
+            artifact_root = __import__("pathlib").Path(verify_dir)
+            for artifact in completed_manifest["artifacts"]:
+                artifact_path = artifact_root / artifact["name"]
+                digest = artifact["sha256"]
+                size_bytes = artifact_path.stat().st_size
+                record = register_import(
+                    artifact_path,
+                    source=f"engineering_job:{job_id}:{job['job_type']}",
+                    owner_id=owner_id,
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    classification=governance_classification,
+                    content_sha256=digest,
+                    content_size_bytes=size_bytes,
+                )
+                # Detect a file changed between SHA verification and governance registration.
+                if job_manager._hash_regular_file(artifact_path) != digest:
+                    raise ValueError(
+                        f"Artifact changed during Data Governance registration: {artifact['name']}"
+                    )
+                artifact["data_id"] = record["data_id"]
+                artifact["classification"] = governance_classification
+                artifact_data_ids.append(record["data_id"])
+        output_json = __import__("json").dumps(completed_manifest, sort_keys=True)
         cursor = conn.execute(
             """UPDATE engineering_jobs
                SET status='succeeded', output_manifest_json=?, finished_at=?
@@ -324,7 +366,8 @@ def complete_runner_job(
             (now.isoformat(), job_id),
         )
         job_manager._event(conn, job_id, "job_completed", actor_id, {
-            "output_keys": sorted(output_manifest),
+            "output_keys": sorted(completed_manifest),
+            "artifact_data_ids": artifact_data_ids,
             "runner_id": runner_id, "lease_generation": lease["generation"],
         })
     return job_manager.get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)
