@@ -192,6 +192,13 @@ def _solve(density: np.ndarray, connectivity: np.ndarray, ke: np.ndarray,
             raise ValueError("3D structural stiffness matrix is singular or unsolvable") from exc
     if not np.all(np.isfinite(displacement)):
         raise ValueError("3D solution contains non-finite displacement")
+    # Sparse direct solvers may return a finite vector for a singular system
+    # without raising MatrixRankWarning. Verify equilibrium on the free DOFs.
+    residual = stiffness[free][:, free] @ displacement[free] - force[free]
+    residual_norm = float(np.linalg.norm(residual))
+    force_norm = float(np.linalg.norm(force[free]))
+    if not math.isfinite(residual_norm) or residual_norm > 1e-8 * max(force_norm, 1.0):
+        raise ValueError("3D structural stiffness matrix is singular or unsolvable")
     ue = displacement[edofs]
     energy = np.einsum("ei,ij,ej->e", ue, ke, ue)
     compliance = float(force @ displacement)
