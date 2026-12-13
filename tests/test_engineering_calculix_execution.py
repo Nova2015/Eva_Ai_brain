@@ -663,3 +663,51 @@ def test_calculix_staging_tampering_does_not_consume_solver_approval(
         execution_identity=calculix_execution.build_calculix_execution_identity(staged, _IMAGE),
     )
     assert consumed["status"] == "consumed"
+
+
+@pytest.mark.parametrize("tamper_kind", ["staged_input_symlink", "output_directory_symlink"])
+def test_calculix_staging_symlinks_are_rejected_without_consuming_solver_approval(
+    governed_deck, tmp_path, tamper_kind,
+):
+    source_path, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    job_root = Path(staged["job_directory"])
+    input_path = Path(staged["input_directory"]) / "model.inp"
+    output_path = Path(staged["output_directory"])
+
+    if tamper_kind == "staged_input_symlink":
+        original = input_path.read_bytes()
+        input_path.unlink()
+        input_path.symlink_to(source_path)
+        expected_error = "Staged CalculiX input changed"
+    else:
+        saved_output = job_root / "output_saved"
+        output_path.rename(saved_output)
+        alternate_output = tmp_path / "alternate-output"
+        alternate_output.mkdir()
+        output_path.symlink_to(alternate_output, target_is_directory=True)
+        expected_error = "staging directories cannot be symlinks"
+
+    try:
+        with pytest.raises(PermissionError, match=expected_error):
+            calculix_execution.run_calculix_job(
+                staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+                deck_data_id=record["data_id"], owner_id="owner-1",
+                workspace_id="cad", actor_id="owner-1",
+            )
+    finally:
+        if tamper_kind == "staged_input_symlink":
+            input_path.unlink()
+            input_path.write_bytes(original)
+            input_path.chmod(0o400)
+        else:
+            output_path.unlink()
+            saved_output.rename(output_path)
+
+    consumed = execution_policy.consume_execution_approval(
+        approval["approval_id"], record["data_id"], tool_id="calculix",
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        execution_identity=calculix_execution.build_calculix_execution_identity(staged, _IMAGE),
+    )
+    assert consumed["status"] == "consumed"
