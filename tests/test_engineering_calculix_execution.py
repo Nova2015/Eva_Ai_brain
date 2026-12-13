@@ -292,6 +292,7 @@ def test_calculix_timeout_kills_container_and_preserves_failure_state(
         )
     assert len(calls) == 2
     assert calls[-1][1:3] == ["rm", "--force"]
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
     assert docker.is_file()
 
 
