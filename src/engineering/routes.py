@@ -3,6 +3,7 @@
 Machine start is prohibited. FreeCAD execution is restricted to approved local CLI macros.
 """
 from typing import Any, Optional, Union
+import subprocess
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
