@@ -500,6 +500,9 @@ __all__ = [
     "build_topology_optimization_3d_identity",
     "run_governed_topology_optimization_3d",
     "build_gmsh_msh22_from_topology_density",
+    "build_topology_optimization_3d_mesh_export_identity",
+    "approve_topology_optimization_3d_mesh_export",
+    "run_governed_topology_optimization_3d_mesh_export",
 ]
 
 
@@ -593,3 +596,273 @@ def build_gmsh_msh22_from_topology_density(
         "msh_text": msh,
     }
 
+
+
+def _mesh_export_source_record(
+    result_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str
+) -> dict[str, Any]:
+    """Validate read access to a governed topology result without granting execute."""
+    from pathlib import Path
+    from ..data_governance import authorize_data_action, get_record, sha256_file
+
+    if not all(isinstance(value, str) and value.strip() for value in
+               (result_data_id, owner_id, workspace_id, actor_id)):
+        raise ValueError("result_data_id, owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may approve mesh export")
+    record = get_record(result_data_id)
+    if record is None:
+        raise KeyError("Governed 3D topology result was not found")
+    if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
+        raise PermissionError("Topology result is outside the requested owner/workspace scope")
+    if not authorize_data_action(
+        result_data_id, actor_id=actor_id, workspace_id=workspace_id, action="read"
+    ):
+        raise PermissionError("Read permission is required for the governed topology result")
+    path = Path(record["file_path"])
+    if path.is_symlink() or not path.is_file():
+        raise PermissionError("Governed topology result must be a regular non-symlink file")
+    if sha256_file(path) != record.get("sha256"):
+        raise ValueError("Governed topology result SHA-256 changed")
+    return record
+
+
+def build_topology_optimization_3d_mesh_export_identity(
+    result_data_id: str, *, density_threshold: float,
+    owner_id: str, workspace_id: str, actor_id: str,
+) -> str:
+    """Bind a distinct mesh-export approval to result bytes and density threshold."""
+    import hashlib
+
+    threshold = _number("density_threshold", density_threshold, 0, 1)
+    if not 0 < threshold <= 1:
+        raise ValueError("density_threshold must be in (0, 1]")
+    record = _mesh_export_source_record(
+        result_data_id, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+    )
+    payload = (
+        "eva-topology-optimization-3d-mesh-export-v1:"
+        + result_data_id + ":" + record["sha256"] + ":"
+        + format(threshold, ".17g")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def approve_topology_optimization_3d_mesh_export(
+    result_data_id: str, *, density_threshold: float,
+    owner_id: str, workspace_id: str, actor_id: str, approved: bool,
+) -> dict[str, str]:
+    """Create a one-use export approval; this requires read, never execute, access."""
+    import uuid
+    from . import execution_policy
+    from ..data_governance import record_governance_event
+
+    if approved is not True:
+        raise PermissionError("Separate explicit approval is required for 3D mesh export")
+    identity = build_topology_optimization_3d_mesh_export_identity(
+        result_data_id, density_threshold=density_threshold,
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+    )
+    record = _mesh_export_source_record(
+        result_data_id, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+    )
+    approval_id = "EVA-MESH-EXPORT-" + uuid.uuid4().hex.upper()
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS topology_3d_mesh_export_approvals (
+                approval_id TEXT PRIMARY KEY,
+                result_data_id TEXT NOT NULL,
+                result_sha256 TEXT NOT NULL,
+                density_threshold REAL NOT NULL,
+                execution_identity TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                approved_by TEXT NOT NULL,
+                approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                consumed_at TEXT,
+                revoked_at TEXT
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO topology_3d_mesh_export_approvals
+               (approval_id, result_data_id, result_sha256, density_threshold,
+                execution_identity, owner_id, workspace_id, approved_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (approval_id, result_data_id, record["sha256"], float(density_threshold),
+             identity, owner_id, workspace_id, actor_id),
+        )
+        conn.commit()
+    record_governance_event(
+        result_data_id, "topology_optimization_3d_mesh_export_approval_granted",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "result_sha256": record["sha256"],
+                 "density_threshold": float(density_threshold),
+                 "execution_identity": identity},
+    )
+    return {
+        "approval_id": approval_id, "result_data_id": result_data_id,
+        "result_sha256": record["sha256"],
+        "density_threshold": format(float(density_threshold), ".17g"),
+        "status": "approved_once",
+    }
+
+
+def run_governed_topology_optimization_3d_mesh_export(
+    result_data_id: str, approval_id: str, *, density_threshold: float,
+    owner_id: str, workspace_id: str, actor_id: str,
+) -> dict[str, Any]:
+    """Consume a separate one-use approval and register a non-executable MSH artifact."""
+    import hashlib
+    import json
+    import os
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from . import execution_policy
+    from ..data_governance import (
+        get_record, register_import, record_governance_event, sha256_file,
+    )
+
+    identity = build_topology_optimization_3d_mesh_export_identity(
+        result_data_id, density_threshold=density_threshold,
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+    )
+    record = _mesh_export_source_record(
+        result_data_id, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+    )
+    source_path = Path(record["file_path"])
+    source_bytes = source_path.read_bytes()
+    if hashlib.sha256(source_bytes).hexdigest() != record.get("sha256"):
+        raise ValueError("Governed topology result SHA-256 changed")
+
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS topology_3d_mesh_export_approvals (
+                approval_id TEXT PRIMARY KEY,
+                result_data_id TEXT NOT NULL,
+                result_sha256 TEXT NOT NULL,
+                density_threshold REAL NOT NULL,
+                execution_identity TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                approved_by TEXT NOT NULL,
+                approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                consumed_at TEXT,
+                revoked_at TEXT
+            )"""
+        )
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT * FROM topology_3d_mesh_export_approvals
+               WHERE approval_id=?""", (approval_id,)
+        ).fetchone()
+        if row is None:
+            raise PermissionError("Mesh export approval was not found")
+        if row["revoked_at"] is not None:
+            raise PermissionError("Mesh export approval was revoked")
+        if row["consumed_at"] is not None:
+            raise PermissionError("Mesh export approval was already consumed")
+        if (
+            row["result_data_id"] != result_data_id
+            or row["result_sha256"] != record["sha256"]
+            or row["owner_id"] != owner_id
+            or row["workspace_id"] != workspace_id
+            or row["approved_by"] != actor_id
+            or row["execution_identity"] != identity
+            or float(row["density_threshold"]) != float(density_threshold)
+        ):
+            raise PermissionError("Mesh export approval scope or identity does not match")
+        changed = conn.execute(
+            """UPDATE topology_3d_mesh_export_approvals SET consumed_at=CURRENT_TIMESTAMP
+               WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+            (approval_id,),
+        ).rowcount
+        if changed != 1:
+            raise PermissionError("Mesh export approval could not be consumed")
+        conn.commit()
+
+    try:
+        result_payload = json.loads(source_bytes.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Governed topology result must contain valid UTF-8 JSON") from exc
+    exported = build_gmsh_msh22_from_topology_density(
+        result_payload, density_threshold=density_threshold,
+    )
+    configured_root = Path(os.getenv(
+        "EVA_ENGINEERING_SANDBOX_DIR",
+        str(Path(__file__).resolve().parents[2] / "data" / "engineering" / "sandbox"),
+    )).expanduser()
+    if configured_root.is_symlink():
+        raise PermissionError("3D mesh export root must not be a symlink")
+    configured_root.mkdir(parents=True, exist_ok=True)
+    export_root = configured_root.resolve(strict=True)
+    if not export_root.is_dir():
+        raise ValueError("3D mesh export root must be a directory")
+    export_dir = Path(tempfile.mkdtemp(prefix="topology-3d-mesh-", dir=str(export_root)))
+    registered_data_id = None
+    try:
+        mesh_path = export_dir / "optimized_topology_3d_hex8.msh"
+        with mesh_path.open("x", encoding="ascii", newline="\\n") as handle:
+            handle.write(exported["msh_text"])
+            handle.flush()
+            os.fsync(handle.fileno())
+        mesh_path.chmod(0o400)
+        inherited = record.get("permissions") or {}
+        mesh_permissions = {
+            "read": list(inherited.get("read", [owner_id])),
+            "write": list(inherited.get("write", [owner_id])),
+        }
+        imported = register_import(
+            mesh_path,
+            source="engineering_generated:topology_optimization_3d_hex8_mesh",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            classification=record["classification"],
+            permissions=mesh_permissions,
+            project_id=record.get("project_id"),
+            component_id=record.get("component_id"),
+        )
+        registered_data_id = imported["data_id"]
+        if sha256_file(mesh_path) != imported["sha256"]:
+            raise PermissionError("3D HEX8 mesh SHA-256 changed after governance registration")
+        record_governance_event(
+            result_data_id, "topology_optimization_3d_mesh_export_completed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "mesh_data_id": imported["data_id"], "mesh_sha256": imported["sha256"],
+                "mesh_size_bytes": imported["size_bytes"], "approval_id": approval_id,
+                "density_threshold": float(density_threshold),
+            },
+        )
+        return {
+            "mesh_artifact": {
+                "data_id": imported["data_id"], "sha256": imported["sha256"],
+                "size_bytes": imported["size_bytes"],
+                "classification": imported["classification"],
+                "project_id": imported.get("project_id"),
+                "component_id": imported.get("component_id"),
+                "file_path": imported["file_path"], "source": imported["source"],
+                "permissions": mesh_permissions,
+            },
+            "mesh_format": exported["mesh_format"],
+            "element_type": exported["element_type"],
+            "unit_system": exported["unit_system"],
+            "density_threshold": exported["density_threshold"],
+            "source_element_count": exported["source_element_count"],
+            "retained_element_count": exported["retained_element_count"],
+            "removed_element_count": exported["removed_element_count"],
+            "node_count": exported["node_count"],
+            "approval_id": approval_id,
+            "approval_token_verified": True,
+            "execution_performed": False,
+            "solver_execution_performed": False,
+            "geometry_export_performed": False,
+            "machine_or_controller_started": False,
+        }
+    except Exception:
+        if registered_data_id is None and export_dir.exists():
+            shutil.rmtree(export_dir, ignore_errors=True)
+        raise
