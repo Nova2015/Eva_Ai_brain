@@ -75,6 +75,38 @@ def test_workflow_validation_rejects_cycles_and_unknown_dependencies(monkeypatch
         workflow_engine.validate_workflow("unknown_dependency_test")
 
 
+def test_calculix_workflow_instantiation_requires_docker_runtime_before_enqueue(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    calculix = tmp_path / "ccx.exe"
+    calculix.write_text("CalculiX executable placeholder", encoding="utf-8")
+    tool_registry.validate_tool_installation(
+        "calculix", executable_path=str(calculix), actor_id="owner-1"
+    )
+    tool_registry.set_tool_enabled(
+        "calculix", enabled=True, actor_id="owner-1", approved=True
+    )
+    monkeypatch.setitem(
+        workflow_engine._WORKFLOWS,
+        "calculix_runtime_gate_test",
+        {
+            "name": "CalculiX Runtime Gate Test",
+            "description": "Docker must be enabled before enqueue",
+            "steps": [
+                {"step_id": "solve", "tool_id": "calculix", "job_type": "fea_solve",
+                 "depends_on": [], "requires_approval": True},
+            ],
+        },
+    )
+    with pytest.raises(PermissionError, match="docker"):
+        workflow_engine.instantiate_workflow(
+            "calculix_runtime_gate_test", owner_id="owner-1", workspace_id="cad",
+            machine_id="machine-a", actor_id="owner-1", data_id=None,
+            input_manifest={"model": "bracket"},
+        )
+    assert job_manager.list_jobs(owner_id="owner-1", workspace_id="cad") == []
+
+
 def test_workflow_instantiation_preflights_tools_before_creating_jobs(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     with pytest.raises(PermissionError, match="not enabled"):
