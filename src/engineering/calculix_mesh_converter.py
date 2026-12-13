@@ -200,6 +200,7 @@ def build_calculix_deck_from_gmsh_mesh(
     concentrated_loads: list[dict[str, Any]],
     unit_system: str,
     approved: bool,
+    _required_action: str = "execute",
 ) -> dict[str, Any]:
     """Convert one governed Gmsh mesh into a reviewed CalculiX deck."""
     if approved is not True:
@@ -213,10 +214,14 @@ def build_calculix_deck_from_gmsh_mesh(
         raise KeyError(f"Governed Gmsh mesh Data ID not found: {mesh_data_id}")
     if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
         raise PermissionError("Gmsh mesh is outside the requested owner/workspace scope")
+    if _required_action not in {"read", "execute"}:
+        raise ValueError("Unsupported mesh authorization action")
     if not authorize_data_action(
-        mesh_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
+        mesh_data_id, actor_id=actor_id, workspace_id=workspace_id, action=_required_action
     ):
-        raise PermissionError("Execute permission is required for the governed Gmsh mesh")
+        raise PermissionError(
+            f"{_required_action.title()} permission is required for the governed Gmsh mesh"
+        )
     stored_path = Path(record["file_path"]).expanduser()
     if stored_path.is_symlink():
         raise PermissionError("Governed Gmsh mesh must not be a symlink")
