@@ -82,6 +82,9 @@ def test_workflow_instantiation_preflights_tools_before_creating_jobs(tmp_path, 
 
 def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
     _enable_freecad(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    artifact_root = tmp_path / "artifacts"
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
     monkeypatch.setitem(
         workflow_engine._WORKFLOWS,
         "two_step_test",
@@ -125,7 +128,13 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
         runner_id="runner-1",
         actor_id="worker-1",
     )
-    runner_leases.complete_runner_job(
+    first_artifact_dir = artifact_root / jobs["first"]["job_id"]
+    first_artifact_dir.mkdir(parents=True)
+    first_artifact = first_artifact_dir / "workflow.out"
+    first_artifact.write_bytes(b"first workflow step output")
+    import hashlib
+    first_digest = hashlib.sha256(first_artifact.read_bytes()).hexdigest()
+    first_completed = runner_leases.complete_runner_job(
         jobs["first"]["job_id"],
         owner_id="owner-1",
         workspace_id="cad",
@@ -134,10 +143,12 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
         lease_token=first_claimed["lease_token"],
         actor_id="worker-1",
         output_manifest={
-            "artifacts": [{"name": "workflow.out", "sha256": "b" * 64}],
+            "artifacts": [{"name": "workflow.out", "sha256": first_digest}],
             "results": {"result": "ok"},
         },
+        verify_dir=first_artifact_dir,
     )
+    assert first_completed["output_manifest"]["artifacts"][0]["data_id"].startswith("EVA-DATA-")
     claimed = runner_leases.claim_runner_job(
         jobs["second"]["job_id"],
         owner_id="owner-1",
@@ -147,6 +158,14 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
         actor_id="worker-1",
     )
     assert claimed["job"]["status"] == "running"
+    run_status = workflow_engine.get_workflow_run_status(
+        "two_step_test", workflow["workflow_run_id"],
+        owner_id="owner-1", workspace_id="cad",
+    )
+    assert run_status["status"] == "running"
+    first_step = next(step for step in run_status["steps"] if step["step_id"] == "first")
+    assert first_step["artifacts"][0]["data_id"] == first_completed["output_manifest"]["artifacts"][0]["data_id"]
+    assert run_status["machine_started"] is False
 
 
 def test_workflow_instantiation_requires_explicit_machine_and_no_auto_start(tmp_path, monkeypatch):
@@ -312,3 +331,49 @@ def test_workflow_readiness_api_is_authenticated_and_read_only(tmp_path, monkeyp
     )
     assert response["readiness"]["ready"] is True
     assert response["readiness"]["execution_performed"] is False
+
+def test_workflow_run_status_api_is_authenticated_and_owner_scoped(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from src.engineering import routes
+
+    _enable_freecad(tmp_path, monkeypatch)
+    monkeypatch.setitem(
+        workflow_engine._WORKFLOWS,
+        "run_status_api_test",
+        {
+            "name": "Run Status API Test",
+            "description": "scope and authentication",
+            "steps": [
+                {"step_id": "inspect", "tool_id": "freecad", "job_type": "analysis",
+                 "depends_on": [], "requires_approval": False},
+            ],
+        },
+    )
+    created = workflow_engine.instantiate_workflow(
+        "run_status_api_test", owner_id="owner-1", workspace_id="cad",
+        machine_id="machine-b", actor_id="owner-1", data_id=None,
+        input_manifest={"part": "test"},
+    )
+    run_id = created["workflow_run_id"]
+
+    with pytest.raises(HTTPException) as unauthenticated:
+        routes.engineering_workflow_run_status(
+            run_id, workflow_id="run_status_api_test", workspace_id="cad",
+            user_id="anonymous",
+        )
+    assert unauthenticated.value.status_code == 401
+
+    response = routes.engineering_workflow_run_status(
+        run_id, workflow_id="run_status_api_test", workspace_id="cad",
+        user_id="owner-1",
+    )
+    assert response["workflow_run"]["status"] == "queued"
+    assert response["workflow_run"]["steps"][0]["status"] == "queued"
+
+    with pytest.raises(HTTPException) as wrong_owner:
+        routes.engineering_workflow_run_status(
+            run_id, workflow_id="run_status_api_test", workspace_id="cad",
+            user_id="other-user",
+        )
+    assert wrong_owner.value.status_code == 404
+
