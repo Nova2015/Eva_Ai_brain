@@ -21,11 +21,13 @@ def _deck_text():
         "*HEADING\nEVA CalculiX fixture\n"
         "*NODE\n"
         "1, 0, 0, 0\n2, 10, 0, 0\n3, 0, 10, 0\n4, 0, 0, 10\n"
+        "*NSET, NSET=NALL\n1, 2, 3, 4\n"
         "*ELEMENT, TYPE=C3D4, ELSET=EALL\n1, 1, 2, 3, 4\n"
         "*MATERIAL, NAME=EVA_MATERIAL\n*ELASTIC\n210000, 0.3\n"
         "*SOLID SECTION, ELSET=EALL, MATERIAL=EVA_MATERIAL\n"
         "*STEP\n*STATIC\n*BOUNDARY\n1, 1, 3, 0\n2, 2, 3, 0\n3, 3, 3, 0\n"
         "*CLOAD\n2, 1, 100\n"
+        "*NODE PRINT, NSET=NALL\nU\n*EL PRINT, ELSET=EALL\nS,E\n"
         "*NODE FILE\nU\n*EL FILE\nS,E\n*END STEP\n"
     )
 
