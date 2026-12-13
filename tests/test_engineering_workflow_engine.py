@@ -18,10 +18,12 @@ def _enable_freecad(tmp_path, monkeypatch):
 
 def test_all_six_engineering_workflow_templates_are_valid_dags():
     templates = workflow_engine.list_workflows()
-    assert len(templates) == 6
+    assert len(templates) == 12
     expected = {
         "automotive_door_trim", "plastic_bracket", "injection_mold",
         "cnc_component", "sheet_metal_bracket", "plastic_assembly",
+        "blow_molding", "thermoforming", "compression_molding",
+        "rim_rtm", "edm", "additive_manufacturing",
     }
     assert {item["workflow_id"] for item in templates} == expected
 
@@ -175,7 +177,7 @@ def test_workflow_catalog_and_instantiation_api_are_authenticated(tmp_path, monk
     assert error.value.status_code == 401
 
     catalog = routes.engineering_workflows(user_id="owner-1")
-    assert len(catalog["workflows"]) == 6
+    assert len(catalog["workflows"]) == 12
     validation = routes.engineering_validate_workflow(
         "plastic_bracket", user_id="owner-1"
     )
