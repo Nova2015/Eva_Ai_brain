@@ -580,4 +580,9 @@ def test_data_governance_rejects_caller_supplied_hash_or_size_mismatch(tmp_path,
             actor_id="owner-1", content_sha256=digest,
             content_size_bytes=len(payload) + 1,
         )
+    with pytest.raises(ValueError, match="must be provided together"):
+        register_import(
+            source, source="test", owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1", content_sha256=digest,
+        )
     assert list_records(owner_id="owner-1", workspace_id="cad") == []
