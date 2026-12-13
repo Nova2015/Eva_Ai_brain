@@ -342,6 +342,7 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
         def __init__(self, argv, **kwargs):
             launch["argv"] = argv
             launch["kwargs"] = kwargs
+            assert (output_dir.stat().st_mode & 0o777) == 0o777
             (job_root / "container.cid").write_text("e" * 64, encoding="ascii")
 
         def wait(self, timeout):
@@ -359,6 +360,7 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     assert result["execution_performed"] is True
     assert result["mesh_generation_performed"] is True
     assert result["mesh"]["status"] == "validated"
+    assert (output_dir.stat().st_mode & 0o777) == 0o700
     assert result["mesh"]["data_id"]
     assert result["mesh"]["classification"] == "confidential"
     from src.data_governance import get_record
