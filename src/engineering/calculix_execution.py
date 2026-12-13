@@ -255,7 +255,7 @@ def _verify_local_image(docker: Path, image_digest: str) -> None:
             raise PermissionError("Local Docker RepoDigest differs from the approved CalculiX image")
 
 
-def _validate_calculix_outputs(output_dir: Path) -> dict[str, Any]:
+def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
     entries = list(output_dir.iterdir())
@@ -267,8 +267,8 @@ def _validate_calculix_outputs(output_dir: Path) -> dict[str, Any]:
         if path.is_symlink() or not path.is_file():
             raise PermissionError("CalculiX produced a non-regular or symlink output")
         if path.name == "model.inp":
-            if sha256_file(path) == "":
-                raise ValueError("CalculiX input deck could not be hashed")
+            if sha256_file(path) != expected_input_sha256:
+                raise PermissionError("CalculiX modified its read-only input deck")
             continue
         if path.stem != "model" or path.suffix.lower() not in _ALLOWED_OUTPUT_SUFFIXES - {".inp"}:
             raise ValueError("CalculiX produced an unexpected output file: " + path.name)
@@ -320,6 +320,7 @@ def run_calculix_job(
     )
     if staged_job.get("deck_sha256") != record["sha256"]:
         raise PermissionError("Governed CalculiX deck changed after staging")
+    root = _sandbox_root()
     job_root = Path(staged_job["job_directory"])
     input_dir = Path(staged_job["input_directory"])
     output_dir = Path(staged_job["output_directory"])
@@ -328,8 +329,21 @@ def run_calculix_job(
     job_root, input_dir, output_dir = (
         p.resolve(strict=True) for p in (job_root, input_dir, output_dir)
     )
-    if input_dir.parent != job_root or output_dir.parent != job_root or input_dir == output_dir:
-        raise PermissionError("CalculiX staging directories do not match the manifest")
+    if (
+        job_root.parent != root or not job_root.name.startswith(staged_job["job_id"] + "-")
+        or input_dir.parent != job_root or output_dir.parent != job_root
+        or input_dir == output_dir
+    ):
+        raise PermissionError("CalculiX staging directories do not match the configured sandbox")
+    persisted_manifest = job_root / "staged_job.json"
+    if persisted_manifest.is_symlink() or not persisted_manifest.is_file():
+        raise PermissionError("Persisted CalculiX staging manifest is missing or unsafe")
+    try:
+        persisted = json.loads(persisted_manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PermissionError("Persisted CalculiX staging manifest is invalid") from exc
+    if persisted != staged_job:
+        raise PermissionError("Caller-supplied CalculiX manifest differs from the server-persisted manifest")
     staged_input = input_dir / "model.inp"
     if staged_input.is_symlink() or not staged_input.is_file() or sha256_file(staged_input) != record["sha256"]:
         raise PermissionError("Staged CalculiX input changed after staging")
@@ -398,7 +412,7 @@ def run_calculix_job(
             raise TimeoutError(f"CalculiX execution exceeded {timeout_seconds} seconds") from exc
         if return_code != 0:
             raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
-        validated = _validate_calculix_outputs(output_dir)
+        validated = _validate_calculix_outputs(output_dir, record["sha256"])
         registered = []
         for artifact in validated["artifacts"]:
             artifact_path = Path(artifact["path"])
