@@ -281,6 +281,11 @@ def _deck_preparation_request_hash(args: dict[str, Any]) -> tuple[str, str]:
         raise PermissionError("Only the authenticated mesh owner may prepare the deck")
     if args["unit_system"] != "mm":
         raise ValueError("Mesh unit_system must be explicitly confirmed as 'mm'")
+    from .materials import resolve_material_for_analysis
+    resolve_material_for_analysis(
+        args["material_id"], owner_id=args["owner_id"],
+        workspace_id=args["workspace_id"],
+    )
     record = get_record(args["mesh_data_id"])
     if record is None:
         raise KeyError("Governed Gmsh mesh was not found")
