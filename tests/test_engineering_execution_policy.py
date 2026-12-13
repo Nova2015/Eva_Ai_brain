@@ -257,6 +257,13 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
     assert 'Save "/output/mesh.msh";' in geo_text
     assert str(step.resolve()).replace("\\", "/") not in geo_text
     assert staged_step.read_bytes() == step.read_bytes()
+    # The hardened container runs as UID 1000, not necessarily the host
+    # runner UID; staged inputs must therefore be world-readable while the
+    # containing job root remains private.
+    assert (staged_geo.stat().st_mode & 0o777) == 0o444
+    assert (staged_step.stat().st_mode & 0o777) == 0o444
+    assert (Path(staged["input_directory"]).stat().st_mode & 0o777) == 0o555
+    assert (Path(staged["job_directory"]).stat().st_mode & 0o777) == 0o700
     assert get_record(manifest["script_data_id"])["sha256"] == manifest["sha256"]
 
     docker = tmp_path / "docker"
