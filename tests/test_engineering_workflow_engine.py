@@ -397,3 +397,34 @@ def test_workflow_run_status_api_is_authenticated_and_owner_scoped(tmp_path, mon
         )
     assert wrong_owner.value.status_code == 404
 
+def test_workflow_jobs_inherit_governed_source_classification(tmp_path, monkeypatch):
+    from src.data_governance import register_import
+
+    _enable_freecad(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "restricted-source.step"
+    source.write_bytes(b"restricted engineering source")
+    record = register_import(
+        source, source="workflow-test", owner_id="owner-1", workspace_id="cad",
+        actor_id="owner-1", classification="restricted",
+    )
+    monkeypatch.setitem(
+        workflow_engine._WORKFLOWS,
+        "restricted_source_workflow",
+        {
+            "name": "Restricted Source Workflow",
+            "description": "classification inheritance",
+            "steps": [
+                {"step_id": "inspect", "tool_id": "freecad", "job_type": "analysis",
+                 "depends_on": [], "requires_approval": False},
+            ],
+        },
+    )
+
+    result = workflow_engine.instantiate_workflow(
+        "restricted_source_workflow", owner_id="owner-1", workspace_id="cad",
+        machine_id="machine-b", actor_id="owner-1", data_id=record["data_id"],
+        input_manifest={"operation": "inspect"},
+    )
+    assert result["jobs"][0]["classification"] == "restricted"
+
