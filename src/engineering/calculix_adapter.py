@@ -221,7 +221,7 @@ def build_calculix_static_deck(
         "** Unit system: mm, N, MPa",
         "*HEADING",
         model_name,
-        "*NODE",
+        "*NODE, NSET=NALL",
     ]
     for node_id, xyz in sorted(node_map.items()):
         lines.append(f"{node_id}, {xyz[0]:.12g}, {xyz[1]:.12g}, {xyz[2]:.12g}")
@@ -243,6 +243,12 @@ def build_calculix_static_deck(
     for node_id, dof, value in normalized_loads:
         lines.append(f"{node_id}, {dof}, {value:.12g}")
     lines.extend([
+        # PRINT requests create the ASCII .dat results; FILE requests create
+        # the FRD results. Keep both so downstream validation has real data.
+        "*NODE PRINT, NSET=NALL",
+        "U",
+        "*EL PRINT, ELSET=EALL",
+        "S,E",
         "*NODE FILE",
         "U",
         "*EL FILE",
