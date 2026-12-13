@@ -221,6 +221,31 @@ def test_runner_completion_rejects_artifact_directory_outside_server_root(tmp_pa
             output_manifest=output_manifest, verify_dir=untrusted_dir,
         )
 
+def test_calculix_runner_lease_uses_docker_runtime_tool(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    tool_registry.list_tools()
+    docker = tmp_path / "docker.exe"
+    docker.write_text("Docker CLI placeholder", encoding="utf-8")
+    tool_registry.validate_tool_installation(
+        "docker", executable_path=str(docker), actor_id="owner-1"
+    )
+    tool_registry.set_tool_enabled(
+        "docker", enabled=True, actor_id="owner-1", approved=True
+    )
+    job = job_manager.create_job(
+        job_type="fea_solve", tool_id="calculix", owner_id="owner-1",
+        workspace_id="cad", machine_id="machine-a", actor_id="owner-1",
+        input_manifest={"model": "bracket"}, requires_approval=False,
+    )
+    claimed = _claim(job)
+    assert claimed["execution_adapter"]["handler_status"] == "implemented"
+    assert claimed["tool_identity"]["tool_id"] == "docker"
+    assert claimed["tool_identity"]["requested_tool_id"] == "calculix"
+    assert claimed["tool_identity"]["machine_start_allowed"] is False
+    assert claimed["execution_performed"] is False
+    assert claimed["machine_started"] is False
+
+
 def test_runner_claim_rejects_planning_only_adapter_before_tool_resolution(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     tool_registry.list_tools()
