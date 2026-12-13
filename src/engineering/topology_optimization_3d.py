@@ -331,4 +331,172 @@ def optimize_topology_3d_hex8(
     }
 
 
-__all__ = ["optimize_topology_3d_hex8"]
+
+
+def build_topology_optimization_3d_identity(
+    request_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str
+) -> str:
+    """Bind a 3D approval to the exact governed request bytes and identity."""
+    import hashlib
+    from . import execution_policy
+
+    record = execution_policy._validate_artifact_scope(
+        request_data_id, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+    )
+    payload = (
+        "eva-topology-optimization-3d-hex8-v1:"
+        + request_data_id + ":" + record["sha256"]
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def run_governed_topology_optimization_3d(
+    request_data_id: str,
+    approval_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> dict[str, Any]:
+    """Consume one-use approval, run HEX8 SIMP, and register its result artifact."""
+    import hashlib
+    import json
+    import os
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from . import execution_policy
+    from ..data_governance import get_record, register_import, record_governance_event, sha256_file
+
+    identity = build_topology_optimization_3d_identity(
+        request_data_id, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+    )
+    record = get_record(request_data_id)
+    if record is None:
+        raise KeyError("Governed 3D topology request was not found")
+    path = Path(record["file_path"])
+    if path.is_symlink() or not path.is_file():
+        raise PermissionError("Governed 3D topology request must be a regular non-symlink file")
+    try:
+        request_bytes = path.read_bytes()
+    except OSError as exc:
+        raise ValueError("Governed 3D topology request could not be read") from exc
+    if hashlib.sha256(request_bytes).hexdigest() != record.get("sha256"):
+        raise ValueError("Governed 3D topology request SHA-256 changed")
+    try:
+        payload = json.loads(request_bytes.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Governed 3D topology request must contain valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Governed 3D topology request must be a JSON object")
+
+    forbidden = {"owner_id", "actor_id", "approved", "approval_id", "workspace_id"}
+    if forbidden.intersection(payload):
+        raise ValueError("Governed 3D topology JSON must not contain identity or approval fields")
+    allowed = {
+        "nx", "ny", "nz", "length_mm", "width_mm", "height_mm",
+        "young_modulus_mpa", "poisson_ratio", "volume_fraction",
+        "loads", "fixed_dofs", "penalization", "filter_radius_elements",
+        "minimum_density", "max_iterations", "convergence_tolerance", "move_limit",
+    }
+    optional = {
+        "penalization", "filter_radius_elements", "minimum_density",
+        "max_iterations", "convergence_tolerance", "move_limit",
+    }
+    if set(payload) - allowed or (allowed - optional) - set(payload):
+        raise ValueError("Governed 3D topology request has unsupported or missing fields")
+
+    execution_policy.consume_execution_approval(
+        approval_id, request_data_id, tool_id="topology_optimization_3d_hex8",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        execution_identity=identity,
+    )
+    result = optimize_topology_3d_hex8(
+        **payload, owner_id=owner_id, actor_id=actor_id, approved=True,
+    )
+    result["approval"] = {
+        "approved": True,
+        "owner_id": owner_id,
+        "actor_id": actor_id,
+        "approval_token_verified": True,
+        "approval_id": approval_id,
+        "request_data_id": request_data_id,
+        "execution_identity": identity,
+    }
+
+    configured_root = Path(os.getenv(
+        "EVA_ENGINEERING_SANDBOX_DIR",
+        str(Path(__file__).resolve().parents[2] / "data" / "engineering" / "sandbox"),
+    )).expanduser()
+    if configured_root.is_symlink():
+        raise PermissionError("3D topology result root must not be a symlink")
+    configured_root.mkdir(parents=True, exist_ok=True)
+    result_root = configured_root.resolve(strict=True)
+    if not result_root.is_dir():
+        raise ValueError("3D topology result root must be a directory")
+
+    result_dir = Path(tempfile.mkdtemp(prefix="topology-3d-result-", dir=str(result_root)))
+    registered_data_id = None
+    try:
+        result_path = result_dir / "topology_3d_hex8_result.json"
+        with result_path.open("x", encoding="utf-8", newline="\n") as handle:
+            json.dump(result, handle, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        result_path.chmod(0o400)
+
+        inherited = record.get("permissions") or {}
+        result_permissions = {
+            "read": list(inherited.get("read", [owner_id])),
+            "write": list(inherited.get("write", [owner_id])),
+        }
+        imported = register_import(
+            result_path,
+            source="engineering_generated:topology_optimization_3d_hex8_result",
+            owner_id=owner_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            classification=record["classification"],
+            permissions=result_permissions,
+            project_id=record.get("project_id"),
+            component_id=record.get("component_id"),
+        )
+        registered_data_id = imported["data_id"]
+        if sha256_file(result_path) != imported["sha256"]:
+            raise PermissionError("3D topology result SHA-256 changed after governance registration")
+        record_governance_event(
+            request_data_id, "topology_optimization_3d_hex8_completed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "result_data_id": imported["data_id"],
+                "result_sha256": imported["sha256"],
+                "result_size_bytes": imported["size_bytes"],
+                "approval_id": approval_id,
+            },
+        )
+        result["result_artifact"] = {
+            "data_id": imported["data_id"],
+            "sha256": imported["sha256"],
+            "size_bytes": imported["size_bytes"],
+            "classification": imported["classification"],
+            "project_id": imported.get("project_id"),
+            "component_id": imported.get("component_id"),
+            "file_path": imported["file_path"],
+            "source": imported["source"],
+        }
+    except Exception:
+        if registered_data_id is None and result_dir.exists():
+            shutil.rmtree(result_dir, ignore_errors=True)
+        raise
+    return result
+
+
+__all__ = [
+    "optimize_topology_3d_hex8",
+    "build_topology_optimization_3d_identity",
+    "run_governed_topology_optimization_3d",
+]
