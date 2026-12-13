@@ -500,3 +500,95 @@ __all__ = [
     "build_topology_optimization_3d_identity",
     "run_governed_topology_optimization_3d",
 ]
+
+
+def build_gmsh_msh22_from_topology_density(
+    result: Mapping[str, Any], *, density_threshold: float
+) -> dict[str, Any]:
+    """Create an ASCII MSH 2.2 HEX8 mesh from retained optimized density cells.
+
+    This is a structured first-order solid mesh export, not a smoothed CAD surface.
+    """
+    threshold = _number("density_threshold", density_threshold, 0, 1)
+    if not 0 < threshold <= 1:
+        raise ValueError("density_threshold must be in (0, 1]")
+    if not isinstance(result, Mapping) or result.get("element_type") != "HEX8":
+        raise ValueError("A 3D HEX8 topology result is required")
+    mesh = result.get("mesh")
+    if not isinstance(mesh, Mapping):
+        raise ValueError("Topology result mesh metadata is missing")
+    nx = _positive_int("mesh.nx", mesh.get("nx"))
+    ny = _positive_int("mesh.ny", mesh.get("ny"))
+    nz = _positive_int("mesh.nz", mesh.get("nz"))
+    if nx * ny * nz > _MAX_ELEMENTS:
+        raise ValueError("Topology mesh exceeds the HEX8 export element limit")
+    domain = mesh.get("domain_mm")
+    if not isinstance(domain, (list, tuple)) or len(domain) != 3:
+        raise ValueError("Topology result domain_mm must contain three dimensions")
+    lx, ly, lz = (
+        _number("domain_mm", value, 0, strict=True) for value in domain
+    )
+    density = result.get("density_grid_z_y_x")
+    if not isinstance(density, (list, tuple)) or len(density) != nz:
+        raise ValueError("Density grid z dimension does not match mesh")
+    retained: list[tuple[int, int, int]] = []
+    for k, plane in enumerate(density):
+        if not isinstance(plane, (list, tuple)) or len(plane) != ny:
+            raise ValueError("Density grid y dimension does not match mesh")
+        for j, row in enumerate(plane):
+            if not isinstance(row, (list, tuple)) or len(row) != nx:
+                raise ValueError("Density grid x dimension does not match mesh")
+            for i, value in enumerate(row):
+                cell_density = _number("element density", value, 0, 1)
+                if cell_density >= threshold:
+                    retained.append((i, j, k))
+    if not retained:
+        raise ValueError("Density threshold removed every HEX8 element")
+
+    node_ids: dict[tuple[int, int, int], int] = {}
+    node_lines: list[str] = []
+    element_lines: list[str] = []
+    dx, dy, dz = lx / nx, ly / ny, lz / nz
+
+    def node_id(i: int, j: int, k: int) -> int:
+        key = (i, j, k)
+        existing = node_ids.get(key)
+        if existing is not None:
+            return existing
+        new_id = len(node_ids) + 1
+        node_ids[key] = new_id
+        node_lines.append(
+            f"{new_id} {i * dx:.12g} {j * dy:.12g} {k * dz:.12g}"
+        )
+        return new_id
+
+    for element_id, (i, j, k) in enumerate(retained, 1):
+        refs = (
+            node_id(i, j, k), node_id(i + 1, j, k),
+            node_id(i + 1, j + 1, k), node_id(i, j + 1, k),
+            node_id(i, j, k + 1), node_id(i + 1, j, k + 1),
+            node_id(i + 1, j + 1, k + 1), node_id(i, j + 1, k + 1),
+        )
+        element_lines.append(
+            f"{element_id} 5 2 1 1 " + " ".join(str(value) for value in refs)
+        )
+    msh = (
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        "$Nodes\n" + str(len(node_lines)) + "\n"
+        + "\n".join(node_lines) + "\n$EndNodes\n"
+        "$Elements\n" + str(len(element_lines)) + "\n"
+        + "\n".join(element_lines) + "\n$EndElements\n"
+    )
+    return {
+        "mesh_format": "gmsh-msh-2.2-ascii",
+        "element_type": "HEX8",
+        "gmsh_element_code": 5,
+        "unit_system": "mm",
+        "density_threshold": threshold,
+        "source_element_count": nx * ny * nz,
+        "retained_element_count": len(retained),
+        "removed_element_count": nx * ny * nz - len(retained),
+        "node_count": len(node_lines),
+        "msh_text": msh,
+    }
+
