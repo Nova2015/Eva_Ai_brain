@@ -255,7 +255,7 @@ def _optimality_criteria(density: np.ndarray, sensitivity: np.ndarray,
     return candidate
 
 
-def optimize_topology_2d(
+def _optimize_topology_2d(
     *,
     nx: int,
     ny: int,
@@ -385,3 +385,94 @@ def optimize_topology_2d(
         "geometry_export_performed": False,
         "machine_or_controller_started": False,
     }
+
+
+
+def build_topology_optimization_identity(
+    request_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str
+) -> str:
+    """Return a stable approval identity for the exact governed JSON request."""
+    from . import execution_policy
+
+    record = execution_policy._validate_artifact_scope(
+        request_data_id, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+    )
+    import hashlib
+
+    identity_payload = (
+        "eva-topology-optimization-2d-v1:"
+        + request_data_id + ":" + record["sha256"]
+    )
+    return hashlib.sha256(identity_payload.encode("utf-8")).hexdigest()
+
+
+def run_governed_topology_optimization(
+    request_data_id: str,
+    approval_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> dict[str, Any]:
+    """Run a governed JSON request only after consuming its one-use EVA approval."""
+    import json
+    from pathlib import Path
+    from . import execution_policy
+    from ..data_governance import get_record, sha256_file
+
+    identity = build_topology_optimization_identity(
+        request_data_id, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+    )
+    record = get_record(request_data_id)
+    if record is None:
+        raise KeyError("Governed topology request was not found")
+    path = Path(record["file_path"])
+    if path.is_symlink() or not path.is_file():
+        raise PermissionError("Governed topology request must be a regular non-symlink file")
+    if sha256_file(path) != record.get("sha256"):
+        raise ValueError("Governed topology request SHA-256 changed")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Governed topology request must contain valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Governed topology request must be a JSON object")
+    forbidden = {"owner_id", "actor_id", "approved", "approval_id", "workspace_id"}
+    if forbidden.intersection(payload):
+        raise ValueError("Governed topology JSON must not contain identity or approval fields")
+    allowed = {
+        "nx", "ny", "length_mm", "height_mm", "thickness_mm",
+        "young_modulus_mpa", "poisson_ratio", "volume_fraction",
+        "loads", "fixed_dofs", "penalization", "filter_radius_elements",
+        "minimum_density", "max_iterations", "convergence_tolerance", "move_limit",
+    }
+    unknown = set(payload) - allowed
+    required = allowed - {
+        "penalization", "filter_radius_elements", "minimum_density",
+        "max_iterations", "convergence_tolerance", "move_limit",
+    }
+    if unknown or required - set(payload):
+        raise ValueError(
+            "Governed topology request has unsupported or missing fields"
+        )
+
+    execution_policy.consume_execution_approval(
+        approval_id, request_data_id, tool_id="topology_optimization_2d",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        execution_identity=identity,
+    )
+    result = _optimize_topology_2d(
+        **payload, owner_id=owner_id, actor_id=actor_id, approved=True,
+    )
+    result["approval"] = {
+        "approved": True,
+        "owner_id": owner_id,
+        "actor_id": actor_id,
+        "approval_token_verified": True,
+        "approval_id": approval_id,
+        "request_data_id": request_data_id,
+        "execution_identity": identity,
+    }
+    return result
