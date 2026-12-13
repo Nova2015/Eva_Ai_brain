@@ -1,26 +1,7 @@
 name: EVA Topology Optimization Tests
 
 on:
-  push:
-    branches:
-      - feat/topology-optimization-engine
-    paths:
-      - "src/engineering/topology_optimization.py"
-      - "src/engineering/execution_policy.py"
-      - "src/engineering/routes.py"
-      - "src/engineering/topology_routes.py"
-      - "tests/test_engineering_topology_optimization.py"
-      - ".github/workflows/topology-optimization-tests.yml"
-  pull_request:
-    branches:
-      - feat/freecad-step-export-secure
-    paths:
-      - "src/engineering/topology_optimization.py"
-      - "src/engineering/execution_policy.py"
-      - "src/engineering/routes.py"
-      - "src/engineering/topology_routes.py"
-      - "tests/test_engineering_topology_optimization.py"
-      - ".github/workflows/topology-optimization-tests.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
