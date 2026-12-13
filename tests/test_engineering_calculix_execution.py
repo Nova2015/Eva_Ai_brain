@@ -751,3 +751,52 @@ def test_calculix_result_tampering_during_governance_registration_is_rejected(
     assert registered
     artifact_path, imported = registered[0]
     assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() != imported["sha256"]
+
+
+def test_calculix_log_overflow_kills_container_and_locks_output_directory(
+    governed_deck, tmp_path, monkeypatch,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    docker = _install_fake_docker(tmp_path, monkeypatch)
+    monkeypatch.setattr(calculix_execution, "_MAX_SOLVER_LOG_BYTES", 32)
+    docker_calls = []
+
+    def fake_run(argv, **kwargs):
+        docker_calls.append(argv)
+        if argv[1:3] == ["image", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps([_IMAGE]), stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(calculix_execution.subprocess, "run", fake_run)
+
+    class NoisyProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = io.BytesIO(b"x" * 4096)
+            cid_file = Path(next(
+                arg.split("=", 1)[1] for arg in argv if arg.startswith("--cidfile=")
+            ))
+            cid_file.write_text("e" * 64, encoding="ascii")
+            self.killed = False
+
+        def wait(self, timeout):
+            return 0
+
+        def kill(self):
+            self.killed = True
+
+    process = NoisyProcess
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", process)
+
+    with pytest.raises(ValueError, match="solver log exceeded the 10 MiB limit"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+        )
+
+    log_path = Path(staged["job_directory"]) / "solver.log"
+    assert log_path.stat().st_size <= 32
+    assert any(call[1:3] == ["rm", "--force"] for call in docker_calls)
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
