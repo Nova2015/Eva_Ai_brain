@@ -334,6 +334,10 @@ def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkey
         workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
         input_manifest={"operation": "mesh_validation"}, requires_approval=False,
     )
+    artifact_root = tmp_path / "artifacts"
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
     claimed = runner_leases.claim_runner_job(
         job["job_id"],
         owner_id="owner-1",
@@ -353,9 +357,10 @@ def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkey
             lease_token=claimed["lease_token"],
             actor_id="worker-1",
             output_manifest={},
+            verify_dir=artifact_dir,
         )
 
-    artifact = tmp_path / "mesh.msh"
+    artifact = artifact_dir / "mesh.msh"
     artifact.write_bytes(b"verified mesh bytes")
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     manifest = {"artifacts": [{"name": "mesh.msh", "sha256": digest}]}
@@ -370,7 +375,7 @@ def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkey
             lease_token=claimed["lease_token"],
             actor_id="worker-1",
             output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": "a" * 64}]},
-            verify_dir=tmp_path,
+            verify_dir=artifact_dir,
         )
 
     completed = runner_leases.complete_runner_job(
@@ -382,7 +387,7 @@ def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkey
         lease_token=claimed["lease_token"],
         actor_id="worker-1",
         output_manifest=manifest,
-        verify_dir=tmp_path,
+        verify_dir=artifact_dir,
     )
     assert completed["status"] == "succeeded"
 
@@ -394,6 +399,10 @@ def test_job_completion_rejects_unsafe_artifact_names(tmp_path, monkeypatch):
         workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
         input_manifest={}, requires_approval=False,
     )
+    artifact_root = tmp_path / "artifacts"
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
     claimed = runner_leases.claim_runner_job(
         job["job_id"],
         owner_id="owner-1",
@@ -414,6 +423,7 @@ def test_job_completion_rejects_unsafe_artifact_names(tmp_path, monkeypatch):
             output_manifest={
                 "artifacts": [{"name": "../escape.msh", "sha256": "a" * 64}]
             },
+            verify_dir=artifact_dir,
         )
 
 
