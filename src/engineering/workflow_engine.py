@@ -259,8 +259,9 @@ def assess_workflow_readiness(workflow_id: str) -> dict[str, Any]:
         execution_adapters.resolve_execution_adapter(step["tool_id"], step["job_type"])
         for step in validated["steps"]
     ]
-    required_tool_ids = {step["tool_id"] for step in validated["steps"]}
-    for adapter in adapter_results:
+    required_tool_ids: set[str] = set()
+    for step, adapter in zip(validated["steps"], adapter_results):
+        required_tool_ids.add(adapter.get("runtime_tool_id", step["tool_id"]))
         required_tool_ids.update(adapter.get("runtime_tools", []))
     tool_results: list[dict[str, Any]] = []
     all_ready = True
@@ -344,11 +345,12 @@ def instantiate_workflow(
         classification = source_record["classification"]
 
     # Preflight every handler and runtime dependency before creating partial jobs.
-    required_tool_ids = {step["tool_id"] for step in ordered_steps}
+    required_tool_ids: set[str] = set()
     for step in ordered_steps:
         adapter = execution_adapters.resolve_execution_adapter(
             step["tool_id"], step["job_type"]
         )
+        required_tool_ids.add(adapter.get("runtime_tool_id", step["tool_id"]))
         required_tool_ids.update(adapter.get("runtime_tools", []))
     for tool_id in sorted(required_tool_ids):
         tool_registry.resolve_tool(tool_id)
