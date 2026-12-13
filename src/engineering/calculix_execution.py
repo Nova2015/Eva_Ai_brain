@@ -517,7 +517,7 @@ def run_calculix_job(
                 artifact_path,
                 source=f"engineering_generated:calculix_result:{staged_job['job_id']}",
                 owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-                classification="confidential",
+                classification=record["classification"],
                 content_sha256=artifact["sha256"],
                 content_size_bytes=artifact["size_bytes"],
             )
@@ -525,7 +525,7 @@ def run_calculix_job(
                 raise PermissionError("CalculiX result changed during governance registration")
             registered.append({
                 **artifact, "data_id": imported["data_id"],
-                "classification": "confidential",
+                "classification": record["classification"],
             })
         result = {
             "job_id": staged_job["job_id"], "status": "completed",
