@@ -436,18 +436,10 @@ def fail_job(
     return get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)  # type: ignore[return-value]
 
 
-def resolve_job_artifact_dir(
-    job_id: str, *, owner_id: str, workspace_id: str
-) -> Path:
-    """Resolve the trusted runner output folder for an owned job.
-
-    Layout: EVA_ENGINEERING_ARTIFACT_ROOT/<job_id>. The root is configured by
-    the server operator; clients cannot submit filesystem paths.
-    """
+def _resolve_configured_artifact_dir(job_id: str) -> Path:
+    """Resolve a job folder under the server-configured artifact root without DB access."""
     if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
         raise ValueError("invalid engineering job ID")
-    if get_job(job_id, owner_id=owner_id, workspace_id=workspace_id) is None:
-        raise KeyError(f"Engineering job not found: {job_id}")
     configured_root = os.getenv("EVA_ENGINEERING_ARTIFACT_ROOT", "").strip()
     if not configured_root:
         raise ValueError("EVA_ENGINEERING_ARTIFACT_ROOT is not configured")
@@ -467,6 +459,21 @@ def resolve_job_artifact_dir(
     if resolved.parent != root:
         raise PermissionError("Job artifact directory escapes the configured root")
     return resolved
+
+
+def resolve_job_artifact_dir(
+    job_id: str, *, owner_id: str, workspace_id: str
+) -> Path:
+    """Resolve the trusted runner output folder for an owned job.
+
+    Layout: EVA_ENGINEERING_ARTIFACT_ROOT/<job_id>. The root is configured by
+    the server operator; clients cannot submit filesystem paths.
+    """
+    if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
+        raise ValueError("invalid engineering job ID")
+    if get_job(job_id, owner_id=owner_id, workspace_id=workspace_id) is None:
+        raise KeyError(f"Engineering job not found: {job_id}")
+    return _resolve_configured_artifact_dir(job_id)
 
 
 def get_job(
