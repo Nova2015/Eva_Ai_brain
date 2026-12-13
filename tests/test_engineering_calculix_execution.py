@@ -636,11 +636,13 @@ def test_calculix_staging_tampering_does_not_consume_solver_approval(
         target = Path(staged["input_directory"]) / "model.inp"
         expected_error = "Staged CalculiX input changed"
         original = target.read_bytes()
+        target.chmod(0o600)
         target.write_bytes(original + b"** tampered\\n")
     else:
         target = Path(staged["job_directory"]) / "staged_job.json"
         expected_error = "manifest differs"
         original = target.read_bytes()
+        target.chmod(0o600)
         persisted = json.loads(original.decode("utf-8"))
         persisted["status"] = "tampered"
         target.write_text(json.dumps(persisted, sort_keys=True), encoding="utf-8")
@@ -654,6 +656,7 @@ def test_calculix_staging_tampering_does_not_consume_solver_approval(
 
     # Restore the exact staged artifact and prove preflight did not consume approval.
     target.write_bytes(original)
+    target.chmod(0o400)
     consumed = execution_policy.consume_execution_approval(
         approval["approval_id"], record["data_id"], tool_id="calculix",
         owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
