@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ _SAFE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,50}$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 _MAX_INPUT_BYTES = 256 * 1024 * 1024
 _MAX_OUTPUT_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_SOLVER_LOG_BYTES = 10 * 1024 * 1024
 _IMAGE_INSPECT_TIMEOUT = 15
 _CLEANUP_TIMEOUT = 15
 _DEFAULT_TIMEOUT = 1800
@@ -289,21 +291,6 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
     if not {".dat", ".frd", ".sta"}.issubset(by_suffix):
         raise ValueError("CalculiX must produce non-empty .dat, .frd and .sta result files")
     dat_path = output_dir / "model.dat"
-    completion_seen = False
-    try:
-        with dat_path.open("r", encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                if len(line) > 1024 * 1024:
-                    raise ValueError("CalculiX .dat contains an oversized line")
-                lowered = line.casefold()
-                if "job finished" in lowered:
-                    completion_seen = True
-                if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
-                    raise ValueError("CalculiX .dat result contains a fatal solver error")
-    except OSError as exc:
-        raise ValueError("CalculiX .dat result could not be read") from exc
-    if not completion_seen:
-        raise ValueError("CalculiX .dat result does not contain the successful completion marker")
     with (output_dir / "model.frd").open("rb") as stream:
         frd_head = stream.read(16).decode("ascii", errors="replace").lstrip()
     if not frd_head.startswith("1C"):
@@ -317,8 +304,54 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         "artifact_count": len(artifacts),
         "total_size_bytes": total_bytes,
         "artifacts": artifacts,
+    }
+
+
+def _validate_calculix_solver_log(log_path: Path) -> dict[str, Any]:
+    if log_path.is_symlink() or not log_path.is_file():
+        raise PermissionError("CalculiX solver log must be a regular non-symlink file")
+    size = log_path.stat().st_size
+    if size <= 0 or size > _MAX_SOLVER_LOG_BYTES:
+        raise ValueError("CalculiX solver log is empty or exceeds the 10 MiB limit")
+    content = log_path.read_text(encoding="utf-8", errors="replace")
+    if "job finished" not in content.casefold():
+        raise ValueError("CalculiX stdout does not contain the successful Job finished marker")
+    if re.search(r"\*+\s*(?:error|fatal)", content, re.IGNORECASE):
+        raise ValueError("CalculiX stdout contains a fatal solver error")
+    return {
+        "name": "solver.log", "path": str(log_path.resolve(strict=True)),
+        "size_bytes": size, "sha256": sha256_file(log_path),
         "completion_marker": "Job finished",
     }
+
+
+def _stop_calculix_container(
+    process: subprocess.Popen, docker: Path, cid_file: Path, reason: str,
+) -> None:
+    try:
+        process.kill()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    if cid_file.is_symlink() or not cid_file.is_file():
+        raise RuntimeError(f"CalculiX {reason}; container ID unavailable for cleanup")
+    container_id = cid_file.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        raise RuntimeError(f"CalculiX {reason}; Docker returned an invalid container ID")
+    try:
+        cleanup = subprocess.run(
+            [str(docker), "rm", "--force", container_id],
+            shell=False, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=_CLEANUP_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"CalculiX {reason}; container cleanup failed") from exc
+    if cleanup.returncode != 0:
+        raise RuntimeError(f"CalculiX {reason}; container cleanup failed")
 
 
 def run_calculix_job(
@@ -405,34 +438,68 @@ def run_calculix_job(
                  "timeout_seconds": timeout_seconds, "deck_sha256": record["sha256"]},
     )
     try:
-        process = subprocess.Popen(
-            argv, shell=False, cwd=str(job_root), stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        try:
-            return_code = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            process.kill()
-            process.wait(timeout=5)
-            if cid_file.is_symlink() or not cid_file.is_file():
-                raise RuntimeError("CalculiX timed out before a trusted container ID was recorded") from exc
-            container_id = cid_file.read_text(encoding="ascii").strip()
-            if not re.fullmatch(r"[0-9a-f]{64}", container_id):
-                raise RuntimeError("CalculiX timeout cleanup received an invalid container ID") from exc
-            cleanup = subprocess.run(
-                [str(docker), "rm", "--force", container_id],
-                shell=False, check=False, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=_CLEANUP_TIMEOUT,
+        log_path = job_root / "solver.log"
+        if log_path.exists() or log_path.is_symlink():
+            raise ValueError("CalculiX solver log path already exists")
+        with log_path.open("xb") as log_handle:
+            process = subprocess.Popen(
+                argv, shell=False, cwd=str(job_root), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
-            if cleanup.returncode != 0:
-                raise RuntimeError("CalculiX timed out and container cleanup failed") from exc
-            raise TimeoutError(f"CalculiX execution exceeded {timeout_seconds} seconds") from exc
+            log_limit_hit = threading.Event()
+            stream_errors: list[BaseException] = []
+
+            def pump_solver_output():
+                written = 0
+                try:
+                    while True:
+                        chunk = process.stdout.read(64 * 1024)
+                        if not chunk:
+                            break
+                        remaining = _MAX_SOLVER_LOG_BYTES - written
+                        if len(chunk) > remaining:
+                            if remaining > 0:
+                                log_handle.write(chunk[:remaining])
+                            log_limit_hit.set()
+                            try:
+                                process.kill()
+                            except OSError:
+                                pass
+                            break
+                        log_handle.write(chunk)
+                        written += len(chunk)
+                    log_handle.flush()
+                except BaseException as exc:
+                    stream_errors.append(exc)
+                finally:
+                    try:
+                        process.stdout.close()
+                    except OSError:
+                        pass
+
+            stream_thread = threading.Thread(target=pump_solver_output, daemon=True)
+            stream_thread.start()
+            try:
+                return_code = process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                _stop_calculix_container(process, docker, cid_file, "timed out")
+                stream_thread.join(timeout=5)
+                raise TimeoutError(f"CalculiX execution exceeded {timeout_seconds} seconds") from exc
+            stream_thread.join(timeout=5)
+            if stream_thread.is_alive():
+                _stop_calculix_container(process, docker, cid_file, "solver log capture did not finish")
+                raise RuntimeError("CalculiX solver log capture did not finish")
+            if log_limit_hit.is_set():
+                _stop_calculix_container(process, docker, cid_file, "solver log exceeded its size limit")
+                raise ValueError("CalculiX solver log exceeded the 10 MiB limit")
+            if stream_errors:
+                raise RuntimeError("CalculiX solver output capture failed") from stream_errors[0]
         if return_code != 0:
             raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
+        solver_log = _validate_calculix_solver_log(log_path)
         validated = _validate_calculix_outputs(output_dir, record["sha256"])
         registered = []
-        for artifact in validated["artifacts"]:
+        for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
             if sha256_file(artifact_path) != artifact["sha256"]:
                 raise PermissionError("CalculiX result changed before governance registration")
@@ -456,7 +523,7 @@ def run_calculix_job(
             "machine_started": False, "return_code": return_code,
             "deck_data_id": deck_data_id, "deck_sha256": record["sha256"],
             "validation": validation,
-            "outputs": {**validated, "artifacts": registered},
+            "outputs": {**validated, "completion_marker": solver_log["completion_marker"], "artifacts": registered},
         }
         record_governance_event(
             deck_data_id, "calculix_execution_completed",
