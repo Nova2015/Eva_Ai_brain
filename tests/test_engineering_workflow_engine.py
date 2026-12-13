@@ -129,7 +129,7 @@ def test_calculix_workflow_can_be_created_with_docker_without_host_ccx(tmp_path,
     )
     assert result["execution_performed"] is False
     assert result["jobs"][0]["tool_id"] == "calculix"
-    assert result["jobs"][0]["status"] == "queued"
+    assert result["jobs"][0]["status"] == "pending_approval"
 
 
 def test_workflow_instantiation_preflights_tools_before_creating_jobs(tmp_path, monkeypatch):
