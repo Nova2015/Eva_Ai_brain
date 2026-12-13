@@ -229,6 +229,28 @@ class CalculixMeshConversionRequest(BaseModel):
     approved: StrictBool
 
 
+class CalculixDeckPreparationApprovalRequest(BaseModel):
+    mesh_data_id: str
+    model_name: str
+    material_id: str
+    workspace_id: str
+    boundary_conditions: list[dict[str, Any]]
+    concentrated_loads: list[dict[str, Any]]
+    unit_system: str
+    approved: StrictBool
+
+
+class CalculixDeckPreparationRequest(BaseModel):
+    mesh_data_id: str
+    model_name: str
+    material_id: str
+    workspace_id: str
+    boundary_conditions: list[dict[str, Any]]
+    concentrated_loads: list[dict[str, Any]]
+    unit_system: str
+    approval_id: str
+
+
 class GmshStageRequest(BaseModel):
     script_data_id: str
     source_data_id: str
@@ -1318,6 +1340,63 @@ def engineering_convert_gmsh_mesh_to_calculix_deck(
         "ok": True,
         "input_deck": manifest,
         "solver_execution_performed": False,
+        "engineering_approval": "not_granted",
+    }
+
+
+
+
+@router.post("/fea/calculix/mesh-to-deck/approve")
+def engineering_approve_calculix_deck_preparation(
+    req: CalculixDeckPreparationApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        approval = calculix_mesh_converter.approve_calculix_deck_preparation(
+            mesh_data_id=req.mesh_data_id, model_name=req.model_name,
+            material_id=req.material_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+            boundary_conditions=req.boundary_conditions,
+            concentrated_loads=req.concentrated_loads,
+            unit_system=req.unit_system, approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed Gmsh mesh or approved material not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True, "approval": approval,
+        "deck_generated": False, "solver_execution_performed": False,
+    }
+
+
+@router.post("/fea/calculix/mesh-to-deck/prepare")
+def engineering_run_approved_calculix_deck_preparation(
+    req: CalculixDeckPreparationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        manifest = calculix_mesh_converter.run_approved_calculix_deck_preparation(
+            approval_id=req.approval_id, mesh_data_id=req.mesh_data_id,
+            model_name=req.model_name, material_id=req.material_id,
+            owner_id=actor_id, workspace_id=req.workspace_id, actor_id=actor_id,
+            boundary_conditions=req.boundary_conditions,
+            concentrated_loads=req.concentrated_loads,
+            unit_system=req.unit_system,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed Gmsh mesh or approved material not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {
+        "ok": True, "input_deck": manifest,
+        "deck_generated": True, "solver_execution_performed": False,
         "engineering_approval": "not_granted",
     }
 
