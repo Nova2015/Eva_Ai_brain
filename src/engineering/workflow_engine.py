@@ -6,6 +6,7 @@ validated, or enabled. Instantiation is blocked until every required tool is app
 from __future__ import annotations
 
 import copy
+import re
 import uuid
 from typing import Any, Optional
 
@@ -353,3 +354,105 @@ def instantiate_workflow(
         "jobs": created_jobs,
         "execution_performed": False,
     }
+
+def get_workflow_run_status(
+    workflow_id: str,
+    workflow_run_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+) -> dict[str, Any]:
+    """Return a read-only, scope-bound status and artifact summary for one run."""
+    if not isinstance(workflow_run_id, str) or not re.fullmatch(
+        r"EVA-WORKFLOW-[A-F0-9]{32}", workflow_run_id
+    ):
+        raise ValueError("invalid workflow run ID")
+    validated = validate_workflow(workflow_id)
+    jobs = job_manager.list_workflow_jobs(
+        workflow_run_id, owner_id=owner_id, workspace_id=workspace_id
+    )
+    if not jobs:
+        raise KeyError(f"Workflow run not found: {workflow_run_id}")
+
+    expected = {step["step_id"]: step for step in validated["steps"]}
+    by_step: dict[str, dict[str, Any]] = {}
+    for job in jobs:
+        step_id = job.get("step_id")
+        if step_id not in expected or step_id in by_step:
+            raise ValueError("Workflow run contains an unknown or duplicate step")
+        step = expected[step_id]
+        if (
+            job.get("tool_id") != step["tool_id"]
+            or job.get("job_type") != step["job_type"]
+            or job.get("depends_on") != step["depends_on"]
+        ):
+            raise ValueError("Workflow run job metadata does not match its validated template")
+        by_step[step_id] = job
+
+    missing_steps = [step_id for step_id in expected if step_id not in by_step]
+    step_results: list[dict[str, Any]] = []
+    for step in validated["steps"]:
+        job = by_step.get(step["step_id"])
+        if job is None:
+            step_results.append({
+                "step_id": step["step_id"],
+                "tool_id": step["tool_id"],
+                "status": "not_created",
+                "depends_on": list(step["depends_on"]),
+                "artifacts": [],
+            })
+            continue
+        manifest = job.get("output_manifest") or {}
+        artifacts = [
+            {
+                "name": artifact["name"],
+                "sha256": artifact["sha256"],
+                "data_id": artifact.get("data_id"),
+                "classification": artifact.get("classification"),
+            }
+            for artifact in manifest.get("artifacts", [])
+            if isinstance(artifact, dict)
+            and isinstance(artifact.get("name"), str)
+            and isinstance(artifact.get("sha256"), str)
+        ]
+        step_results.append({
+            "step_id": step["step_id"],
+            "job_id": job["job_id"],
+            "tool_id": job["tool_id"],
+            "job_type": job["job_type"],
+            "status": job["status"],
+            "depends_on": list(step["depends_on"]),
+            "approval_required": job["approval_required"],
+            "approved_by": job.get("approved_by"),
+            "artifacts": artifacts,
+        })
+
+    statuses = [step["status"] for step in step_results]
+    if missing_steps:
+        run_status = "incomplete"
+    elif "failed" in statuses:
+        run_status = "failed"
+    elif "pending_approval" in statuses:
+        run_status = "awaiting_approval"
+    elif "running" in statuses:
+        run_status = "running"
+    elif all(status == "succeeded" for status in statuses):
+        run_status = "succeeded"
+    else:
+        blocked = any(
+            step["status"] == "queued"
+            and any(by_step.get(dep, {}).get("status") != "succeeded" for dep in step["depends_on"])
+            for step in step_results
+        )
+        run_status = "blocked" if blocked else "queued"
+
+    return {
+        "workflow_id": workflow_id,
+        "workflow_run_id": workflow_run_id,
+        "status": run_status,
+        "steps": step_results,
+        "missing_steps": missing_steps,
+        "execution_performed": False,
+        "machine_started": False,
+    }
+
