@@ -1894,33 +1894,82 @@ def run_gmsh_job(
         # The hardened Gmsh container runs as UID/GID 1000. Keep the job
         # private and grant write access only to its output bind mount.
         output_dir.chmod(0o777)
-        process = subprocess.Popen(
-            argv, shell=False, cwd=str(job_root),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        try:
-            return_code = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-            if cid_file.is_file() and not cid_file.is_symlink():
-                container_id = cid_file.read_text(encoding="ascii").strip()
-                if re.fullmatch(r"[0-9a-f]{64}", container_id):
-                    cleanup = subprocess.run(
-                        [str(docker), "rm", "--force", container_id],
-                        shell=False, check=False, stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
-                    )
-                    if cleanup.returncode != 0:
-                        raise RuntimeError("Gmsh timed out and Docker container cleanup failed")
+        stdout_path = job_root / "gmsh.stdout.log"
+        stderr_path = job_root / "gmsh.stderr.log"
+        output_limit_hit = threading.Event()
+        capture_errors: list[BaseException] = []
+        with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
+            process = subprocess.Popen(
+                argv, shell=False, cwd=str(job_root),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+            readers = [
+                threading.Thread(
+                    target=_pump_limited_stream,
+                    args=(stream, handle, _MAX_GMSH_GEOMETRY_LOG_BYTES,
+                          output_limit_hit, capture_errors),
+                    daemon=True,
+                )
+                for stream, handle in (
+                    (process.stdout, stdout_handle),
+                    (process.stderr, stderr_handle),
+                )
+            ]
+            for reader in readers:
+                reader.start()
+
+            timed_out = False
+            deadline = time.monotonic() + timeout_seconds
+            while process.poll() is None:
+                if output_limit_hit.is_set() or capture_errors:
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                output_limit_hit.wait(_GMSH_POLL_SECONDS)
+
+            if timed_out or output_limit_hit.is_set() or capture_errors:
+                _stop_runner_process(process)
+
+            join_deadline = time.monotonic() + _GMSH_STREAM_JOIN_SECONDS
+            for reader in readers:
+                reader.join(timeout=max(0.0, join_deadline - time.monotonic()))
+
+            streams_open = any(reader.is_alive() for reader in readers)
+            if timed_out or output_limit_hit.is_set() or capture_errors or streams_open:
+                _stop_runner_process(process)
+                if cid_file.is_file() and not cid_file.is_symlink():
+                    container_id = cid_file.read_text(encoding="ascii").strip()
+                    if re.fullmatch(r"[0-9a-f]{64}", container_id):
+                        cleanup = subprocess.run(
+                            [str(docker), "rm", "--force", container_id],
+                            shell=False, check=False, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
+                        )
+                        if cleanup.returncode != 0:
+                            raise RuntimeError("Gmsh runner stopped and Docker container cleanup failed")
+                    else:
+                        raise RuntimeError("Gmsh runner stopped; Docker returned an invalid container ID")
                 else:
-                    raise RuntimeError("Gmsh timed out; Docker returned an invalid container ID")
-            else:
-                raise RuntimeError("Gmsh timed out before a container ID was recorded; cleanup requires review")
-            raise TimeoutError(f"Gmsh execution exceeded {timeout_seconds} seconds")
+                    raise RuntimeError("Gmsh runner stopped before a container ID was recorded; cleanup requires review")
+                if timed_out:
+                    raise TimeoutError(f"Gmsh execution exceeded {timeout_seconds} seconds")
+                if output_limit_hit.is_set():
+                    raise RuntimeError("Gmsh stdout or stderr exceeded the 10 MiB log limit")
+                if capture_errors:
+                    raise RuntimeError("Gmsh stdout/stderr capture failed") from capture_errors[0]
+                raise RuntimeError("Gmsh stdout/stderr streams did not close after runner exit")
+
+            return_code = process.returncode
+
         if return_code != 0:
-            raise RuntimeError(f"Gmsh Docker runner exited with code {return_code}")
+            stderr_tail = stderr_path.read_bytes()[-4096:].decode("utf-8", errors="replace").strip()
+            diagnostic = f"; stderr tail: {stderr_tail}" if stderr_tail else ""
+            raise RuntimeError(
+                f"Gmsh Docker runner exited with code {return_code}{diagnostic}"
+            )
         validated = validate_gmsh_output(output_dir, staged_job["output_filename"])
         source_record = get_record(staged_job["source_data_id"])
         if (
