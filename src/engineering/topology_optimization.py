@@ -520,9 +520,9 @@ def run_governed_topology_optimization(
     registered_data_id = None
     try:
         result_path = result_dir / "topology_result.json"
-        with result_path.open("x", encoding="utf-8", newline="\\n") as handle:
+        with result_path.open("x", encoding="utf-8", newline="\n") as handle:
             json.dump(result, handle, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            handle.write("\\n")
+            handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
         result_path.chmod(0o400)
