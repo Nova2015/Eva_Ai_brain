@@ -136,6 +136,23 @@ def test_calculix_identity_is_bound_to_job_deck_and_pinned_image(governed_deck):
         calculix_execution.build_calculix_execution_identity(staged, "latest")
 
 
+def test_calculix_execution_identity_binds_every_approved_scope_field(governed_deck):
+    staged = _stage(governed_deck)
+    baseline = calculix_execution.build_calculix_execution_identity(staged, _IMAGE)
+    for field, replacement in (
+        ("job_id", "calculix-" + "2" * 32),
+        ("deck_data_id", "different-data-id"),
+        ("deck_sha256", "b" * 64),
+        ("owner_id", "different-owner"),
+        ("workspace_id", "different-workspace"),
+    ):
+        altered = dict(staged)
+        altered[field] = replacement
+        assert calculix_execution.build_calculix_execution_identity(
+            altered, _IMAGE
+        ) != baseline, field
+
+
 def test_calculix_docker_argv_is_offline_hardened_and_shell_free(tmp_path):
     docker = tmp_path / "docker"
     docker.write_text("stub", encoding="utf-8")
