@@ -327,11 +327,11 @@ def complete_runner_job(
             "confidential": "confidential",
             "sensitive": "restricted",
             "restricted": "restricted",
-    }.get(job["classification"])
-    if governance_classification is None:
-        raise ValueError("Job classification cannot be mapped to Data Governance")
-    artifact_root = Path(verify_dir)
-    for artifact in completed_manifest["artifacts"]:
+        }.get(job["classification"])
+        if governance_classification is None:
+            raise ValueError("Job classification cannot be mapped to Data Governance")
+        artifact_root = Path(verify_dir)
+        for artifact in completed_manifest["artifacts"]:
             artifact_path = artifact_root / artifact["name"]
             digest = artifact["sha256"]
             size_bytes = artifact_path.stat().st_size
@@ -345,7 +345,7 @@ def complete_runner_job(
                 content_sha256=digest,
                 content_size_bytes=size_bytes,
             )
-            # Detect a file changed between SHA verification and governance registration.
+            # Detect a file changed during Data Governance registration.
             if job_manager._hash_regular_file(artifact_path) != digest:
                 raise ValueError(
                     f"Artifact changed during Data Governance registration: {artifact['name']}"
