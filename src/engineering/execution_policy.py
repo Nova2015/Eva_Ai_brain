@@ -1891,6 +1891,9 @@ def run_gmsh_job(
 
     process = None
     try:
+        # The hardened Gmsh container runs as UID/GID 1000. Keep the job
+        # private and grant write access only to its output bind mount.
+        output_dir.chmod(0o777)
         process = subprocess.Popen(
             argv, shell=False, cwd=str(job_root),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1989,7 +1992,9 @@ def run_gmsh_job(
             details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
         )
         raise
-
+    finally:
+        # Re-lock the output bind mount after success or any failure.
+        output_dir.chmod(0o700)
 
 
 _MAX_GMSH_GEOMETRY_LOG_BYTES = 10 * 1024 * 1024
