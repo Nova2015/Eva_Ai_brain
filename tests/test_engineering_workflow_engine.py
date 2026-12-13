@@ -16,7 +16,7 @@ def _enable_freecad(tmp_path, monkeypatch):
     )
 
 
-def test_all_six_engineering_workflow_templates_are_valid_dags():
+def test_all_twelve_engineering_workflow_templates_are_valid_dags():
     templates = workflow_engine.list_workflows()
     assert len(templates) == 12
     expected = {
