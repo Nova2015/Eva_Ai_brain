@@ -79,7 +79,7 @@ def _install_fake_docker(tmp_path, monkeypatch, image=_IMAGE):
 
 def _write_valid_outputs(output_dir):
     (output_dir / "model.dat").write_text(
-        "EVA CalculiX fixture\nJob finished\n", encoding="utf-8"
+        "EVA CalculiX analysis results\n", encoding="utf-8"
     )
     (output_dir / "model.frd").write_text("1C\n", encoding="ascii")
     (output_dir / "model.sta").write_text("STEP INCREMENT ATTEMPT COMPLETED\n", encoding="ascii")
