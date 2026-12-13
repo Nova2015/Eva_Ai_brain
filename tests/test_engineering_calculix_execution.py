@@ -771,6 +771,8 @@ def test_calculix_log_overflow_kills_container_and_locks_output_directory(
 
     monkeypatch.setattr(calculix_execution.subprocess, "run", fake_run)
 
+    process_instances = []
+
     class NoisyProcess:
         def __init__(self, argv, **kwargs):
             self.stdout = io.BytesIO(b"x" * 4096)
@@ -779,6 +781,7 @@ def test_calculix_log_overflow_kills_container_and_locks_output_directory(
             ))
             cid_file.write_text("e" * 64, encoding="ascii")
             self.killed = False
+            process_instances.append(self)
 
         def wait(self, timeout):
             return 0
@@ -786,8 +789,7 @@ def test_calculix_log_overflow_kills_container_and_locks_output_directory(
         def kill(self):
             self.killed = True
 
-    process = NoisyProcess
-    monkeypatch.setattr(calculix_execution.subprocess, "Popen", process)
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", NoisyProcess)
 
     with pytest.raises(ValueError, match="solver log exceeded the 10 MiB limit"):
         calculix_execution.run_calculix_job(
@@ -798,5 +800,6 @@ def test_calculix_log_overflow_kills_container_and_locks_output_directory(
 
     log_path = Path(staged["job_directory"]) / "solver.log"
     assert log_path.stat().st_size <= 32
+    assert len(process_instances) == 1 and process_instances[0].killed
     assert any(call[1:3] == ["rm", "--force"] for call in docker_calls)
     assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
