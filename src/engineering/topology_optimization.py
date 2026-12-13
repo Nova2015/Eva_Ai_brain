@@ -431,11 +431,16 @@ def run_governed_topology_optimization(
     path = Path(record["file_path"])
     if path.is_symlink() or not path.is_file():
         raise PermissionError("Governed topology request must be a regular non-symlink file")
-    if sha256_file(path) != record.get("sha256"):
+    try:
+        request_bytes = path.read_bytes()
+    except OSError as exc:
+        raise ValueError("Governed topology request could not be read") from exc
+    import hashlib
+    if hashlib.sha256(request_bytes).hexdigest() != record.get("sha256"):
         raise ValueError("Governed topology request SHA-256 changed")
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        payload = json.loads(request_bytes.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("Governed topology request must contain valid UTF-8 JSON") from exc
     if not isinstance(payload, dict):
         raise ValueError("Governed topology request must be a JSON object")
