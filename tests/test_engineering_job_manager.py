@@ -66,6 +66,12 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
         actor_id="worker-1",
     )
     assert claimed["job"]["status"] == "running"
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    artifact_dir = tmp_path / "artifacts"
+    artifact_dir.mkdir()
+    artifact = artifact_dir / "model.step"
+    artifact.write_bytes(b"verified model output")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     completed = runner_leases.complete_runner_job(
         job["job_id"],
         owner_id="owner-1",
@@ -75,12 +81,14 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
         lease_token=claimed["lease_token"],
         actor_id="worker-1",
         output_manifest={
-            "artifacts": [{"name": "model.step", "sha256": "a" * 64}],
+            "artifacts": [{"name": "model.step", "sha256": digest}],
             "results": {"result": "model_updated"},
         },
+        verify_dir=artifact_dir,
     )
     assert completed["status"] == "succeeded"
     assert completed["output_manifest"]["results"]["result"] == "model_updated"
+    assert completed["output_manifest"]["artifacts"][0]["data_id"].startswith("EVA-DATA-")
 
 
 def test_job_is_bound_to_selected_machine_no_automatic_failover(tmp_path, monkeypatch):
