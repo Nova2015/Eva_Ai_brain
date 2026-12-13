@@ -264,3 +264,161 @@ def build_calculix_deck_from_gmsh_mesh(
     manifest["source_mesh_element_count"] = parsed["element_count"]
     manifest["unit_system"] = "mm-N-MPa"
     return manifest
+
+
+
+def _deck_preparation_request_hash(args: dict[str, Any]) -> tuple[str, str]:
+    import hashlib
+    import json
+
+    allowed = {
+        "mesh_data_id", "model_name", "material_id", "owner_id", "workspace_id",
+        "actor_id", "boundary_conditions", "concentrated_loads", "unit_system",
+    }
+    if set(args) != allowed:
+        raise ValueError("CalculiX deck preparation request has unsupported or missing fields")
+    if args["actor_id"] != args["owner_id"]:
+        raise PermissionError("Only the authenticated mesh owner may prepare the deck")
+    if args["unit_system"] != "mm":
+        raise ValueError("Mesh unit_system must be explicitly confirmed as 'mm'")
+    record = get_record(args["mesh_data_id"])
+    if record is None:
+        raise KeyError("Governed Gmsh mesh was not found")
+    if record.get("owner_id") != args["owner_id"] or record.get("workspace_id") != args["workspace_id"]:
+        raise PermissionError("Gmsh mesh is outside the requested owner/workspace scope")
+    if not authorize_data_action(
+        args["mesh_data_id"], actor_id=args["actor_id"],
+        workspace_id=args["workspace_id"], action="read",
+    ):
+        raise PermissionError("Read permission is required for governed Gmsh mesh deck preparation")
+    mesh_path = Path(record["file_path"])
+    if mesh_path.is_symlink() or not mesh_path.is_file():
+        raise PermissionError("Governed Gmsh mesh must be a regular non-symlink file")
+    if sha256_file(mesh_path) != record.get("sha256"):
+        raise PermissionError("Governed Gmsh mesh SHA-256 changed after registration")
+    canonical = json.dumps(args, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return record["sha256"], hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def approve_calculix_deck_preparation(
+    *, mesh_data_id: str, model_name: str, material_id: str,
+    owner_id: str, workspace_id: str, actor_id: str,
+    boundary_conditions: list[dict[str, Any]],
+    concentrated_loads: list[dict[str, Any]], unit_system: str,
+    approved: bool,
+) -> dict[str, str]:
+    """Grant one-use approval to create a deck from a read-authorized mesh."""
+    import uuid
+    from . import execution_policy
+    from ..data_governance import record_governance_event
+
+    if approved is not True:
+        raise PermissionError("Separate explicit approval is required for CalculiX deck preparation")
+    args = {
+        "mesh_data_id": mesh_data_id, "model_name": model_name, "material_id": material_id,
+        "owner_id": owner_id, "workspace_id": workspace_id, "actor_id": actor_id,
+        "boundary_conditions": boundary_conditions, "concentrated_loads": concentrated_loads,
+        "unit_system": unit_system,
+    }
+    mesh_sha, args_hash = _deck_preparation_request_hash(args)
+    identity = "eva-calculix-deck-preparation-v1:" + mesh_sha + ":" + args_hash
+    approval_id = "EVA-DECK-PREP-" + uuid.uuid4().hex.upper()
+    with execution_policy._connect() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS calculix_deck_preparation_approvals (
+            approval_id TEXT PRIMARY KEY, mesh_data_id TEXT NOT NULL,
+            mesh_sha256 TEXT NOT NULL, request_sha256 TEXT NOT NULL,
+            execution_identity TEXT NOT NULL, owner_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL, approved_by TEXT NOT NULL,
+            consumed_at TEXT, revoked_at TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute(
+            """INSERT INTO calculix_deck_preparation_approvals
+               (approval_id, mesh_data_id, mesh_sha256, request_sha256,
+                execution_identity, owner_id, workspace_id, approved_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (approval_id, mesh_data_id, mesh_sha, args_hash, identity,
+             owner_id, workspace_id, actor_id),
+        )
+        conn.commit()
+    record_governance_event(
+        mesh_data_id, "calculix_deck_preparation_approval_granted",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "mesh_sha256": mesh_sha,
+                 "request_sha256": args_hash, "execution_identity": identity},
+    )
+    return {
+        "approval_id": approval_id, "mesh_data_id": mesh_data_id,
+        "mesh_sha256": mesh_sha, "request_sha256": args_hash,
+        "status": "approved_once",
+    }
+
+
+def run_approved_calculix_deck_preparation(
+    *, approval_id: str, mesh_data_id: str, model_name: str, material_id: str,
+    owner_id: str, workspace_id: str, actor_id: str,
+    boundary_conditions: list[dict[str, Any]],
+    concentrated_loads: list[dict[str, Any]], unit_system: str,
+) -> dict[str, Any]:
+    """Consume one-use deck-preparation approval; never launch CalculiX."""
+    from . import execution_policy
+    from ..data_governance import record_governance_event
+
+    args = {
+        "mesh_data_id": mesh_data_id, "model_name": model_name, "material_id": material_id,
+        "owner_id": owner_id, "workspace_id": workspace_id, "actor_id": actor_id,
+        "boundary_conditions": boundary_conditions, "concentrated_loads": concentrated_loads,
+        "unit_system": unit_system,
+    }
+    mesh_sha, args_hash = _deck_preparation_request_hash(args)
+    identity = "eva-calculix-deck-preparation-v1:" + mesh_sha + ":" + args_hash
+    with execution_policy._connect() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS calculix_deck_preparation_approvals (
+            approval_id TEXT PRIMARY KEY, mesh_data_id TEXT NOT NULL,
+            mesh_sha256 TEXT NOT NULL, request_sha256 TEXT NOT NULL,
+            execution_identity TEXT NOT NULL, owner_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL, approved_by TEXT NOT NULL,
+            consumed_at TEXT, revoked_at TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM calculix_deck_preparation_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        if row is None:
+            raise PermissionError("CalculiX deck preparation approval was not found")
+        if row["revoked_at"] is not None or row["consumed_at"] is not None:
+            raise PermissionError("CalculiX deck preparation approval is revoked or already consumed")
+        if (
+            row["mesh_data_id"] != mesh_data_id or row["mesh_sha256"] != mesh_sha
+            or row["request_sha256"] != args_hash or row["execution_identity"] != identity
+            or row["owner_id"] != owner_id or row["workspace_id"] != workspace_id
+            or row["approved_by"] != actor_id
+        ):
+            raise PermissionError("CalculiX deck preparation approval scope or identity differs")
+        changed = conn.execute(
+            """UPDATE calculix_deck_preparation_approvals SET consumed_at=CURRENT_TIMESTAMP
+               WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+            (approval_id,),
+        ).rowcount
+        if changed != 1:
+            raise PermissionError("CalculiX deck preparation approval was concurrently consumed")
+        conn.commit()
+    manifest = build_calculix_deck_from_gmsh_mesh(
+        mesh_data_id=mesh_data_id, model_name=model_name, material_id=material_id,
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        boundary_conditions=boundary_conditions, concentrated_loads=concentrated_loads,
+        unit_system=unit_system, approved=True, _required_action="read",
+    )
+    record_governance_event(
+        mesh_data_id, "calculix_deck_prepared_from_governed_mesh",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "deck_data_id": manifest["deck_data_id"],
+                 "deck_sha256": manifest["sha256"], "element_type": manifest["element_type"]},
+    )
+    manifest["deck_preparation_approval_id"] = approval_id
+    manifest["deck_preparation_approval_verified"] = True
+    manifest["solver_execution_performed"] = False
+    manifest["engineering_approval"] = "not_granted"
+    return manifest
