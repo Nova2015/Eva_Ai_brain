@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feat/topology-optimization-engine
+      - feat/topology-optimization-3d-hex8
   pull_request:
     branches:
       - main
@@ -37,6 +38,7 @@ jobs:
           src/engineering/routes.py
           src/engineering/runner_leases.py
           src/engineering/topology_optimization.py
+          src/engineering/topology_optimization_3d.py
           src/engineering/topology_routes.py
           src/engineering/workflow_engine.py
       - name: Build real CalculiX 2.21 test image
@@ -76,6 +78,8 @@ jobs:
         run: python -m pytest -q -rs tests/test_engineering_job_manager.py
       - name: Test local 2D topology optimization
         run: python -m pytest -q -rs tests/test_engineering_topology_optimization.py
+      - name: Test local 3D HEX8 topology optimization
+        run: python -m pytest -q -rs tests/test_engineering_topology_optimization_3d.py
       - name: Run remaining engineering regression suite
         run: >-
           python -m pytest -q -rs
