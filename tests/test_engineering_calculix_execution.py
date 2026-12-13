@@ -323,6 +323,7 @@ def test_calculix_workflow_adapter_is_executable_but_never_machine_start():
         assert adapter["approval_model"] == "one_use_artifact_hash_and_pinned_image_identity"
         assert adapter["launch_allowed"] is False
         assert adapter["machine_start_allowed"] is False
+        assert adapter["runtime_tools"] == ["docker"]
 
 
 def test_calculix_execution_api_requires_authentication(governed_deck):
