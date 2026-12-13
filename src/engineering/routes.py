@@ -587,6 +587,26 @@ def engineering_workflow_readiness(
     return {"ok": True, "readiness": result}
 
 
+@router.get("/workflows/runs/{workflow_run_id}")
+def engineering_workflow_run_status(
+    workflow_run_id: str,
+    workflow_id: str,
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = workflow_engine.get_workflow_run_status(
+            workflow_id, workflow_run_id,
+            owner_id=actor_id, workspace_id=workspace_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering workflow run not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "workflow_run": result}
+
+
 @router.post("/workflows/{workflow_id}/instantiate")
 def engineering_instantiate_workflow(
     workflow_id: str,
