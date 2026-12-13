@@ -51,6 +51,7 @@ def _require_actor(actor_id: str) -> None:
 _SAFE_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _JOB_ID = re.compile(r"^EVA-JOB-[A-F0-9]{32}$")
+_WORKFLOW_RUN_ID = re.compile(r"^EVA-WORKFLOW-[A-F0-9]{32}$")
 _MAX_MANIFEST_BYTES = 64 * 1024
 
 
@@ -505,7 +506,7 @@ def list_workflow_jobs(
     workflow_run_id: str, *, owner_id: str, workspace_id: str
 ) -> list[dict[str, Any]]:
     """List only jobs belonging to one workflow run in the authenticated scope."""
-    if not isinstance(workflow_run_id, str) or not workflow_run_id.startswith("EVA-WORKFLOW-"):
+    if not isinstance(workflow_run_id, str) or not _WORKFLOW_RUN_ID.fullmatch(workflow_run_id):
         raise ValueError("invalid workflow run ID")
     if not isinstance(owner_id, str) or not owner_id.strip():
         raise ValueError("owner_id is required")
