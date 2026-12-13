@@ -311,7 +311,7 @@ def test_deck_preparation_api_requires_auth_and_keeps_solver_unapproved(
     _, mesh_record = _governed_mesh(tmp_path, monkeypatch)
     args = _convert_args(mesh_record, material["material_id"])
     app = FastAPI()
-    app.include_router(router, prefix="/engineering")
+    app.include_router(router)
     app.dependency_overrides[get_user_id] = lambda: "owner-1"
     with TestClient(app) as client:
         approved = client.post("/engineering/fea/calculix/mesh-to-deck/approve", json={
@@ -334,7 +334,7 @@ def test_deck_preparation_api_rejects_missing_authentication():
     from src.engineering.routes import router
 
     app = FastAPI()
-    app.include_router(router, prefix="/engineering")
+    app.include_router(router)
     with TestClient(app) as client:
         response = client.post("/engineering/fea/calculix/mesh-to-deck/approve", json={
             "mesh_data_id": "missing", "model_name": "Model",
