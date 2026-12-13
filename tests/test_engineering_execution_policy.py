@@ -478,6 +478,63 @@ def test_gmsh_runner_rejects_staged_input_tampering_without_consuming_approval(
     assert consumed["status"] == "consumed"
 
 
+def test_gmsh_runner_rejects_changed_governed_step_before_approval_consumption(
+    governed_macro, tmp_path, monkeypatch
+):
+    _, script_record = governed_macro
+    source_record = _register_gmsh_source_step(tmp_path)
+    image = "registry.example/eva-gmsh@sha256:" + "b" * 64
+    job_root = tmp_path / "gmsh-source-tamper"
+    input_dir, output_dir = job_root / "input", job_root / "output"
+    input_dir.mkdir(parents=True)
+    output_dir.mkdir()
+    source = input_dir / "source.step"
+    geo = input_dir / "job.geo"
+    source.write_bytes(b"fixture STEP")
+    geo.write_text("original reviewed script", encoding="utf-8")
+    staged = {
+        "job_id": "gmsh-source-tamper", "script_data_id": script_record["data_id"],
+        "source_data_id": source_record["data_id"], "job_directory": str(job_root),
+        "input_directory": str(input_dir), "output_directory": str(output_dir),
+        "input_filename": "job.geo", "output_filename": "mesh.msh",
+        "staged_geo_sha256": hashlib.sha256(geo.read_bytes()).hexdigest(),
+        "staged_step_sha256": source_record["sha256"],
+    }
+    identity = execution_policy.build_gmsh_execution_identity(staged, image)
+    approval = execution_policy.approve_execution(
+        script_record["data_id"], tool_id="gmsh", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+        execution_identity=identity,
+    )
+    source_record_path = Path(source_record["file_path"])
+    source_record_path.write_bytes(b"changed governed STEP")
+    docker = tmp_path / "docker"
+    docker.write_text("docker cli placeholder", encoding="utf-8")
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id: {"executable_path": str(docker.resolve())},
+    )
+    monkeypatch.setattr(
+        execution_policy.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout=(image if args[0][-1] == "{{.Id}}" else '["' + image + '"]'),
+            stderr="",
+        ),
+    )
+    with pytest.raises(PermissionError, match="source STEP Data ID"):
+        execution_policy.run_gmsh_job(
+            staged, image_digest=image, approval_id=approval["approval_id"],
+            script_data_id=script_record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+    consumed = execution_policy.consume_execution_approval(
+        approval["approval_id"], script_record["data_id"], tool_id="gmsh",
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        execution_identity=identity,
+    )
+    assert consumed["status"] == "consumed"
+
+
 def test_gmsh_output_validator_accepts_ascii_msh22_and_returns_hash(tmp_path):
     mesh = tmp_path / "mesh.msh"
     mesh.write_text(
