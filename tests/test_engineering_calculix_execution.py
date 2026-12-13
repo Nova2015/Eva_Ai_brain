@@ -621,3 +621,42 @@ def test_calculix_execute_permission_api_rejects_missing_authentication():
         })
     assert response.status_code == 401
 
+
+
+@pytest.mark.parametrize("tamper_kind", ["staged_input", "persisted_manifest"])
+def test_calculix_staging_tampering_does_not_consume_solver_approval(
+    governed_deck, tmp_path, monkeypatch, tamper_kind,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+
+    if tamper_kind == "staged_input":
+        target = Path(staged["input_directory"]) / "model.inp"
+        expected_error = "Staged CalculiX input changed"
+        original = target.read_bytes()
+        target.write_bytes(original + b"** tampered\\n")
+    else:
+        target = Path(staged["job_directory"]) / "staged_job.json"
+        expected_error = "manifest differs"
+        original = target.read_bytes()
+        persisted = json.loads(original.decode("utf-8"))
+        persisted["status"] = "tampered"
+        target.write_text(json.dumps(persisted, sort_keys=True), encoding="utf-8")
+
+    with pytest.raises(PermissionError, match=expected_error):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+    # Restore the exact staged artifact and prove preflight did not consume approval.
+    target.write_bytes(original)
+    consumed = execution_policy.consume_execution_approval(
+        approval["approval_id"], record["data_id"], tool_id="calculix",
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        execution_identity=calculix_execution.build_calculix_execution_identity(staged, _IMAGE),
+    )
+    assert consumed["status"] == "consumed"
