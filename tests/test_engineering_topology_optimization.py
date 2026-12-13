@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from src.engineering.topology_optimization import optimize_topology_2d
+from src.engineering.topology_optimization import _optimize_topology_2d
 
 
 def _case(**overrides):
@@ -34,7 +34,7 @@ def _case(**overrides):
 
 
 def test_optimizer_returns_converged_q4_plane_stress_result():
-    result = optimize_topology_2d(**_case())
+    result = _optimize_topology_2d(**_case())
     assert result["status"] == "converged"
     assert result["method"] == "SIMP"
     assert result["element_type"] == "Q4"
@@ -48,7 +48,7 @@ def test_optimizer_returns_converged_q4_plane_stress_result():
 
 
 def test_density_grid_shape_and_bounds():
-    result = optimize_topology_2d(**_case())
+    result = _optimize_topology_2d(**_case())
     density = np.asarray(result["density_grid_bottom_to_top"])
     assert density.shape == (3, 8)
     assert np.all(density >= 0.001)
@@ -56,7 +56,7 @@ def test_density_grid_shape_and_bounds():
 
 
 def test_result_reports_no_external_execution_or_export():
-    result = optimize_topology_2d(**_case())
+    result = _optimize_topology_2d(**_case())
     assert result["approval"]["approval_token_verified"] is False
     assert result["external_solver_invoked"] is False
     assert result["solver_execution_performed"] is False
@@ -65,7 +65,7 @@ def test_result_reports_no_external_execution_or_export():
 
 
 def test_result_reports_caller_approval_and_owner():
-    result = optimize_topology_2d(**_case())
+    result = _optimize_topology_2d(**_case())
     assert result["approval"] == {
         "approved": True,
         "owner_id": "owner-1",
@@ -76,12 +76,12 @@ def test_result_reports_caller_approval_and_owner():
 
 def test_rejects_missing_explicit_approval():
     with pytest.raises(PermissionError, match="Explicit caller approval"):
-        optimize_topology_2d(**_case(approved=False))
+        _optimize_topology_2d(**_case(approved=False))
 
 
 def test_rejects_actor_different_from_owner():
     with pytest.raises(PermissionError, match="data owner"):
-        optimize_topology_2d(**_case(actor_id="other-user"))
+        _optimize_topology_2d(**_case(actor_id="other-user"))
 
 
 @pytest.mark.parametrize("field,value", [
@@ -92,7 +92,7 @@ def test_rejects_actor_different_from_owner():
 ])
 def test_rejects_invalid_mesh_dimensions(field, value):
     with pytest.raises((TypeError, ValueError)):
-        optimize_topology_2d(**_case(**{field: value}))
+        _optimize_topology_2d(**_case(**{field: value}))
 
 
 @pytest.mark.parametrize("field,value", [
@@ -103,79 +103,79 @@ def test_rejects_invalid_mesh_dimensions(field, value):
 ])
 def test_rejects_invalid_geometry_or_material(field, value):
     with pytest.raises((TypeError, ValueError)):
-        optimize_topology_2d(**_case(**{field: value}))
+        _optimize_topology_2d(**_case(**{field: value}))
 
 
 @pytest.mark.parametrize("value", [-0.1, 0.0, 1.0, 1.1])
 def test_rejects_invalid_volume_fraction(value):
     with pytest.raises(ValueError, match="volume_fraction"):
-        optimize_topology_2d(**_case(volume_fraction=value))
+        _optimize_topology_2d(**_case(volume_fraction=value))
 
 
 def test_accepts_valid_volume_fraction_of_half():
-    result = optimize_topology_2d(**_case(volume_fraction=0.5))
+    result = _optimize_topology_2d(**_case(volume_fraction=0.5))
     assert result["volume_fraction_target"] == pytest.approx(0.5)
     assert result["volume_fraction_achieved"] == pytest.approx(0.5, abs=1e-8)
 
 
 def test_rejects_empty_loads():
     with pytest.raises(ValueError, match="concentrated load"):
-        optimize_topology_2d(**_case(loads=[]))
+        _optimize_topology_2d(**_case(loads=[]))
 
 
 def test_rejects_out_of_range_load_node():
     with pytest.raises(ValueError, match="Load node_id"):
-        optimize_topology_2d(**_case(loads=[{"node_id": 999, "dof": "y", "value": -1}]))
+        _optimize_topology_2d(**_case(loads=[{"node_id": 999, "dof": "y", "value": -1}]))
 
 
 def test_rejects_invalid_load_dof():
     with pytest.raises(ValueError, match="dof"):
-        optimize_topology_2d(**_case(loads=[{"node_id": 36, "dof": "z", "value": -1}]))
+        _optimize_topology_2d(**_case(loads=[{"node_id": 36, "dof": "z", "value": -1}]))
 
 
 def test_rejects_empty_fixed_dofs():
     with pytest.raises(ValueError, match="fixed degree"):
-        optimize_topology_2d(**_case(fixed_dofs=[]))
+        _optimize_topology_2d(**_case(fixed_dofs=[]))
 
 
 def test_rejects_mesh_over_element_safety_limit():
     with pytest.raises(ValueError, match="safety limit"):
-        optimize_topology_2d(**_case(nx=101, ny=100))
+        _optimize_topology_2d(**_case(nx=101, ny=100))
 
 
 def test_rejects_iteration_limit_over_safety_cap():
     with pytest.raises(ValueError, match="max_iterations"):
-        optimize_topology_2d(**_case(max_iterations=501))
+        _optimize_topology_2d(**_case(max_iterations=501))
 
 
 def test_rejects_invalid_poisson_ratio():
     with pytest.raises(ValueError, match="poisson_ratio"):
-        optimize_topology_2d(**_case(poisson_ratio=0.5))
+        _optimize_topology_2d(**_case(poisson_ratio=0.5))
 
 
 def test_rejects_invalid_filter_radius():
     with pytest.raises(ValueError, match="filter_radius_elements"):
-        optimize_topology_2d(**_case(filter_radius_elements=0))
+        _optimize_topology_2d(**_case(filter_radius_elements=0))
 
 
 def test_rejects_invalid_owner_identity():
     with pytest.raises(ValueError, match="owner_id"):
-        optimize_topology_2d(**_case(owner_id=" "))
+        _optimize_topology_2d(**_case(owner_id=" "))
 
 
 def test_rejects_zero_load_vector():
     with pytest.raises(ValueError, match="non-zero"):
-        optimize_topology_2d(**_case(loads=[{"node_id": 36, "dof": "y", "value": 0.0}]))
+        _optimize_topology_2d(**_case(loads=[{"node_id": 36, "dof": "y", "value": 0.0}]))
 
 
 def test_volume_fraction_is_preserved_after_optimization():
-    result = optimize_topology_2d(**_case())
+    result = _optimize_topology_2d(**_case())
     assert result["volume_fraction_achieved"] <= 0.40000001
     assert result["volume_constraint_satisfied"] is True
 
 
 def test_final_compliance_is_finite_and_positive():
-    result = optimize_topology_2d(**_case())
+    result = _optimize_topology_2d(**_case())
     assert np.isfinite(result["compliance"])
     assert result["compliance"] > 0
 
@@ -188,7 +188,7 @@ def test_12_by_4_cantilever_numerical_benchmark():
         for j in range(ny + 1)
         for dof in ("x", "y")
     ]
-    result = optimize_topology_2d(
+    result = _optimize_topology_2d(
         nx=nx,
         ny=ny,
         length_mm=120.0,
