@@ -524,7 +524,7 @@ def test_gmsh_runner_rejects_changed_governed_step_before_approval_consumption(
             stderr="",
         ),
     )
-    with pytest.raises(PermissionError, match="source STEP Data ID"):
+    with pytest.raises(PermissionError, match="source STEP changed after registration"):
         execution_policy.run_gmsh_job(
             staged, image_digest=image, approval_id=approval["approval_id"],
             script_data_id=script_record["data_id"], owner_id="owner-1",
