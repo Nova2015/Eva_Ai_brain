@@ -381,12 +381,19 @@ def get_workflow_run_status(
         if step_id not in expected or step_id in by_step:
             raise ValueError("Workflow run contains an unknown or duplicate step")
         step = expected[step_id]
+        input_manifest = job.get("input_manifest") or {}
         if (
             job.get("tool_id") != step["tool_id"]
             or job.get("job_type") != step["job_type"]
             or job.get("depends_on") != step["depends_on"]
+            or input_manifest.get("workflow_id") != workflow_id
+            or input_manifest.get("workflow_step") != step_id
         ):
             raise ValueError("Workflow run job metadata does not match its validated template")
+        if job.get("status") not in {
+            "pending_approval", "queued", "running", "succeeded", "failed"
+        }:
+            raise ValueError("Workflow run contains an unknown job status")
         by_step[step_id] = job
 
     missing_steps = [step_id for step_id in expected if step_id not in by_step]
@@ -403,6 +410,9 @@ def get_workflow_run_status(
             })
             continue
         manifest = job.get("output_manifest") or {}
+        raw_artifacts = manifest.get("artifacts", [])
+        if not isinstance(raw_artifacts, list):
+            raise ValueError("Workflow run contains a malformed output artifact manifest")
         artifacts = [
             {
                 "name": artifact["name"],
@@ -410,7 +420,7 @@ def get_workflow_run_status(
                 "data_id": artifact.get("data_id"),
                 "classification": artifact.get("classification"),
             }
-            for artifact in manifest.get("artifacts", [])
+            for artifact in raw_artifacts
             if isinstance(artifact, dict)
             and isinstance(artifact.get("name"), str)
             and isinstance(artifact.get("sha256"), str)
