@@ -249,6 +249,14 @@ def test_calculix_runner_lease_uses_docker_runtime_tool(tmp_path, monkeypatch):
 def test_runner_claim_rejects_planning_only_adapter_before_tool_resolution(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     tool_registry.list_tools()
+    blender = tmp_path / "blender.exe"
+    blender.write_text("Blender executable placeholder", encoding="utf-8")
+    tool_registry.validate_tool_installation(
+        "blender", executable_path=str(blender), actor_id="owner-1"
+    )
+    tool_registry.set_tool_enabled(
+        "blender", enabled=True, actor_id="owner-1", approved=True
+    )
     job = job_manager.create_job(
         job_type="visualization", tool_id="blender", owner_id="owner-1",
         workspace_id="cad", machine_id="machine-a", actor_id="owner-1",
@@ -263,4 +271,3 @@ def test_runner_claim_rejects_planning_only_adapter_before_tool_resolution(tmp_p
     assert job_manager.list_job_events(
         job["job_id"], owner_id="owner-1", workspace_id="cad"
     ) == []
-\n
