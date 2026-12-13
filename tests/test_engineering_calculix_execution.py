@@ -803,3 +803,43 @@ def test_calculix_log_overflow_kills_container_and_locks_output_directory(
     assert len(process_instances) == 1 and process_instances[0].killed
     assert any(call[1:3] == ["rm", "--force"] for call in docker_calls)
     assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
+
+
+def test_calculix_solver_output_capture_failure_locks_output_directory(
+    governed_deck, tmp_path, monkeypatch,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+
+    class BrokenStream:
+        def read(self, size):
+            raise OSError("simulated solver output read failure")
+
+        def close(self):
+            pass
+
+    class BrokenCaptureProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = BrokenStream()
+            cid_file = Path(next(
+                arg.split("=", 1)[1] for arg in argv if arg.startswith("--cidfile=")
+            ))
+            cid_file.write_text("f" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            return 0
+
+    monkeypatch.setattr(
+        calculix_execution.subprocess, "Popen", BrokenCaptureProcess,
+    )
+
+    with pytest.raises(RuntimeError, match="solver output capture failed"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+        )
+
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
