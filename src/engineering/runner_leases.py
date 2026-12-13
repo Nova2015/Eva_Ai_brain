@@ -15,7 +15,7 @@ from typing import Any
 
 from . import job_manager, tool_registry
 
-from ..data_governance import register_import
+from ..data_governance import authorize_data_action, get_record, register_import
 
 
 _MIN_LEASE_SECONDS = 15
@@ -111,19 +111,74 @@ def claim_runner_job(
             )
         if row["status"] != "queued":
             raise ValueError(f"Job cannot be claimed from status {row['status']!r}")
-        dependencies = __import__("json").loads(row["depends_on_json"] or "[]")
+        dependencies = json.loads(row["depends_on_json"] or "[]")
+        dependency_artifacts = []
         if dependencies:
-            completed = {
-                item["step_id"]: item["status"]
-                for item in conn.execute(
-                    """SELECT step_id, status FROM engineering_jobs
-                       WHERE workflow_id=? AND owner_id=? AND workspace_id=?""",
-                    (row["workflow_id"], owner_id, workspace_id),
-                ).fetchall()
-            }
-            blocked = [step for step in dependencies if completed.get(step) != "succeeded"]
+            dependency_rows = conn.execute(
+                """SELECT step_id, status, output_manifest_json
+                   FROM engineering_jobs
+                   WHERE workflow_id=? AND owner_id=? AND workspace_id=?""",
+                (row["workflow_id"], owner_id, workspace_id),
+            ).fetchall()
+            dependency_by_step = {item["step_id"]: item for item in dependency_rows}
+            blocked = [
+                step for step in dependencies
+                if dependency_by_step.get(step) is None
+                or dependency_by_step[step]["status"] != "succeeded"
+            ]
             if blocked:
                 raise ValueError("Workflow dependencies are not complete: " + ", ".join(blocked))
+            for dependency in dependencies:
+                dependency_job = dependency_by_step[dependency]
+                manifest = json.loads(dependency_job["output_manifest_json"] or "{}")
+                artifacts = manifest.get("artifacts")
+                if not isinstance(artifacts, list) or not artifacts:
+                    raise PermissionError(
+                        f"Workflow dependency {dependency} has no governed output artifacts"
+                    )
+                for artifact in artifacts:
+                    if not isinstance(artifact, dict):
+                        raise PermissionError("Workflow dependency contains malformed artifact metadata")
+                    data_id = artifact.get("data_id")
+                    digest = artifact.get("sha256")
+                    name = artifact.get("name")
+                    if not all(isinstance(value, str) and value for value in (data_id, digest, name)):
+                        raise PermissionError("Workflow dependency artifact is missing its governed identity")
+                    if not authorize_data_action(
+                        data_id, actor_id=owner_id, workspace_id=workspace_id, action="execute"
+                    ):
+                        raise PermissionError("Execute permission is required for a workflow dependency artifact")
+                    data_record = get_record(data_id)
+                    if (
+                        data_record is None
+                        or data_record.get("owner_id") != owner_id
+                        or data_record.get("workspace_id") != workspace_id
+                        or data_record.get("sha256") != digest
+                    ):
+                        raise PermissionError("Workflow dependency Data ID does not match its output manifest")
+                    source_rank = job_manager._CLASSIFICATION_RANK.get(
+                        data_record.get("classification"), 99
+                    )
+                    target_rank = job_manager._CLASSIFICATION_RANK.get(
+                        row["classification"], -1
+                    )
+                    if target_rank < source_rank:
+                        raise PermissionError(
+                            "Workflow job classification cannot be lower than a dependency artifact"
+                        )
+                    artifact_path = Path(data_record["file_path"])
+                    if job_manager._hash_regular_file(artifact_path) != digest:
+                        raise PermissionError(
+                            f"Workflow dependency artifact changed after registration: {name}"
+                        )
+                    dependency_artifacts.append({
+                        "step_id": dependency,
+                        "name": name,
+                        "data_id": data_id,
+                        "sha256": digest,
+                        "classification": data_record["classification"],
+                        "file_path": str(artifact_path),
+                    })
         tool = tool_registry.resolve_tool(row["tool_id"], conn=conn)
         if tool["machine_start_allowed"]:
             raise PermissionError("Automatic machine start is prohibited")
@@ -157,6 +212,7 @@ def claim_runner_job(
         })
 
     job = job_manager.get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)
+    job["dependency_artifacts"] = dependency_artifacts
     return {"job": job, "lease_token": token, "lease_expires_at": expires,
             "lease_generation": generation}
 
