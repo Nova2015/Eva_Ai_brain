@@ -307,7 +307,7 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         raise ValueError("CalculiX .frd result has an invalid header")
     with (output_dir / "model.sta").open("rb") as stream:
         sta_head = stream.read(4096).decode("ascii", errors="replace").upper()
-    if "STEP" not in sta_head or "INCREMENT" not in sta_head:
+    if "STEP" not in sta_head or not re.search(r"\\bINC\\b", sta_head):
         raise ValueError("CalculiX .sta result has an invalid status header")
     return {
         "status": "validated",
