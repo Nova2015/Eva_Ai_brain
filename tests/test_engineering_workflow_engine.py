@@ -33,6 +33,12 @@ def test_all_twelve_engineering_workflow_templates_are_valid_dags():
         assert len(result["step_order"]) == templates[
             next(i for i, item in enumerate(templates) if item["workflow_id"] == workflow_id)
         ]["step_count"]
+        for step in result["steps"]:
+            adapter = workflow_engine.execution_adapters.resolve_execution_adapter(
+                step["tool_id"], step["job_type"]
+            )
+            assert adapter["launch_allowed"] is False
+            assert adapter["implementation_status"] == "contract_only"
 
 
 def test_workflow_validation_rejects_cycles_and_unknown_dependencies(monkeypatch):
@@ -442,3 +448,17 @@ def test_workflow_jobs_inherit_governed_source_classification(tmp_path, monkeypa
     )
     assert result["jobs"][0]["classification"] == "restricted"
 
+def test_execution_adapter_allowlist_fails_closed_and_blocks_machine_jobs():
+    from src.engineering import execution_adapters
+
+    with pytest.raises(PermissionError, match="No approved execution adapter contract"):
+        execution_adapters.resolve_execution_adapter("freecad", "arbitrary_shell")
+    with pytest.raises(PermissionError, match="Machine and controller execution"):
+        execution_adapters.resolve_execution_adapter("linuxcnc", "controller_execute")
+
+    review = execution_adapters.resolve_execution_adapter(
+        "gcode_validator", "machine_operation"
+    )
+    assert review["execution_mode"] == "human_review_only"
+    assert review["launch_allowed"] is False
+\n
