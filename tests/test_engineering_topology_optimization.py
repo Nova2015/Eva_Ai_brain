@@ -172,3 +172,40 @@ def test_final_compliance_is_finite_and_positive():
     result = optimize_topology_2d(**_case())
     assert np.isfinite(result["compliance"])
     assert result["compliance"] > 0
+
+
+def test_12_by_4_cantilever_numerical_benchmark():
+    nx, ny = 12, 4
+    nodes_per_row = nx + 1
+    fixed = [
+        {"node_id": j * nodes_per_row + 1, "dof": dof}
+        for j in range(ny + 1)
+        for dof in ("x", "y")
+    ]
+    result = optimize_topology_2d(
+        nx=nx,
+        ny=ny,
+        length_mm=120.0,
+        height_mm=40.0,
+        thickness_mm=2.0,
+        young_modulus_mpa=210000.0,
+        poisson_ratio=0.3,
+        volume_fraction=0.4,
+        loads=[{"node_id": 65, "dof": "y", "value": -100.0}],
+        fixed_dofs=fixed,
+        owner_id="benchmark-owner",
+        actor_id="benchmark-owner",
+        approved=True,
+        max_iterations=80,
+        filter_radius_elements=1.5,
+    )
+    assert result["status"] == "converged"
+    assert result["mesh"]["element_count"] == 48
+    assert result["mesh"]["node_count"] == 65
+    assert result["compliance"] > 0
+    assert result["volume_fraction_achieved"] <= 0.40000001
+    assert result["volume_constraint_satisfied"] is True
+    assert result["approval"]["approval_token_verified"] is False
+    assert result["external_solver_invoked"] is False
+    assert result["geometry_export_performed"] is False
+    assert result["machine_or_controller_started"] is False
