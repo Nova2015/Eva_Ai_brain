@@ -498,4 +498,75 @@ def run_governed_topology_optimization(
         "request_data_id": request_data_id,
         "execution_identity": identity,
     }
+
+    # Persist the numerical result as a separate, owner-scoped governed artifact.
+    import os
+    import shutil
+    import tempfile
+    from ..data_governance import register_import, record_governance_event
+
+    configured_root = Path(os.getenv(
+        "EVA_ENGINEERING_SANDBOX_DIR",
+        str(Path(__file__).resolve().parents[2] / "data" / "engineering" / "sandbox"),
+    )).expanduser()
+    if configured_root.is_symlink():
+        raise PermissionError("Topology result root must not be a symlink")
+    configured_root.mkdir(parents=True, exist_ok=True)
+    result_root = configured_root.resolve(strict=True)
+    if not result_root.is_dir():
+        raise ValueError("Topology result root must be a directory")
+
+    result_dir = Path(tempfile.mkdtemp(prefix="topology-result-", dir=str(result_root)))
+    try:
+        result_path = result_dir / "topology_result.json"
+        with result_path.open("x", encoding="utf-8", newline="\\n") as handle:
+            json.dump(result, handle, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            handle.write("\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        result_path.chmod(0o400)
+
+        inherited_permissions = record.get("permissions") or {}
+        result_permissions = {
+            "read": list(inherited_permissions.get("read", [owner_id])),
+            "write": list(inherited_permissions.get("write", [owner_id])),
+        }
+        # Numerical results are data, not executable inputs or deletion grants.
+        imported = register_import(
+            result_path,
+            source="engineering_generated:topology_optimization_result",
+            owner_id=owner_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            classification=record["classification"],
+            permissions=result_permissions,
+            project_id=record.get("project_id"),
+            component_id=record.get("component_id"),
+        )
+        if sha256_file(result_path) != imported["sha256"]:
+            raise PermissionError("Topology result SHA-256 changed after governance registration")
+        record_governance_event(
+            request_data_id, "topology_optimization_completed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "result_data_id": imported["data_id"],
+                "result_sha256": imported["sha256"],
+                "result_size_bytes": imported["size_bytes"],
+                "approval_id": approval_id,
+            },
+        )
+        result["result_artifact"] = {
+            "data_id": imported["data_id"],
+            "sha256": imported["sha256"],
+            "size_bytes": imported["size_bytes"],
+            "classification": imported["classification"],
+            "project_id": imported.get("project_id"),
+            "component_id": imported.get("component_id"),
+            "file_path": imported["file_path"],
+            "source": imported["source"],
+        }
+    except Exception:
+        if result_dir.exists():
+            shutil.rmtree(result_dir, ignore_errors=True)
+        raise
     return result
