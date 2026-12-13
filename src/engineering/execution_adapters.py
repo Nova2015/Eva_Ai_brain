@@ -12,26 +12,39 @@ from typing import Any
 _ADAPTERS: dict[tuple[str, str], dict[str, Any]] = {
     ("freecad", "cad_modify"): {
         "adapter_id": "freecad_cad",
+        "handler_status": "implemented",
+        "handler_route": "/engineering/cad/freecad/execute",
+        "approval_model": "one_use_artifact_hash_and_runtime_identity",
         "execution_mode": "local_application",
         "approval_required": True,
     },
     ("freecad", "analysis"): {
         "adapter_id": "freecad_analysis",
+        "handler_status": "implemented",
+        "handler_route": "/engineering/cad/freecad/execute",
+        "approval_model": "one_use_artifact_hash_and_runtime_identity",
         "execution_mode": "local_application",
         "approval_required": True,
     },
     ("gmsh", "mesh_generate"): {
         "adapter_id": "gmsh_mesh",
+        "handler_status": "implemented",
+        "handler_route": "/engineering/mesh/gmsh/execute",
+        "approval_model": "one_use_artifact_hash_and_pinned_image_identity",
         "execution_mode": "isolated_local_process",
         "approval_required": True,
     },
     ("calculix", "fea_solve"): {
         "adapter_id": "calculix_fea",
+        "handler_status": "plan_only",
+        "handler_route": "/engineering/fea/calculix/input-deck",
         "execution_mode": "isolated_local_process",
         "approval_required": True,
     },
     ("calculix", "analysis"): {
         "adapter_id": "calculix_analysis",
+        "handler_status": "plan_only",
+        "handler_route": "/engineering/fea/calculix/input-deck",
         "execution_mode": "isolated_local_process",
         "approval_required": True,
     },
@@ -57,11 +70,14 @@ _ADAPTERS: dict[tuple[str, str], dict[str, Any]] = {
     },
     ("blender", "visualization"): {
         "adapter_id": "blender_visualization",
+        "handler_status": "plan_only",
+        "handler_route": "/engineering/blender/script",
         "execution_mode": "isolated_local_process",
         "approval_required": False,
     },
     ("python_reporting", "report_generate"): {
         "adapter_id": "python_reporting",
+        "handler_status": "not_implemented",
         "execution_mode": "restricted_local_python",
         "approval_required": True,
     },
@@ -72,11 +88,13 @@ _ADAPTERS: dict[tuple[str, str], dict[str, Any]] = {
     },
     ("gcode_validator", "gcode_generate"): {
         "adapter_id": "gcode_validation",
+        "handler_status": "validation_only",
         "execution_mode": "offline_validation_only",
         "approval_required": True,
     },
     ("gcode_validator", "machine_operation"): {
         "adapter_id": "operator_review_only",
+        "handler_status": "human_review_only",
         "execution_mode": "human_review_only",
         "approval_required": True,
     },
@@ -100,7 +118,7 @@ def resolve_execution_adapter(tool_id: str, job_type: str) -> dict[str, Any]:
         "tool_id": tool_id.strip(),
         "job_type": job_type.strip(),
         **deepcopy(contract),
-        "implementation_status": "contract_only",
+        "implementation_status": contract.get("handler_status", "not_implemented"),
         "launch_allowed": False,
         "machine_start_allowed": False,
     }
