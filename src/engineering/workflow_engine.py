@@ -82,7 +82,7 @@ _WORKFLOWS: dict[str, dict[str, Any]] = {
             {"step_id": "exploded_visualization", "tool_id": "blender", "job_type": "visualization", "depends_on": ["assembly_fea"], "requires_approval": False},
             {"step_id": "assembly_report", "tool_id": "python_reporting", "job_type": "report_generate", "depends_on": ["exploded_visualization"], "requires_approval": True},
         ],
-    },,
+    },
     "blow_molding": {
         "name": "Blow Molding Engineering",
         "description": "Governed parison, mold, wall-thickness, flow and quality engineering.",
