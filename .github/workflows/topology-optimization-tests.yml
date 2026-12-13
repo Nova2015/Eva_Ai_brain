@@ -48,7 +48,7 @@ jobs:
           esac
           echo "EVA_CALCULIX_E2E_IMAGE=$IMAGE_ID" >> "$GITHUB_ENV"
       - name: Test governed CalculiX Docker execution
-        run: python -m pytest -q -rs tests/test_engineering_calculix_execution.py
+        run: env -u EVA_CALCULIX_E2E_IMAGE python -m pytest -q -rs tests/test_engineering_calculix_execution.py
       - name: Execute real CalculiX solver inside hardened Docker sandbox
         run: >-
           python -m pytest -q -rs
