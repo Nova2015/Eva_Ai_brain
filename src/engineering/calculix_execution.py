@@ -261,14 +261,17 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
     entries = list(output_dir.iterdir())
     if not entries:
         raise ValueError("CalculiX produced no output files")
+    input_path = output_dir / "model.inp"
+    if input_path.is_symlink() or not input_path.is_file():
+        raise PermissionError("CalculiX output directory is missing its staged input deck")
+    if sha256_file(input_path) != expected_input_sha256:
+        raise PermissionError("CalculiX modified its read-only input deck")
     artifacts = []
     total_bytes = 0
     for path in entries:
         if path.is_symlink() or not path.is_file():
             raise PermissionError("CalculiX produced a non-regular or symlink output")
         if path.name == "model.inp":
-            if sha256_file(path) != expected_input_sha256:
-                raise PermissionError("CalculiX modified its read-only input deck")
             continue
         if path.stem != "model" or path.suffix.lower() not in _ALLOWED_OUTPUT_SUFFIXES - {".inp"}:
             raise ValueError("CalculiX produced an unexpected output file: " + path.name)
@@ -292,8 +295,14 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         raise ValueError("CalculiX .dat result could not be read") from exc
     if "job finished" not in dat_text.casefold():
         raise ValueError("CalculiX .dat result does not contain the successful completion marker")
-    if re.search(r"\*{2,}\s*(?:error|fatal)", dat_text, re.IGNORECASE):
+    if re.search(r"\*+\s*(?:error|fatal)", dat_text, re.IGNORECASE):
         raise ValueError("CalculiX .dat result contains a fatal solver error")
+    frd_head = (output_dir / "model.frd").read_text(encoding="ascii", errors="replace")[:16].lstrip()
+    if not frd_head.startswith("1C"):
+        raise ValueError("CalculiX .frd result has an invalid header")
+    sta_text = (output_dir / "model.sta").read_text(encoding="ascii", errors="replace")
+    if "STEP" not in sta_text.upper() or "INCREMENT" not in sta_text.upper():
+        raise ValueError("CalculiX .sta result has an invalid status header")
     return {
         "status": "validated",
         "artifact_count": len(artifacts),
