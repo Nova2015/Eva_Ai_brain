@@ -1,4 +1,6 @@
 import hashlib
+import os
+import shutil
 import io
 import json
 import subprocess
@@ -350,6 +352,58 @@ def test_calculix_workflow_adapter_is_executable_but_never_machine_start():
         assert adapter["runtime_tools"] == ["docker"]
         assert adapter["runtime_tool_id"] == "docker"
 
+
+
+@pytest.mark.skipif(
+    not os.getenv("EVA_CALCULIX_E2E_IMAGE"),
+    reason="real Docker E2E image is built only by the dedicated GitHub Actions job",
+)
+def test_real_calculix_docker_execution_end_to_end(governed_deck):
+    image_id = os.environ["EVA_CALCULIX_E2E_IMAGE"]
+    assert calculix_execution.execution_policy._IMAGE_ID.fullmatch(image_id)
+    docker_path = shutil.which("docker")
+    assert docker_path, "Docker CLI must be available for the real CalculiX E2E test"
+
+    tool_registry.list_tools()
+    tool_registry.validate_tool_installation(
+        "docker", executable_path=docker_path, actor_id="owner-1",
+        version="GitHub Actions Docker Engine",
+    )
+    tool_registry.set_tool_enabled(
+        "docker", enabled=True, actor_id="owner-1", approved=True,
+    )
+
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged, image=image_id)
+    result = calculix_execution.run_calculix_job(
+        staged, image_digest=image_id, approval_id=approval["approval_id"],
+        deck_data_id=record["data_id"], owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", timeout_seconds=180,
+    )
+
+    assert result["status"] == "completed"
+    assert result["execution_performed"] is True
+    assert result["solver_execution_performed"] is True
+    assert result["machine_started"] is False
+    assert result["return_code"] == 0
+    assert result["outputs"]["completion_marker"] == "Job finished"
+    assert {Path(item["name"]).suffix for item in result["outputs"]["artifacts"]} >= {
+        ".dat", ".frd", ".sta", ".log",
+    }
+    assert all(item["classification"] == record["classification"]
+               for item in result["outputs"]["artifacts"])
+    assert all(get_record(item["data_id"])["sha256"] == item["sha256"]
+               for item in result["outputs"]["artifacts"])
+
+    cid_file = Path(staged["job_directory"]) / "container.cid"
+    assert cid_file.is_file()
+    container_id = cid_file.read_text(encoding="ascii").strip()
+    inspect = subprocess.run(
+        [docker_path, "inspect", container_id],
+        shell=False, check=False, capture_output=True, text=True, timeout=15,
+    )
+    assert inspect.returncode != 0, "CalculiX container must be removed after execution"
 
 def test_calculix_execution_api_requires_authentication(governed_deck):
     from fastapi import HTTPException
