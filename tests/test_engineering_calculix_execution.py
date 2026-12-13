@@ -305,7 +305,7 @@ def test_calculix_output_validator_rejects_changed_input_and_missing_completion(
     (output / "model.inp").write_text("changed", encoding="utf-8")
     with pytest.raises(PermissionError, match="modified"):
         calculix_execution._validate_calculix_outputs(output, "0" * 64)
-    (output / "model.inp").unlink()
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
     (output / "model.dat").write_text("solver failed", encoding="utf-8")
     with pytest.raises(ValueError, match="completion marker"):
         calculix_execution._validate_calculix_outputs(output, hashlib.sha256(_deck_text().encode()).hexdigest())
