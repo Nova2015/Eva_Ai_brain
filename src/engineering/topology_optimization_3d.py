@@ -806,7 +806,7 @@ def run_governed_topology_optimization_3d_mesh_export(
     registered_data_id = None
     try:
         mesh_path = export_dir / "optimized_topology_3d_hex8.msh"
-        with mesh_path.open("x", encoding="ascii", newline="\\n") as handle:
+        with mesh_path.open("x", encoding="ascii", newline="\n") as handle:
             handle.write(exported["msh_text"])
             handle.flush()
             os.fsync(handle.fileno())
