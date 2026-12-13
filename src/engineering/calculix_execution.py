@@ -280,6 +280,11 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         if path.stem != "model" or path.suffix.lower() not in _ALLOWED_OUTPUT_SUFFIXES - {".inp"}:
             raise ValueError("CalculiX produced an unexpected output file: " + path.name)
         size = path.stat().st_size
+        suffix = path.suffix.lower()
+        if size == 0 and suffix not in {".dat", ".frd", ".sta"}:
+            # CalculiX may emit empty optional sidecar files (for example .12d).
+            # They carry no result data and are deliberately not registered.
+            continue
         if size <= 0 or size > _MAX_OUTPUT_BYTES:
             raise ValueError("CalculiX output is empty or exceeds the 2 GiB per-file limit: " + path.name)
         total_bytes += size
