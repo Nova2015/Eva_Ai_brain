@@ -261,6 +261,31 @@ def test_calculix_wrong_local_image_identity_does_not_consume_approval(
     assert consumed["status"] == "consumed"
 
 
+def test_calculix_deck_sha_tampering_does_not_consume_solver_approval(
+    governed_deck, tmp_path, monkeypatch
+):
+    path, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+    path.write_text(path.read_text(encoding="utf-8") + "** tampered after approval\\n", encoding="utf-8")
+
+    with pytest.raises(PermissionError, match="SHA-256 changed"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+    # The failed preflight must not consume the one-use solver approval.
+    consumed = execution_policy.consume_execution_approval(
+        approval["approval_id"], record["data_id"], tool_id="calculix",
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        execution_identity=calculix_execution.build_calculix_execution_identity(staged, _IMAGE),
+    )
+    assert consumed["status"] == "consumed"
+
+
 def test_calculix_timeout_kills_container_and_preserves_failure_state(
     governed_deck, tmp_path, monkeypatch
 ):
