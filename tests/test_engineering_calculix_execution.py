@@ -82,7 +82,7 @@ def _write_valid_outputs(output_dir):
         "EVA CalculiX analysis results\n", encoding="utf-8"
     )
     (output_dir / "model.frd").write_text("1C\n", encoding="ascii")
-    (output_dir / "model.sta").write_text("STEP INCREMENT ATTEMPT COMPLETED\n", encoding="ascii")
+    (output_dir / "model.sta").write_text("STEP INC ATTEMPT COMPLETED\n", encoding="ascii")
 
 
 def test_calculix_stage_preserves_governed_deck_hash_and_scope(governed_deck):
