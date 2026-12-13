@@ -167,6 +167,26 @@ def test_workflow_jobs_wait_for_dependencies_to_succeed(tmp_path, monkeypatch):
     assert first_step["artifacts"][0]["data_id"] == first_completed["output_manifest"]["artifacts"][0]["data_id"]
     assert run_status["machine_started"] is False
 
+    second_artifact_dir = artifact_root / jobs["second"]["job_id"]
+    second_artifact_dir.mkdir(parents=True)
+    second_artifact = second_artifact_dir / "second.out"
+    second_artifact.write_bytes(b"second workflow step output")
+    second_digest = hashlib.sha256(second_artifact.read_bytes()).hexdigest()
+    runner_leases.complete_runner_job(
+        jobs["second"]["job_id"],
+        owner_id="owner-1", workspace_id="cad", machine_id="machine-b",
+        runner_id="runner-1", lease_token=claimed["lease_token"],
+        actor_id="worker-1",
+        output_manifest={"artifacts": [{"name": "second.out", "sha256": second_digest}]},
+        verify_dir=second_artifact_dir,
+    )
+    final_status = workflow_engine.get_workflow_run_status(
+        "two_step_test", workflow["workflow_run_id"],
+        owner_id="owner-1", workspace_id="cad",
+    )
+    assert final_status["status"] == "succeeded"
+    assert all(step["status"] == "succeeded" for step in final_status["steps"])
+
 
 def test_workflow_instantiation_requires_explicit_machine_and_no_auto_start(tmp_path, monkeypatch):
     _enable_freecad(tmp_path, monkeypatch)
