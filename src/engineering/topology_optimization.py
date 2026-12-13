@@ -216,11 +216,10 @@ def _assemble_and_solve(density: np.ndarray, connectivity: np.ndarray,
 def _optimality_criteria(density: np.ndarray, sensitivity: np.ndarray,
                          volume_fraction: float, move_limit: float,
                          minimum_density: float) -> np.ndarray:
-    low, high = 0.0, 1.0
     negative = np.minimum(sensitivity, -1e-30)
-    for _ in range(100):
-        multiplier = 0.5 * (low + high)
-        candidate = np.maximum(
+
+    def candidate_for(multiplier: float) -> np.ndarray:
+        return np.maximum(
             minimum_density,
             np.maximum(
                 density - move_limit,
@@ -233,11 +232,25 @@ def _optimality_criteria(density: np.ndarray, sensitivity: np.ndarray,
                 )
             )
         )
+
+    # Sensitivity magnitudes scale with material stiffness and load units;
+    # bracket the Lagrange multiplier instead of assuming it is below one.
+    low, high = 0.0, 1.0
+    candidate = candidate_for(high)
+    while float(np.mean(candidate)) > volume_fraction and high < 1e30:
+        high *= 2.0
+        candidate = candidate_for(high)
+    if float(np.mean(candidate)) > volume_fraction:
+        raise ValueError("Could not bracket the volume constraint multiplier")
+
+    for _ in range(100):
+        multiplier = 0.5 * (low + high)
+        candidate = candidate_for(multiplier)
         if float(np.mean(candidate)) > volume_fraction:
             low = multiplier
         else:
             high = multiplier
-        if high - low < 1e-12:
+        if high - low <= 1e-12 * max(1.0, high):
             break
     return candidate
 
