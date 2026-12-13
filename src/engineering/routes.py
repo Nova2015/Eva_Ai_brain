@@ -1,6 +1,6 @@
 """Authenticated API for EVA engineering tools and governed local CAD execution.
 
-Machine start is prohibited. FreeCAD execution is restricted to approved local CLI macros.
+Machine start is prohibited. CAD and FEA solver execution is separately approval-gated.
 """
 from typing import Any, Optional, Union
 import subprocess
