@@ -296,7 +296,7 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
             for line in stream:
                 if len(line) > 1024 * 1024:
                     raise ValueError("CalculiX .dat result contains an oversized line")
-                if re.search(r"\\*+\\s*(?:error|fatal)", line, re.IGNORECASE):
+                if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
                     raise ValueError("CalculiX .dat result contains a fatal solver error")
     except OSError as exc:
         raise ValueError("CalculiX .dat result could not be read") from exc
