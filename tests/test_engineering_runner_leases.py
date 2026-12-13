@@ -225,7 +225,7 @@ def test_runner_claim_rejects_planning_only_adapter_before_tool_resolution(tmp_p
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     tool_registry.list_tools()
     job = job_manager.create_job(
-        job_type="fea_solve", tool_id="calculix", owner_id="owner-1",
+        job_type="visualization", tool_id="blender", owner_id="owner-1",
         workspace_id="cad", machine_id="machine-a", actor_id="owner-1",
         input_manifest={"model": "bracket"}, requires_approval=False,
     )
