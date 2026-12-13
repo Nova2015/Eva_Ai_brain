@@ -67,6 +67,8 @@ def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor
         raise KeyError("Governed CalculiX input deck was not found")
     if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
         raise PermissionError("CalculiX deck is outside the requested owner/workspace scope")
+    if record.get("source") != "engineering_generated:calculix_deck":
+        raise PermissionError("Only EVA-generated CalculiX input decks may be executed")
     if not authorize_data_action(
         deck_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
     ):
