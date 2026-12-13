@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from datetime import datetime, timedelta, timezone
 import pytest
 
@@ -29,6 +30,16 @@ def _claim(job, runner="runner-a", machine="machine-a"):
         job["job_id"], owner_id="owner-1", workspace_id="cad",
         machine_id=machine, runner_id=runner, actor_id=runner,
     )
+
+
+def _verified_output(tmp_path, job, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    artifact_dir = tmp_path / "artifacts" / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    artifact = artifact_dir / "mesh.msh"
+    artifact.write_bytes(b"verified runner output")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    return {"artifacts": [{"name": artifact.name, "sha256": digest}]}, artifact_dir
 
 
 def test_runner_claim_issues_one_time_token_and_does_not_expose_hash(tmp_path, monkeypatch):
@@ -128,11 +139,12 @@ def test_runner_completion_requires_active_matching_lease_and_consumes_it(
     tmp_path, monkeypatch
 ):
     job = _queued_job(tmp_path, monkeypatch)
+    output_manifest, verify_dir = _verified_output(tmp_path, job, monkeypatch)
     claimed = _claim(job)
     args = dict(
         owner_id="owner-1", workspace_id="cad", machine_id="machine-a",
         runner_id="runner-a", actor_id="owner-1",
-        output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": "a" * 64}]},
+        output_manifest=output_manifest, verify_dir=verify_dir,
     )
     with pytest.raises(PermissionError, match="identity or token is invalid"):
         runner_leases.complete_runner_job(
@@ -165,6 +177,7 @@ def test_runner_completion_requires_active_matching_lease_and_consumes_it(
 
 def test_runner_completion_rejects_expired_lease(tmp_path, monkeypatch):
     job = _queued_job(tmp_path, monkeypatch)
+    output_manifest, verify_dir = _verified_output(tmp_path, job, monkeypatch)
     claimed = _claim(job)
     expired = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
     with job_manager._connect() as conn:
@@ -177,5 +190,5 @@ def test_runner_completion_rejects_expired_lease(tmp_path, monkeypatch):
             job["job_id"], owner_id="owner-1", workspace_id="cad",
             machine_id="machine-a", runner_id="runner-a",
             lease_token=claimed["lease_token"], actor_id="owner-1",
-            output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": "a" * 64}]},
+            output_manifest=output_manifest, verify_dir=verify_dir,
         )
