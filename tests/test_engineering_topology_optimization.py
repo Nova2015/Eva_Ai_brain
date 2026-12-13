@@ -1,5 +1,10 @@
+import json
+
 import numpy as np
 import pytest
+
+from src.data_governance import register_import
+from src.engineering import execution_policy
 
 from src.engineering.topology_optimization import _optimize_topology_2d
 
@@ -215,3 +220,126 @@ def test_12_by_4_cantilever_numerical_benchmark():
     assert result["external_solver_invoked"] is False
     assert result["geometry_export_performed"] is False
     assert result["machine_or_controller_started"] is False
+
+
+
+def _governed_request_file(tmp_path):
+    nx, ny = 8, 3
+    nodes_per_row = nx + 1
+    payload = {
+        "nx": nx,
+        "ny": ny,
+        "length_mm": 80.0,
+        "height_mm": 30.0,
+        "thickness_mm": 2.0,
+        "young_modulus_mpa": 210000.0,
+        "poisson_ratio": 0.3,
+        "volume_fraction": 0.4,
+        "loads": [{"node_id": (ny + 1) * nodes_per_row, "dof": "y", "value": -100.0}],
+        "fixed_dofs": [
+            {"node_id": j * nodes_per_row + 1, "dof": dof}
+            for j in range(ny + 1) for dof in ("x", "y")
+        ],
+        "max_iterations": 60,
+        "filter_radius_elements": 1.5,
+    }
+    path = tmp_path / "topology-request.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    record = register_import(
+        path, source="test:topology_request", owner_id="owner-1",
+        workspace_id="engineering", actor_id="owner-1",
+        classification="confidential",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"]},
+    )
+    return path, record
+
+
+def test_governed_topology_requires_and_consumes_one_use_approval(tmp_path, monkeypatch):
+    from src.engineering.topology_optimization import (
+        build_topology_optimization_identity, run_governed_topology_optimization,
+    )
+
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    path, record = _governed_request_file(tmp_path)
+    identity = build_topology_optimization_identity(
+        record["data_id"], owner_id="owner-1",
+        workspace_id="engineering", actor_id="owner-1",
+    )
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="topology_optimization_2d",
+        owner_id="owner-1", workspace_id="engineering",
+        actor_id="owner-1", approved=True, execution_identity=identity,
+    )
+    result = run_governed_topology_optimization(
+        record["data_id"], approval["approval_id"],
+        owner_id="owner-1", workspace_id="engineering", actor_id="owner-1",
+    )
+    assert result["approval"]["approval_token_verified"] is True
+    assert result["approval"]["approval_id"] == approval["approval_id"]
+    assert result["external_solver_invoked"] is False
+    assert result["geometry_export_performed"] is False
+    assert result["machine_or_controller_started"] is False
+    with pytest.raises(PermissionError, match="already consumed"):
+        run_governed_topology_optimization(
+            record["data_id"], approval["approval_id"],
+            owner_id="owner-1", workspace_id="engineering", actor_id="owner-1",
+        )
+
+
+def test_governed_topology_rejects_request_tampering_after_approval(tmp_path, monkeypatch):
+    from src.engineering.topology_optimization import (
+        build_topology_optimization_identity, run_governed_topology_optimization,
+    )
+
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    path, record = _governed_request_file(tmp_path)
+    identity = build_topology_optimization_identity(
+        record["data_id"], owner_id="owner-1",
+        workspace_id="engineering", actor_id="owner-1",
+    )
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="topology_optimization_2d",
+        owner_id="owner-1", workspace_id="engineering",
+        actor_id="owner-1", approved=True, execution_identity=identity,
+    )
+    path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256"):
+        run_governed_topology_optimization(
+            record["data_id"], approval["approval_id"],
+            owner_id="owner-1", workspace_id="engineering", actor_id="owner-1",
+        )
+
+
+def test_governed_topology_rejects_caller_identity_fields_in_request(tmp_path, monkeypatch):
+    from src.engineering.topology_optimization import (
+        build_topology_optimization_identity, run_governed_topology_optimization,
+    )
+
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    path, record = _governed_request_file(tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["approved"] = True
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    # Register the exact modified artifact as the governed request.
+    record = register_import(
+        path, source="test:topology_request", owner_id="owner-1",
+        workspace_id="engineering", actor_id="owner-1",
+        classification="confidential",
+    )
+    identity = build_topology_optimization_identity(
+        record["data_id"], owner_id="owner-1",
+        workspace_id="engineering", actor_id="owner-1",
+    )
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="topology_optimization_2d",
+        owner_id="owner-1", workspace_id="engineering",
+        actor_id="owner-1", approved=True, execution_identity=identity,
+    )
+    with pytest.raises(ValueError, match="identity or approval"):
+        run_governed_topology_optimization(
+            record["data_id"], approval["approval_id"],
+            owner_id="owner-1", workspace_id="engineering", actor_id="owner-1",
+        )
