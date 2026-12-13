@@ -115,7 +115,7 @@ def claim_runner_job(
         dependency_artifacts = []
         if dependencies:
             dependency_rows = conn.execute(
-                """SELECT step_id, status, output_manifest_json
+                """SELECT job_id, step_id, status, output_manifest_json
                    FROM engineering_jobs
                    WHERE workflow_id=? AND owner_id=? AND workspace_id=?""",
                 (row["workflow_id"], owner_id, workspace_id),
@@ -166,8 +166,26 @@ def claim_runner_job(
                         raise PermissionError(
                             "Workflow job classification cannot be lower than a dependency artifact"
                         )
+                    dependency_dir = job_manager.resolve_job_artifact_dir(
+                        dependency_job["job_id"],
+                        owner_id=owner_id,
+                        workspace_id=workspace_id,
+                    )
                     artifact_path = Path(data_record["file_path"])
-                    if job_manager._hash_regular_file(artifact_path) != digest:
+                    if artifact_path.is_symlink():
+                        raise PermissionError("Workflow dependency artifact cannot be a symlink")
+                    try:
+                        resolved_artifact_path = artifact_path.resolve(strict=True)
+                    except OSError as exc:
+                        raise PermissionError("Workflow dependency artifact is missing") from exc
+                    if (
+                        resolved_artifact_path.parent != dependency_dir
+                        or resolved_artifact_path.name != name
+                    ):
+                        raise PermissionError(
+                            "Workflow dependency artifact path is outside its trusted job directory"
+                        )
+                    if job_manager._hash_regular_file(resolved_artifact_path) != digest:
                         raise PermissionError(
                             f"Workflow dependency artifact changed after registration: {name}"
                         )
@@ -177,7 +195,7 @@ def claim_runner_job(
                         "data_id": data_id,
                         "sha256": digest,
                         "classification": data_record["classification"],
-                        "file_path": str(artifact_path),
+                        "file_path": str(resolved_artifact_path),
                     })
         tool = tool_registry.resolve_tool(row["tool_id"], conn=conn)
         if tool["machine_start_allowed"]:
