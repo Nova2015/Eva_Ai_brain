@@ -186,7 +186,7 @@ def heartbeat_runner_job(
         conn.execute("BEGIN IMMEDIATE")
         _ensure_lease_table(conn)
         job = conn.execute(
-            """SELECT status, machine_id, job_type, classification FROM engineering_jobs
+            """SELECT status, machine_id FROM engineering_jobs
                WHERE job_id=? AND owner_id=? AND workspace_id=?""",
             (job_id, owner_id, workspace_id),
         ).fetchone()
@@ -294,7 +294,7 @@ def complete_runner_job(
         conn.execute("BEGIN IMMEDIATE")
         _ensure_lease_table(conn)
         job = conn.execute(
-            """SELECT status, machine_id FROM engineering_jobs
+            """SELECT status, machine_id, job_type, classification FROM engineering_jobs
                WHERE job_id=? AND owner_id=? AND workspace_id=?""",
             (job_id, owner_id, workspace_id),
         ).fetchone()
