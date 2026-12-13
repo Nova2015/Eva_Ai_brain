@@ -308,6 +308,19 @@ def instantiate_workflow(
         raise ValueError("data_id must be a non-empty string when provided")
     validated = validate_workflow(workflow_id)
     ordered_steps = validated["steps"]
+    classification = "private"
+    if data_id is not None:
+        from ..data_governance import get_record
+
+        source_record = get_record(data_id)
+        if source_record is None:
+            raise KeyError(f"Unknown governed Data ID: {data_id}")
+        if (
+            source_record.get("owner_id") != owner_id
+            or source_record.get("workspace_id") != workspace_id
+        ):
+            raise PermissionError("Workflow source is outside the requested owner/workspace scope")
+        classification = source_record["classification"]
 
     # Preflight all tool gates before creating any partial workflow.
     for step in ordered_steps:
@@ -330,6 +343,7 @@ def instantiate_workflow(
                     "workflow_step": step["step_id"],
                 },
                 data_id=data_id,
+                classification=classification,
                 workflow_id=workflow_run_id,
                 step_id=step["step_id"],
                 depends_on=step["depends_on"],
