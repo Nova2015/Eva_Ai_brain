@@ -234,6 +234,54 @@ def validate_workflow(workflow_id: str) -> dict[str, Any]:
     }
 
 
+
+def assess_workflow_readiness(workflow_id: str) -> dict[str, Any]:
+    """Report whether every workflow tool is locally validated and ready.
+
+    This is a read-only preflight: it never enables tools, executes software,
+    creates jobs, or grants engineering approval.
+    """
+    validated = validate_workflow(workflow_id)
+    tool_results: list[dict[str, Any]] = []
+    all_ready = True
+    for tool_id in sorted({step["tool_id"] for step in validated["steps"]}):
+        tool = tool_registry.get_tool(tool_id)
+        if tool is None:
+            status = "missing"
+            reason = "Tool is not registered"
+        elif not tool.get("enabled"):
+            status = "disabled"
+            reason = "Tool has not been explicitly enabled"
+        elif tool.get("validation_status") != "path_verified":
+            status = "not_validated"
+            reason = "Tool installation has not been validated"
+        else:
+            try:
+                tool_registry.resolve_tool(tool_id)
+            except (KeyError, PermissionError, ValueError, OSError) as exc:
+                status = "invalid"
+                reason = str(exc)
+            else:
+                status = "ready"
+                reason = None
+        if status != "ready":
+            all_ready = False
+        tool_results.append({
+            "tool_id": tool_id,
+            "status": status,
+            "reason": reason,
+        })
+    return {
+        "workflow_id": workflow_id,
+        "valid": True,
+        "ready": all_ready,
+        "tools": tool_results,
+        "execution_performed": False,
+        "approval_granted": False,
+        "machine_started": False,
+    }
+
+
 def instantiate_workflow(
     workflow_id: str,
     *,
