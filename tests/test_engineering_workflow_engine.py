@@ -545,7 +545,6 @@ def test_execution_adapter_allowlist_fails_closed_and_blocks_machine_jobs():
     )
     assert review["execution_mode"] == "human_review_only"
     assert review["launch_allowed"] is False
-\n
 
 def test_execution_adapter_catalog_api_is_authenticated_and_never_enables_launch():
     from fastapi import HTTPException
@@ -560,7 +559,6 @@ def test_execution_adapter_catalog_api_is_authenticated_and_never_enables_launch
     assert response["machine_start_allowed"] is False
     assert response["adapters"]
     assert all(item["launch_allowed"] is False for item in response["adapters"])
-\n
 
 def test_adapter_catalog_distinguishes_real_execution_from_planning_only():
     from src.engineering import execution_adapters
@@ -582,4 +580,3 @@ def test_adapter_catalog_distinguishes_real_execution_from_planning_only():
         item["launch_allowed"] is False
         for item in execution_adapters.list_execution_adapters()
     )
-\n
