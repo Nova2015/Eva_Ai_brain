@@ -446,3 +446,53 @@ def test_legacy_job_claim_and_completion_are_disabled():
             actor_id="runner-a",
             output_manifest={"artifacts": []},
         )
+
+def test_verified_job_outputs_are_registered_as_governed_data_ids(tmp_path, monkeypatch):
+    from src.data_governance import get_record, list_audit_events
+
+    _enable_tool(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    job = job_manager.create_job(
+        job_type="analysis", tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
+        input_manifest={"operation": "mesh_validation"},
+        classification="private", requires_approval=False,
+    )
+    artifact_root = tmp_path / "artifacts"
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    artifact = artifact_dir / "mesh.msh"
+    artifact.write_bytes(b"verified engineering mesh")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
+
+    claimed = runner_leases.claim_runner_job(
+        job["job_id"], owner_id="owner-1", workspace_id="cad",
+        machine_id="machine-b", runner_id="runner-1", actor_id="owner-1",
+    )
+    completed = runner_leases.complete_runner_job(
+        job["job_id"], owner_id="owner-1", workspace_id="cad",
+        machine_id="machine-b", runner_id="runner-1",
+        lease_token=claimed["lease_token"], actor_id="owner-1",
+        output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": digest}]},
+        verify_dir=job_manager.resolve_job_artifact_dir(
+            job["job_id"], owner_id="owner-1", workspace_id="cad"
+        ),
+    )
+
+    output_artifact = completed["output_manifest"]["artifacts"][0]
+    assert output_artifact["sha256"] == digest
+    assert output_artifact["data_id"].startswith("EVA-DATA-")
+    assert output_artifact["classification"] == "confidential"
+    record = get_record(output_artifact["data_id"])
+    assert record["owner_id"] == "owner-1"
+    assert record["workspace_id"] == "cad"
+    assert record["sha256"] == digest
+    assert record["classification"] == "confidential"
+    events = list_audit_events(output_artifact["data_id"])
+    assert events[0]["action"] == "import_registered"
+    job_events = job_manager.list_job_events(
+        job["job_id"], owner_id="owner-1", workspace_id="cad"
+    )
+    completion_event = next(event for event in job_events if event["action"] == "job_completed")
+    assert output_artifact["data_id"] in completion_event["details"]["artifact_data_ids"]
