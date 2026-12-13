@@ -459,3 +459,110 @@ def test_calculix_execution_api_requires_authentication(governed_deck):
     with pytest.raises(HTTPException) as exc:
         routes.engineering_execute_calculix_job(request, user_id="anonymous")
     assert exc.value.status_code == 401
+
+
+
+def test_generated_calculix_deck_requires_separate_one_use_execute_permission(
+    governed_deck, tmp_path, monkeypatch
+):
+    from src.data_governance import set_permissions
+
+    _, record = governed_deck
+    set_permissions(
+        record["data_id"],
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": [], "delete": []},
+        actor_id="owner-1",
+    )
+    with pytest.raises(PermissionError, match="Execute permission"):
+        _stage(governed_deck)
+
+    approval = calculix_execution.approve_calculix_execution_permission(
+        record["data_id"], owner_id="owner-1", workspace_id="cad",
+        actor_id="owner-1", approved=True,
+    )
+    result = calculix_execution.grant_approved_calculix_execution_permission(
+        approval["approval_id"], record["data_id"], owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1",
+    )
+    assert result["execute_permission_granted"] is True
+    assert result["solver_execution_performed"] is False
+    assert result["permissions"]["execute"] == ["owner-1"]
+    assert result["permissions"]["read"] == ["owner-1"]
+    assert result["permissions"]["write"] == ["owner-1"]
+    staged = _stage(governed_deck)
+    assert staged["status"] == "staged_not_executed"
+    with pytest.raises(PermissionError, match="already consumed"):
+        calculix_execution.grant_approved_calculix_execution_permission(
+            approval["approval_id"], record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+
+def test_calculix_execute_permission_approval_rejects_deck_tampering(
+    governed_deck,
+):
+    path, record = governed_deck
+    from src.data_governance import set_permissions
+
+    set_permissions(
+        record["data_id"],
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": [], "delete": []},
+        actor_id="owner-1",
+    )
+    approval = calculix_execution.approve_calculix_execution_permission(
+        record["data_id"], owner_id="owner-1", workspace_id="cad",
+        actor_id="owner-1", approved=True,
+    )
+    path.write_text(path.read_text(encoding="utf-8") + "** tampered\n", encoding="utf-8")
+    with pytest.raises(PermissionError, match="SHA-256 changed"):
+        calculix_execution.grant_approved_calculix_execution_permission(
+            approval["approval_id"], record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+
+def test_calculix_execute_permission_api_is_authenticated_and_does_not_run_solver(
+    governed_deck,
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.auth_dependency import get_user_id
+    from src.data_governance import set_permissions
+    from src.engineering.routes import router
+
+    _, record = governed_deck
+    set_permissions(
+        record["data_id"],
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": [], "delete": []},
+        actor_id="owner-1",
+    )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_user_id] = lambda: "owner-1"
+    with TestClient(app) as client:
+        approved = client.post("/engineering/fea/calculix/execute-permission/approve", json={
+            "deck_data_id": record["data_id"], "workspace_id": "cad", "approved": True,
+        })
+        assert approved.status_code == 200, approved.text
+        granted = client.post("/engineering/fea/calculix/execute-permission/grant", json={
+            "deck_data_id": record["data_id"], "workspace_id": "cad",
+            "approval_id": approved.json()["approval"]["approval_id"],
+        })
+        assert granted.status_code == 200, granted.text
+        assert granted.json()["result"]["solver_execution_performed"] is False
+        assert granted.json()["result"]["execute_permission_granted"] is True
+
+
+def test_calculix_execute_permission_api_rejects_missing_authentication():
+    from fastapi import FastAPI
+    from src.engineering.routes import router
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.post("/engineering/fea/calculix/execute-permission/approve", json={
+            "deck_data_id": "missing", "workspace_id": "cad", "approved": True,
+        })
+    assert response.status_code == 401
+
