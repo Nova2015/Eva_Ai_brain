@@ -286,7 +286,13 @@ def create_job(
     except (TypeError, ValueError) as exc:
         raise ValueError("input_manifest must be JSON serializable") from exc
 
-    tool = tool_registry.resolve_tool(tool_id)
+    # CalculiX is executed inside its pinned Docker image; the host does not
+    # need a separately installed ccx binary.
+    runtime_tool_id = (
+        "docker" if tool_id == "calculix" and job_type in {"fea_solve", "analysis"}
+        else tool_id
+    )
+    tool = tool_registry.resolve_tool(runtime_tool_id)
     if tool["machine_start_allowed"]:
         raise PermissionError("Tool is not permitted to start a machine")
     material_id = input_manifest.get("material_id")
