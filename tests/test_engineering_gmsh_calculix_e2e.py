@@ -144,6 +144,23 @@ def test_real_governed_step_to_gmsh_to_calculix_end_to_end(tmp_path, monkeypatch
     assert deck_record["component_id"] == "e2e-block"
     assert deck["solver_execution_performed"] is False
 
+    # Deck preparation grants read/write only. Execute permission requires
+    # its own owner-approved, one-use grant before solver staging is allowed.
+    with pytest.raises(PermissionError, match="Execute permission"):
+        calculix_execution.stage_calculix_job(
+            deck["deck_data_id"], owner_id="owner-e2e",
+            workspace_id="cad-e2e", actor_id="owner-e2e",
+        )
+    permission_approval = calculix_execution.approve_calculix_execution_permission(
+        deck["deck_data_id"], owner_id="owner-e2e", workspace_id="cad-e2e",
+        actor_id="owner-e2e", approved=True,
+    )
+    permission_grant = calculix_execution.grant_approved_calculix_execution_permission(
+        permission_approval["approval_id"], deck["deck_data_id"],
+        owner_id="owner-e2e", workspace_id="cad-e2e", actor_id="owner-e2e",
+    )
+    assert permission_grant["solver_execution_performed"] is False
+
     calculix_staged = calculix_execution.stage_calculix_job(
         deck["deck_data_id"], owner_id="owner-e2e",
         workspace_id="cad-e2e", actor_id="owner-e2e",
