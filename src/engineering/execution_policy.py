@@ -124,7 +124,7 @@ def approve_execution(
     """Create a one-use approval bound to artifact, tool and optional runtime identity."""
     if approved is not True:
         raise PermissionError("Separate explicit approval is required for CAD execution")
-    if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight", "topology_optimization_2d"}:
+    if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight", "topology_optimization_2d", "calculix"}:
         raise ValueError("Unsupported governed engineering execution tool")
     record = _validate_artifact_scope(
         artifact_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
