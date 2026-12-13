@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import job_manager, tool_registry
+from . import execution_adapters, job_manager, tool_registry
 
 from ..data_governance import authorize_data_action, get_record, register_import
 
@@ -195,6 +195,13 @@ def claim_runner_job(
                         "classification": data_record["classification"],
                         "file_path": str(resolved_artifact_path),
                     })
+        adapter = execution_adapters.resolve_execution_adapter(
+            row["tool_id"], row["job_type"]
+        )
+        if adapter["execution_mode"] == "human_review_only":
+            raise PermissionError(
+                "This workflow step is a human review gate and cannot be claimed by an execution runner"
+            )
         tool = tool_registry.resolve_tool(row["tool_id"], conn=conn)
         if tool["machine_start_allowed"]:
             raise PermissionError("Automatic machine start is prohibited")
@@ -239,6 +246,7 @@ def claim_runner_job(
     return {
         "job": job,
         "tool_identity": tool_identity,
+        "execution_adapter": adapter,
         "lease_token": token,
         "lease_expires_at": expires,
         "lease_generation": generation,
