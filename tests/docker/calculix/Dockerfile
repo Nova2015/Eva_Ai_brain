@@ -8,7 +8,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends calculix-ccx=2.21-1 \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin eva \
     && mkdir -p /work \
     && chown 1000:1000 /work
 
