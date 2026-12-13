@@ -329,6 +329,7 @@ def test_engineering_job_cannot_downgrade_governed_source_classification(tmp_pat
 
 def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkeypatch):
     _enable_tool(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
     job = job_manager.create_job(
         job_type="analysis", tool_id="freecad", owner_id="owner-1",
         workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
