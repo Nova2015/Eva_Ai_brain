@@ -19,7 +19,11 @@ _MAX_MESH_BYTES = 512 * 1024 * 1024
 _MAX_NODES = 5_000_000
 _MAX_ELEMENTS = 5_000_000
 _SUPPORTED_3D = {4: ("C3D4", 4), 5: ("C3D8", 8)}
-_ALLOWED_LOWER_DIMENSION = {1, 2, 3, 8, 9, 10, 15, 16, *range(20, 29)}
+_LOWER_DIMENSION_NODES = {
+    1: 2, 2: 3, 3: 4, 8: 3, 9: 6, 10: 9, 15: 1, 16: 8,
+    20: 9, 21: 10, 22: 12, 23: 15, 24: 15, 25: 21,
+    26: 4, 27: 5, 28: 6,
+}
 _KNOWN_UNSUPPORTED_3D = {6, 7, 11, 12, 13, 14, 17, 18, 19, *range(29, 32), *range(92, 100)}
 
 
@@ -124,6 +128,10 @@ def parse_gmsh_msh22_ascii(path: str | os.PathLike[str]) -> dict[str, Any]:
         element_ids.add(element_id)
         if tag_count < 0 or tag_count > 64 or len(parts) < 3 + tag_count:
             raise ValueError(f"Invalid MSH element tags at record {line_number}")
+        try:
+            [int(value) for value in parts[3:3 + tag_count]]
+        except ValueError as exc:
+            raise ValueError(f"Invalid MSH element tags at record {line_number}") from exc
         connectivity = parts[3 + tag_count:]
         if element_code in _SUPPORTED_3D:
             expected_type, expected_nodes = _SUPPORTED_3D[element_code]
@@ -143,7 +151,24 @@ def parse_gmsh_msh22_ascii(path: str | os.PathLike[str]) -> dict[str, Any]:
             raise ValueError(
                 f"Unsupported 3D Gmsh element type {element_code}; only linear tetra4 and hexa8 are accepted"
             )
-        elif element_code in _ALLOWED_LOWER_DIMENSION:
+        elif element_code in _LOWER_DIMENSION_NODES:
+            expected_nodes = _LOWER_DIMENSION_NODES[element_code]
+            if len(connectivity) != expected_nodes:
+                raise ValueError(
+                    f"MSH lower-dimensional element {element_id} has invalid connectivity"
+                )
+            try:
+                refs = [int(value) for value in connectivity]
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid node reference in MSH element {element_id}"
+                ) from exc
+            if any(value <= 0 or value not in node_ids for value in refs):
+                raise ValueError(f"MSH element {element_id} references a missing node")
+            if len(set(refs)) != expected_nodes:
+                raise ValueError(
+                    f"MSH element {element_id} contains duplicate node references"
+                )
             continue
         else:
             raise ValueError(f"Unknown or unsupported Gmsh element type {element_code}")
