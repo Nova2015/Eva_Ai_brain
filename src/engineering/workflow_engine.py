@@ -395,7 +395,9 @@ def get_workflow_run_status(
         if step_id not in expected or step_id in by_step:
             raise ValueError("Workflow run contains an unknown or duplicate step")
         step = expected[step_id]
-        input_manifest = job.get("input_manifest") or {}
+        input_manifest = job.get("input_manifest")
+        if not isinstance(input_manifest, dict):
+            raise ValueError("Workflow run contains a malformed input manifest")
         if (
             job.get("tool_id") != step["tool_id"]
             or job.get("job_type") != step["job_type"]
@@ -424,21 +426,29 @@ def get_workflow_run_status(
             })
             continue
         manifest = job.get("output_manifest") or {}
+        if not isinstance(manifest, dict):
+            raise ValueError("Workflow run contains a malformed output manifest")
         raw_artifacts = manifest.get("artifacts", [])
         if not isinstance(raw_artifacts, list):
             raise ValueError("Workflow run contains a malformed output artifact manifest")
-        artifacts = [
-            {
+        if job["status"] == "succeeded" and not raw_artifacts:
+            raise ValueError("Succeeded workflow step has no output artifacts")
+        artifacts = []
+        for artifact in raw_artifacts:
+            if (
+                not isinstance(artifact, dict)
+                or not isinstance(artifact.get("name"), str)
+                or not isinstance(artifact.get("sha256"), str)
+                or not isinstance(artifact.get("data_id"), str)
+                or not isinstance(artifact.get("classification"), str)
+            ):
+                raise ValueError("Workflow run contains an ungoverned output artifact")
+            artifacts.append({
                 "name": artifact["name"],
                 "sha256": artifact["sha256"],
-                "data_id": artifact.get("data_id"),
-                "classification": artifact.get("classification"),
-            }
-            for artifact in raw_artifacts
-            if isinstance(artifact, dict)
-            and isinstance(artifact.get("name"), str)
-            and isinstance(artifact.get("sha256"), str)
-        ]
+                "data_id": artifact["data_id"],
+                "classification": artifact["classification"],
+            })
         step_results.append({
             "step_id": step["step_id"],
             "job_id": job["job_id"],
