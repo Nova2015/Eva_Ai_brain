@@ -517,6 +517,7 @@ def run_governed_topology_optimization(
         raise ValueError("Topology result root must be a directory")
 
     result_dir = Path(tempfile.mkdtemp(prefix="topology-result-", dir=str(result_root)))
+    registered_data_id = None
     try:
         result_path = result_dir / "topology_result.json"
         with result_path.open("x", encoding="utf-8", newline="\\n") as handle:
@@ -543,6 +544,7 @@ def run_governed_topology_optimization(
             project_id=record.get("project_id"),
             component_id=record.get("component_id"),
         )
+        registered_data_id = imported["data_id"]
         if sha256_file(result_path) != imported["sha256"]:
             raise PermissionError("Topology result SHA-256 changed after governance registration")
         record_governance_event(
@@ -566,7 +568,9 @@ def run_governed_topology_optimization(
             "source": imported["source"],
         }
     except Exception:
-        if result_dir.exists():
+        # Once registered, keep the artifact on disk even if a later audit step fails;
+        # deleting it would leave a dangling Governance record.
+        if registered_data_id is None and result_dir.exists():
             shutil.rmtree(result_dir, ignore_errors=True)
         raise
     return result
