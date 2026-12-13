@@ -229,8 +229,22 @@ def claim_runner_job(
 
     job = job_manager.get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)
     job["dependency_artifacts"] = dependency_artifacts
-    return {"job": job, "lease_token": token, "lease_expires_at": expires,
-            "lease_generation": generation}
+    tool_identity = {
+        "tool_id": tool["tool_id"],
+        "executable_path": str(Path(tool["executable_path"]).resolve(strict=True)),
+        "executable_sha256": tool["executable_sha256"],
+        "version": tool.get("version"),
+        "machine_start_allowed": False,
+    }
+    return {
+        "job": job,
+        "tool_identity": tool_identity,
+        "lease_token": token,
+        "lease_expires_at": expires,
+        "lease_generation": generation,
+        "execution_performed": False,
+        "machine_started": False,
+    }
 
 
 def heartbeat_runner_job(
