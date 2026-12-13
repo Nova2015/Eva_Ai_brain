@@ -231,8 +231,8 @@ def test_approved_deck_preparation_uses_read_only_mesh_and_one_use_token(
     monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering-output"))
     mesh, mesh_record = _governed_mesh(tmp_path, monkeypatch)
     # Optimized HEX8 mesh export intentionally carries no execute permission.
-    from src.data_governance import update_permissions
-    update_permissions(
+    from src.data_governance import set_permissions
+    set_permissions(
         mesh_record["data_id"], actor_id="owner-1",
         permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": [], "delete": []},
     )
