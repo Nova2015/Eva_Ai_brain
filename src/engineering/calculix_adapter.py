@@ -99,6 +99,9 @@ def build_calculix_static_deck(
     boundary_conditions: list[dict[str, Any]],
     concentrated_loads: list[dict[str, Any]],
     approved: bool,
+    source_classification: str = "confidential",
+    project_id: str | None = None,
+    component_id: str | None = None,
 ) -> dict[str, Any]:
     if approved is not True:
         raise PermissionError("Explicit approval is required to prepare a CalculiX input deck")
@@ -261,6 +264,17 @@ def build_calculix_static_deck(
         raise ValueError("Generated CalculiX input failed structural validation: " +
                          "; ".join(validation["issues"]))
 
+    classification_rank = {
+        "public": 0, "internal": 1, "confidential": 2, "restricted": 3,
+    }
+    if source_classification not in classification_rank:
+        deck_path.unlink(missing_ok=True)
+        raise ValueError("Source data classification is invalid")
+    deck_classification = (
+        source_classification
+        if classification_rank[source_classification] >= classification_rank["confidential"]
+        else "confidential"
+    )
     try:
         generated_record = register_import(
             deck_path,
@@ -268,7 +282,9 @@ def build_calculix_static_deck(
             owner_id=owner_id,
             workspace_id=workspace_id,
             actor_id=actor_id,
-            classification="confidential",
+            classification=deck_classification,
+            project_id=project_id,
+            component_id=component_id,
         )
     except Exception:
         deck_path.unlink(missing_ok=True)
@@ -286,6 +302,9 @@ def build_calculix_static_deck(
         "node_count": len(node_map),
         "element_count": len(normalized_elements),
         "unit_system": "mm-N-MPa",
+        "classification": deck_classification,
+        "project_id": project_id,
+        "component_id": component_id,
         "validation": validation,
         "status": "prepared_for_review",
         "created_by": actor_id,
