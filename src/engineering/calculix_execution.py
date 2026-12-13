@@ -276,8 +276,8 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         if path.stem != "model" or path.suffix.lower() not in _ALLOWED_OUTPUT_SUFFIXES - {".inp"}:
             raise ValueError("CalculiX produced an unexpected output file: " + path.name)
         size = path.stat().st_size
-        if size <= 0:
-            raise ValueError("CalculiX produced an empty output file: " + path.name)
+        if size <= 0 or size > _MAX_OUTPUT_BYTES:
+            raise ValueError("CalculiX output is empty or exceeds the 2 GiB per-file limit: " + path.name)
         total_bytes += size
         if total_bytes > _MAX_OUTPUT_BYTES:
             raise ValueError("CalculiX outputs exceed the 2 GiB total limit")
@@ -289,19 +289,28 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
     if not {".dat", ".frd", ".sta"}.issubset(by_suffix):
         raise ValueError("CalculiX must produce non-empty .dat, .frd and .sta result files")
     dat_path = output_dir / "model.dat"
+    completion_seen = False
     try:
-        dat_text = dat_path.read_text(encoding="utf-8", errors="replace")
+        with dat_path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .dat contains an oversized line")
+                lowered = line.casefold()
+                if "job finished" in lowered:
+                    completion_seen = True
+                if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
+                    raise ValueError("CalculiX .dat result contains a fatal solver error")
     except OSError as exc:
         raise ValueError("CalculiX .dat result could not be read") from exc
-    if "job finished" not in dat_text.casefold():
+    if not completion_seen:
         raise ValueError("CalculiX .dat result does not contain the successful completion marker")
-    if re.search(r"\*+\s*(?:error|fatal)", dat_text, re.IGNORECASE):
-        raise ValueError("CalculiX .dat result contains a fatal solver error")
-    frd_head = (output_dir / "model.frd").read_text(encoding="ascii", errors="replace")[:16].lstrip()
+    with (output_dir / "model.frd").open("rb") as stream:
+        frd_head = stream.read(16).decode("ascii", errors="replace").lstrip()
     if not frd_head.startswith("1C"):
         raise ValueError("CalculiX .frd result has an invalid header")
-    sta_text = (output_dir / "model.sta").read_text(encoding="ascii", errors="replace")
-    if "STEP" not in sta_text.upper() or "INCREMENT" not in sta_text.upper():
+    with (output_dir / "model.sta").open("rb") as stream:
+        sta_head = stream.read(4096).decode("ascii", errors="replace").upper()
+    if "STEP" not in sta_head or "INCREMENT" not in sta_head:
         raise ValueError("CalculiX .sta result has an invalid status header")
     return {
         "status": "validated",
