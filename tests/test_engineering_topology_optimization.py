@@ -185,6 +185,38 @@ def test_final_compliance_is_finite_and_positive():
     assert result["compliance"] > 0
 
 
+def test_optimized_compliance_improves_over_uniform_volume_baseline():
+    from src.engineering.topology_optimization import (
+        _assemble_and_solve, _element_stiffness, _mesh,
+        _parse_fixed_dofs, _parse_loads,
+    )
+
+    args = _case(nx=12, ny=4, max_iterations=80)
+    optimized = _optimize_topology_2d(**args)
+
+    coordinates, connectivity, _, dx, dy = _mesh(
+        args["nx"], args["ny"], args["length_mm"], args["height_mm"]
+    )
+    force = np.zeros(2 * len(coordinates), dtype=float)
+    for index, value in _parse_loads(args["loads"], len(coordinates)).items():
+        force[index] = value
+    fixed = _parse_fixed_dofs(args["fixed_dofs"], len(coordinates))
+    ke = _element_stiffness(
+        dx, dy, args["thickness_mm"],
+        args["young_modulus_mpa"], args["poisson_ratio"],
+    )
+    uniform_density = np.full(args["nx"] * args["ny"], args["volume_fraction"])
+    uniform_compliance, _ = _assemble_and_solve(
+        uniform_density, connectivity, ke, force, fixed,
+        args.get("penalization", 3.0), args.get("minimum_density", 0.001),
+    )
+
+    assert optimized["status"] == "converged"
+    assert optimized["volume_constraint_satisfied"] is True
+    assert optimized["compliance"] < uniform_compliance
+    assert optimized["compliance"] <= uniform_compliance * 0.99
+
+
 def test_12_by_4_cantilever_numerical_benchmark():
     nx, ny = 12, 4
     nodes_per_row = nx + 1
