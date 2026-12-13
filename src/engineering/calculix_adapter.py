@@ -239,7 +239,13 @@ def build_calculix_static_deck(
     lines.append("*CLOAD")
     for node_id, dof, value in normalized_loads:
         lines.append(f"{node_id}, {dof}, {value:.12g}")
-    lines.append("*END STEP")
+    lines.extend([
+        "*NODE FILE",
+        "U",
+        "*EL FILE",
+        "S,E",
+        "*END STEP",
+    ])
     deck_text = "\n".join(lines) + "\n"
 
     output_dir = _output_dir()
