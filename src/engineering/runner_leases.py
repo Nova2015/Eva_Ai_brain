@@ -207,7 +207,8 @@ def claim_runner_job(
             raise PermissionError(
                 "This workflow step is a human review gate and cannot be claimed by an execution runner"
             )
-        tool = tool_registry.resolve_tool(row["tool_id"], conn=conn)
+        runtime_tool_id = adapter.get("runtime_tool_id", row["tool_id"])
+        tool = tool_registry.resolve_tool(runtime_tool_id, conn=conn)
         if tool["machine_start_allowed"]:
             raise PermissionError("Automatic machine start is prohibited")
 
@@ -243,6 +244,7 @@ def claim_runner_job(
     job["dependency_artifacts"] = dependency_artifacts
     tool_identity = {
         "tool_id": tool["tool_id"],
+        "requested_tool_id": row["tool_id"],
         "executable_path": str(Path(tool["executable_path"]).resolve(strict=True)),
         "executable_sha256": tool["executable_sha256"],
         "version": tool.get("version"),
