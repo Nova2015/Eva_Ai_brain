@@ -69,9 +69,9 @@ def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor
         raise PermissionError("CalculiX deck is outside the requested owner/workspace scope")
     if record.get("source") != "engineering_generated:calculix_deck":
         raise PermissionError("Only EVA-generated CalculiX input decks may be executed")
-    if not authorize_data_action(
-        deck_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
-    ):
+    permissions = record.get("permissions")
+    execute_principals = permissions.get("execute", []) if isinstance(permissions, dict) else None
+    if not isinstance(execute_principals, list) or actor_id not in execute_principals:
         raise PermissionError("Execute permission is required for the governed CalculiX deck")
     path = Path(record["file_path"])
     if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".inp":
@@ -199,13 +199,14 @@ def _validate_deck_for_execution_permission(
     digest = sha256_file(path)
     if digest != record.get("sha256"):
         raise PermissionError("Governed CalculiX deck SHA-256 changed")
-    if authorize_data_action(
-        deck_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
-    ):
-        raise ValueError("CalculiX deck already has execute permission")
     permissions = record.get("permissions")
     if not isinstance(permissions, dict):
         raise ValueError("Governed CalculiX deck permissions are invalid")
+    execute_principals = permissions.get("execute", [])
+    if not isinstance(execute_principals, list):
+        raise ValueError("Governed CalculiX deck execute permissions are invalid")
+    if actor_id in execute_principals:
+        raise ValueError("CalculiX deck already has execute permission")
     canonical = json.dumps(permissions, sort_keys=True, separators=(",", ":"), allow_nan=False)
     permissions_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return record, path, permissions_sha
