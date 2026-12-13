@@ -343,3 +343,70 @@ def test_governed_topology_rejects_caller_identity_fields_in_request(tmp_path, m
             record["data_id"], approval["approval_id"],
             owner_id="owner-1", workspace_id="engineering", actor_id="owner-1",
         )
+
+
+
+def test_topology_api_approval_and_execution_endpoints(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from src.engineering.topology_routes import (
+        TopologyOptimizationApprovalRequest, TopologyOptimizationExecuteRequest,
+        engineering_approve_topology_optimization, engineering_run_topology_optimization,
+    )
+
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    _, record = _governed_request_file(tmp_path)
+    approval_response = engineering_approve_topology_optimization(
+        TopologyOptimizationApprovalRequest(
+            request_data_id=record["data_id"], workspace_id="engineering", approved=True,
+        ),
+        user_id="owner-1",
+    )
+    assert approval_response["ok"] is True
+    assert approval_response["execution_performed"] is False
+    assert approval_response["machine_started"] is False
+    execution_response = engineering_run_topology_optimization(
+        TopologyOptimizationExecuteRequest(
+            request_data_id=record["data_id"], workspace_id="engineering",
+            approval_id=approval_response["approval"]["approval_id"],
+        ),
+        user_id="owner-1",
+    )
+    assert execution_response["ok"] is True
+    assert execution_response["result"]["approval"]["approval_token_verified"] is True
+    assert execution_response["machine_started"] is False
+
+
+def test_topology_api_rejects_unauthenticated_approval(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from src.engineering.topology_routes import (
+        TopologyOptimizationApprovalRequest, engineering_approve_topology_optimization,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        engineering_approve_topology_optimization(
+            TopologyOptimizationApprovalRequest(
+                request_data_id="unknown", workspace_id="engineering", approved=True,
+            ),
+            user_id="anonymous",
+        )
+    assert exc.value.status_code == 401
+
+
+def test_topology_api_requires_explicit_approval(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from src.engineering.topology_routes import (
+        TopologyOptimizationApprovalRequest, engineering_approve_topology_optimization,
+    )
+
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    _, record = _governed_request_file(tmp_path)
+    with pytest.raises(HTTPException) as exc:
+        engineering_approve_topology_optimization(
+            TopologyOptimizationApprovalRequest(
+                request_data_id=record["data_id"], workspace_id="engineering", approved=False,
+            ),
+            user_id="owner-1",
+        )
+    assert exc.value.status_code == 403
