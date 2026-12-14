@@ -621,14 +621,14 @@ def run_calculix_job(
         owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
         execution_identity=identity,
     )
-    record_governance_event(
-        deck_data_id, "calculix_execution_started",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"job_id": staged_job["job_id"], "image_digest": image_digest,
-                 "timeout_seconds": timeout_seconds, "deck_sha256": record["sha256"]},
-    )
     registered = []
     try:
+        record_governance_event(
+            deck_data_id, "calculix_execution_started",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "image_digest": image_digest,
+                     "timeout_seconds": timeout_seconds, "deck_sha256": record["sha256"]},
+        )
         output_input = output_dir / "model.inp"
         with staged_input.open("rb") as src, output_input.open("xb") as dst:
             shutil.copyfileobj(src, dst, length=1024 * 1024)
