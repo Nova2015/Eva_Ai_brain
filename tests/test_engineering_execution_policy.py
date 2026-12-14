@@ -1767,3 +1767,43 @@ def test_execution_start_audit_failure_is_recorded_and_never_launches_tool(
             _run_preflight(staged, image, approval)
 
     assert audit_actions == ["cad_execution_approval_consumed", started_action, failed_action]
+
+
+def test_approval_grant_audit_failure_revokes_unusable_approval(governed_macro, monkeypatch):
+    _, record = governed_macro
+    real_audit = execution_policy.record_governance_event
+
+    def fail_grant(data_id, action, **kwargs):
+        if action == "cad_execution_approval_granted":
+            raise OSError("injected approval-grant audit failure")
+        return real_audit(data_id, action, **kwargs)
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", fail_grant)
+    with pytest.raises(OSError, match="injected approval-grant audit failure"):
+        execution_policy.approve_execution(
+            record["data_id"], tool_id="freecad", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+    with execution_policy._connect() as conn:
+        audit = conn.execute(
+            """SELECT approval_id, governance_audit_status, audit_error
+               FROM engineering_execution_approval_audit
+               WHERE artifact_data_id=? AND event_action='cad_execution_approval_granted'
+               ORDER BY created_at DESC LIMIT 1""",
+            (record["data_id"],),
+        ).fetchone()
+        approval_row = conn.execute(
+            "SELECT revoked_at, consumed_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (audit["approval_id"],),
+        ).fetchone()
+
+    assert audit["governance_audit_status"] == "failed"
+    assert "injected approval-grant audit failure" in audit["audit_error"]
+    assert approval_row["revoked_at"] is not None
+    assert approval_row["consumed_at"] is None
+    with pytest.raises(PermissionError, match="revoked"):
+        execution_policy.consume_execution_approval(
+            audit["approval_id"], record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
