@@ -2921,3 +2921,118 @@ def list_pending_execution_approval_audits(
             (owner_id, workspace_id),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+
+def recover_execution_approval_audit(
+    approval_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> dict[str, str]:
+    """Idempotently repair one pending/failed approval lifecycle audit event."""
+    if not isinstance(approval_id, str) or not approval_id.startswith("EVA-EXEC-"):
+        raise ValueError("A valid execution approval ID is required")
+    if any(not isinstance(value, str) or not value.strip()
+           for value in (owner_id, workspace_id, actor_id)):
+        raise ValueError("owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may recover execution approval audits")
+
+    with _connect() as conn:
+        _init(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT p.*, a.actor_id AS audit_actor_id, a.event_action,
+                      a.governance_audit_status
+               FROM engineering_execution_approvals AS p
+               JOIN engineering_execution_approval_audit AS a
+                 ON a.approval_id=p.approval_id
+               WHERE p.approval_id=? AND p.owner_id=? AND p.workspace_id=?
+                 AND a.owner_id=? AND a.workspace_id=?""",
+            (approval_id, owner_id, workspace_id, owner_id, workspace_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            raise KeyError("Execution approval audit was not found in this owner/workspace scope")
+        if row["approved_by"] != actor_id or row["audit_actor_id"] != actor_id:
+            conn.rollback()
+            raise PermissionError("Execution approval audit belongs to a different actor")
+        if row["governance_audit_status"] not in {"pending", "failed"}:
+            conn.rollback()
+            raise ValueError("Execution approval audit is not pending or failed")
+        action = row["event_action"]
+        if action == "cad_execution_approval_granted":
+            if row["consumed_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Consumed approval cannot have an unresolved grant audit")
+            details = {
+                "approval_id": approval_id,
+                "tool_id": row["tool_id"],
+                "artifact_sha256": row["artifact_sha256"],
+                "execution_identity": row["execution_identity"],
+            }
+            idempotency_key = f"{approval_id}:grant"
+        elif action == "cad_execution_approval_consumed":
+            if row["consumed_at"] is None or row["revoked_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Consumed audit does not match the approval lifecycle state")
+            details = {
+                "approval_id": approval_id,
+                "tool_id": row["tool_id"],
+                "artifact_sha256": row["artifact_sha256"],
+                "execution_identity": row["execution_identity"],
+            }
+            idempotency_key = f"{approval_id}:consume"
+        elif action == "cad_execution_approval_revoked":
+            if row["revoked_at"] is None or row["consumed_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Revoked audit does not match the approval lifecycle state")
+            details = {"approval_id": approval_id, "tool_id": row["tool_id"]}
+            idempotency_key = f"{approval_id}:revoke"
+        else:
+            conn.rollback()
+            raise ValueError("Unsupported execution approval audit action")
+        artifact_data_id = row["artifact_data_id"]
+        tool_id = row["tool_id"]
+        conn.commit()
+
+    # The stable key makes retries safe if the event was committed but local
+    # finalization failed. A payload mismatch is rejected by the governance store.
+    record_governance_event(
+        artifact_data_id,
+        action,
+        owner_id=owner_id,
+        workspace_id=workspace_id,
+        actor_id=actor_id,
+        details=details,
+        idempotency_key=idempotency_key,
+    )
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND owner_id=? AND workspace_id=?
+                 AND event_action=? AND governance_audit_status IN ('pending', 'failed')""",
+            (approval_id, owner_id, workspace_id, action),
+        )
+        if cursor.rowcount != 1:
+            current = conn.execute(
+                """SELECT governance_audit_status, event_action
+                   FROM engineering_execution_approval_audit
+                   WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
+            if current is None or current["event_action"] != action or current["governance_audit_status"] != "recorded":
+                conn.rollback()
+                raise RuntimeError("Approval audit changed during recovery; inspect pending audit state")
+        conn.commit()
+    return {
+        "approval_id": approval_id,
+        "artifact_data_id": artifact_data_id,
+        "tool_id": tool_id,
+        "event_action": action,
+        "status": "recorded",
+    }
