@@ -2130,6 +2130,7 @@ def test_grant_audit_guard_blocks_consumption_when_auto_revoke_persistence_fails
 
     monkeypatch.setattr(execution_policy, "record_governance_event", fail_grant_audit)
     with execution_policy._connect() as conn:
+        execution_policy._init(conn)
         conn.execute(
             """CREATE TRIGGER fail_approval_auto_revoke
                BEFORE UPDATE OF revoked_at ON engineering_execution_approvals
