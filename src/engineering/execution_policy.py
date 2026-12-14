@@ -170,7 +170,7 @@ def approve_execution(
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"approval_id": approval_id, "tool_id": tool_id,
                      "artifact_sha256": record["sha256"],
-                     "execution_identity": execution_identity},,
+                     "execution_identity": execution_identity},
             idempotency_key=f"{approval_id}:grant",
         )
     except Exception as audit_error:
@@ -279,7 +279,7 @@ def revoke_execution_approval(
         record_governance_event(
             row["artifact_data_id"], "cad_execution_approval_revoked",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={"approval_id": approval_id, "tool_id": row["tool_id"]},,
+            details={"approval_id": approval_id, "tool_id": row["tool_id"]},
             idempotency_key=f"{approval_id}:revoke",
         )
     except Exception as audit_error:
@@ -401,7 +401,7 @@ def consume_execution_approval(
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"approval_id": approval_id, "tool_id": tool_id,
                      "artifact_sha256": record["sha256"],
-                     "execution_identity": execution_identity},,
+                     "execution_identity": execution_identity},
             idempotency_key=f"{approval_id}:consume",
         )
     except Exception as audit_error:
