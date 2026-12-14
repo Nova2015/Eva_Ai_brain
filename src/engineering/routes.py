@@ -1577,3 +1577,21 @@ def engineering_workflow_report(
 
 
 router.include_router(topology_router)
+
+
+@router.get("/execution-approvals/audit/pending")
+def engineering_pending_execution_approval_audits(
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    """Expose unresolved local approval-audit states to their authenticated owner."""
+    actor_id = _authenticated(user_id)
+    try:
+        audits = execution_policy.list_pending_execution_approval_audits(
+            owner_id=actor_id, workspace_id=workspace_id, actor_id=actor_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "pending_audits": audits}
