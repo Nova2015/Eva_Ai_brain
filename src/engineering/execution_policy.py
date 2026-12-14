@@ -1599,7 +1599,7 @@ def run_freecad_macro(
             details={"executable_sha256": sha256_file(executable),
                      "macro_sha256": record["sha256"], "log_directory": str(log_root)},
         )
-        with stdout_path.open("xb") as stdout_handle, stderr_handle.open("xb") as stderr_handle:
+        with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
             if sha256_file(execution_macro) != record["sha256"]:
                 raise PermissionError("Staged FreeCAD macro changed immediately before launch")
 
