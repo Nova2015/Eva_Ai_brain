@@ -214,6 +214,110 @@ def approve_execution(
     }
 
 
+
+def revoke_execution_approval(
+    approval_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> dict[str, str]:
+    """Revoke an unused approval permanently, retaining fail-closed audit state."""
+    if not isinstance(approval_id, str) or not approval_id.startswith("EVA-EXEC-"):
+        raise ValueError("A valid execution approval ID is required")
+    if any(not isinstance(value, str) or not value.strip()
+           for value in (owner_id, workspace_id, actor_id)):
+        raise ValueError("owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may revoke execution approval")
+
+    with _connect() as conn:
+        _init(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT * FROM engineering_execution_approvals
+               WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+            (approval_id, owner_id, workspace_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            raise KeyError("Execution approval was not found in this owner/workspace scope")
+        if row["approved_by"] != actor_id:
+            conn.rollback()
+            raise PermissionError("Execution approval belongs to a different actor")
+        if row["consumed_at"] is not None:
+            conn.rollback()
+            raise PermissionError("Consumed execution approval cannot be revoked")
+        if row["revoked_at"] is not None:
+            conn.rollback()
+            raise PermissionError("Execution approval is already revoked")
+        cursor = conn.execute(
+            """UPDATE engineering_execution_approvals SET revoked_at=CURRENT_TIMESTAMP
+               WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+            (approval_id,),
+        )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            raise PermissionError("Execution approval could not be revoked atomically")
+        conn.execute(
+            """INSERT INTO engineering_execution_approval_audit
+               (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                actor_id, event_action, governance_audit_status, audit_error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL)
+               ON CONFLICT(approval_id) DO UPDATE SET
+                 actor_id=excluded.actor_id,
+                 event_action=excluded.event_action,
+                 governance_audit_status='pending',
+                 audit_error=NULL""",
+            (approval_id, row["artifact_data_id"], row["tool_id"], owner_id,
+             workspace_id, actor_id, "cad_execution_approval_revoked"),
+        )
+        conn.commit()
+
+    try:
+        record_governance_event(
+            row["artifact_data_id"], "cad_execution_approval_revoked",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"approval_id": approval_id, "tool_id": row["tool_id"]},
+        )
+    except Exception as audit_error:
+        try:
+            with _connect() as conn:
+                conn.execute(
+                    """UPDATE engineering_execution_approval_audit
+                       SET governance_audit_status='failed', audit_error=?
+                       WHERE approval_id=?""",
+                    (f"{type(audit_error).__name__}: {audit_error}", approval_id),
+                )
+        except Exception as status_error:
+            if hasattr(audit_error, "add_note"):
+                audit_error.add_note(
+                    "Approval remains revoked. Local revoke-audit status update failed; "
+                    "manual reconciliation is required: "
+                    f"{type(status_error).__name__}: {status_error}"
+                )
+        if hasattr(audit_error, "add_note"):
+            audit_error.add_note(
+                "Approval remains revoked and cannot be consumed, despite the governance "
+                "audit failure. Repair audit storage before issuing a new approval."
+            )
+        raise
+
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded'
+               WHERE approval_id=?""",
+            (approval_id,),
+        )
+    return {
+        "approval_id": approval_id,
+        "artifact_data_id": row["artifact_data_id"],
+        "tool_id": row["tool_id"],
+        "status": "revoked",
+    }
+
+
 def consume_execution_approval(
     approval_id: str,
     artifact_data_id: str,
