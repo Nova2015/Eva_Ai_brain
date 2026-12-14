@@ -2009,3 +2009,79 @@ def test_execution_approval_revoke_and_consume_are_mutually_exclusive_under_conc
     }
     assert audit["governance_audit_status"] == "recorded"
 
+
+
+
+def test_execution_approval_rejects_wrong_tool_and_runtime_identity_without_consuming(
+    governed_macro,
+):
+    _, record = governed_macro
+    approved_identity = "eva-freecad-v1|sha256:approved"
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+        execution_identity=approved_identity,
+    )
+
+    with pytest.raises(PermissionError, match="does not match"):
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="gmsh",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            execution_identity=approved_identity,
+        )
+
+    with pytest.raises(PermissionError, match="runtime identity differs"):
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            execution_identity="eva-freecad-v1|sha256:changed",
+        )
+
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            "SELECT consumed_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert row["consumed_at"] is None
+
+    result = execution_policy.consume_execution_approval(
+        approval["approval_id"], record["data_id"], tool_id="freecad",
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        execution_identity=approved_identity,
+    )
+    assert result["status"] == "consumed"
+
+
+def test_execution_approval_cannot_be_revoked_twice(governed_macro):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+
+    result = execution_policy.revoke_execution_approval(
+        approval["approval_id"], owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1",
+    )
+    assert result["status"] == "revoked"
+
+    with pytest.raises(PermissionError, match="already revoked"):
+        execution_policy.revoke_execution_approval(
+            approval["approval_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            """SELECT revoked_at, consumed_at FROM engineering_execution_approvals
+               WHERE approval_id=?""", (approval["approval_id"],)
+        ).fetchone()
+        audit = conn.execute(
+            """SELECT event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert row["revoked_at"] is not None
+    assert row["consumed_at"] is None
+    assert audit["event_action"] == "cad_execution_approval_revoked"
+    assert audit["governance_audit_status"] == "recorded"
