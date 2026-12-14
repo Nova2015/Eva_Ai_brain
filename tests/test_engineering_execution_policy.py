@@ -2396,15 +2396,17 @@ def test_grant_audit_recovery_is_idempotent_and_preserves_approval_state(governe
             "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
             (approval_id,),
         ).fetchone()
-    assert audit["event_action"] == "cad_execution_approval_granted"
+    assert audit["event_action"] == "cad_execution_approval_revoked"
     assert audit["governance_audit_status"] == "recorded"
-    assert dict(state_after) == dict(state_before)
+    assert state_before["consumed_at"] is None
+    assert state_after["consumed_at"] is None
+    assert state_after["revoked_at"] is not None
     events = [
         event for event in list_audit_events(record["data_id"])
         if event["details"].get("approval_id") == approval_id
-        and event["action"] == "cad_execution_approval_granted"
     ]
-    assert len(events) == 1
+    assert [event["action"] for event in events].count("cad_execution_approval_granted") == 1
+    assert [event["action"] for event in events].count("cad_execution_approval_revoked") == 1
 
 
 def test_consume_audit_recovery_keeps_consumed_approval(governed_macro):
@@ -2531,13 +2533,14 @@ def test_grant_audit_recovery_after_auto_revoke_failure_remains_fail_closed(
             "SELECT governance_audit_status FROM engineering_execution_approval_audit WHERE approval_id=?",
             (approval_id,),
         ).fetchone()
-    assert state["consumed_at"] is None and state["revoked_at"] is None
+    assert state["consumed_at"] is None and state["revoked_at"] is not None
     assert audit["governance_audit_status"] == "recorded"
-    # Recovery repairs the durable grant record; it does not silently change lifecycle state.
-    assert execution_policy.consume_execution_approval(
-        approval_id, record["data_id"], tool_id="freecad",
-        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
-    )["status"] == "consumed"
+    # An approval whose original grant call failed is never made usable by recovery.
+    with pytest.raises(PermissionError, match="revoked or already consumed"):
+        execution_policy.consume_execution_approval(
+            approval_id, record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
 
 
 def test_execution_approval_audit_recovery_is_owner_and_workspace_scoped(governed_macro):
