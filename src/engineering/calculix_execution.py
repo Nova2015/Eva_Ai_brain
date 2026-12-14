@@ -524,6 +524,14 @@ def _stop_calculix_container(
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
+    # Close the parent-side pipe after killing the container process. This
+    # releases a stdout reader that may otherwise remain blocked during cleanup.
+    stream = getattr(process, "stdout", None)
+    if stream is not None:
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
     if cid_file.is_symlink() or not cid_file.is_file():
         raise RuntimeError(f"CalculiX {reason}; container ID unavailable for cleanup")
     container_id = cid_file.read_text(encoding="ascii").strip()
@@ -679,6 +687,9 @@ def run_calculix_job(
             stream_thread.join(timeout=5)
             if stream_thread.is_alive():
                 _stop_calculix_container(process, docker, cid_file, "solver log capture did not finish")
+                stream_thread.join(timeout=5)
+                if stream_thread.is_alive():
+                    raise RuntimeError("CalculiX solver log capture did not stop after container cleanup")
                 raise RuntimeError("CalculiX solver log capture did not finish")
             if log_limit_hit.is_set():
                 _stop_calculix_container(process, docker, cid_file, "solver log exceeded its size limit")
