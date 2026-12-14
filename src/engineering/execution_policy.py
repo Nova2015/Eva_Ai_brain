@@ -2889,3 +2889,32 @@ def validate_gmsh_output(
         "quality_assessment": "report_only",
         "status": "validated",
     }
+
+
+def list_pending_execution_approval_audits(
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> list[dict[str, Any]]:
+    """List unresolved approval audit rows for the authenticated data owner."""
+    if any(not isinstance(value, str) or not value.strip()
+           for value in (owner_id, workspace_id, actor_id)):
+        raise ValueError("owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may inspect execution approval audits")
+    with _connect() as conn:
+        _init(conn)
+        rows = conn.execute(
+            """SELECT a.approval_id, a.artifact_data_id, a.tool_id, a.actor_id,
+                      a.event_action, a.governance_audit_status, a.audit_error,
+                      a.created_at, p.consumed_at, p.revoked_at
+               FROM engineering_execution_approval_audit AS a
+               JOIN engineering_execution_approvals AS p
+                 ON p.approval_id = a.approval_id
+               WHERE a.owner_id=? AND a.workspace_id=?
+                 AND a.governance_audit_status IN ('pending', 'failed')
+               ORDER BY a.created_at, a.approval_id""",
+            (owner_id, workspace_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
