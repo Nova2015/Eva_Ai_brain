@@ -2117,3 +2117,70 @@ def test_execution_approval_cannot_be_revoked_twice(governed_macro):
     assert row["consumed_at"] is None
     assert audit["event_action"] == "cad_execution_approval_revoked"
     assert audit["governance_audit_status"] == "recorded"
+
+
+def test_grant_audit_guard_blocks_consumption_when_auto_revoke_persistence_fails(
+    governed_macro, monkeypatch,
+):
+    _, record = governed_macro
+
+    def fail_grant_audit(data_id, action, **kwargs):
+        if action == "cad_execution_approval_granted":
+            raise OSError("injected governance grant-audit failure")
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", fail_grant_audit)
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """CREATE TRIGGER fail_approval_auto_revoke
+               BEFORE UPDATE OF revoked_at ON engineering_execution_approvals
+               WHEN NEW.revoked_at IS NOT NULL
+               BEGIN
+                   SELECT RAISE(ABORT, 'injected local auto-revoke failure');
+               END"""
+        )
+
+    with pytest.raises(OSError, match="injected governance grant-audit failure") as caught:
+        execution_policy.approve_execution(
+            record["data_id"], tool_id="freecad", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+    assert any(
+        "manual reconciliation is required" in note
+        for note in getattr(caught.value, "__notes__", [])
+    )
+
+    with execution_policy._connect() as conn:
+        audit = conn.execute(
+            """SELECT approval_id, event_action, governance_audit_status
+               FROM engineering_execution_approval_audit
+               WHERE artifact_data_id=? AND event_action='cad_execution_approval_granted'
+               ORDER BY created_at DESC LIMIT 1""",
+            (record["data_id"],),
+        ).fetchone()
+        approval_row = conn.execute(
+            """SELECT revoked_at, consumed_at FROM engineering_execution_approvals
+               WHERE approval_id=?""",
+            (audit["approval_id"],),
+        ).fetchone()
+
+    # The local revoke transaction failed, so the grant remains pending and active.
+    # Consumption must still fail closed based on the durable grant-audit guard.
+    assert audit["governance_audit_status"] == "pending"
+    assert approval_row["revoked_at"] is None
+    assert approval_row["consumed_at"] is None
+
+    with pytest.raises(
+        PermissionError, match="grant audit is missing or not durably recorded"
+    ):
+        execution_policy.consume_execution_approval(
+            audit["approval_id"], record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        final_row = conn.execute(
+            "SELECT consumed_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (audit["approval_id"],),
+        ).fetchone()
+    assert final_row["consumed_at"] is None
