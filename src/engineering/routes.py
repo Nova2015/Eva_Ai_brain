@@ -70,6 +70,11 @@ class JobApprovalRequest(BaseModel):
     approved: StrictBool
 
 
+class ExecutionApprovalRevokeRequest(BaseModel):
+    workspace_id: str
+
+
+
 class JobClaimRequest(BaseModel):
     machine_id: str
     runner_id: str
@@ -328,6 +333,27 @@ class MaterialApprovalRequest(BaseModel):
 
 class MaterialRejectionRequest(BaseModel):
     reason: str
+
+
+@router.post("/execution-approvals/{approval_id}/revoke")
+def engineering_revoke_execution_approval(
+    approval_id: str,
+    req: ExecutionApprovalRevokeRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = execution_policy.revoke_execution_approval(
+            approval_id, owner_id=actor_id, workspace_id=req.workspace_id,
+            actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Execution approval not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "approval": result}
 
 
 @router.get("/tools")
