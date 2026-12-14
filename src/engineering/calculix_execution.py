@@ -746,6 +746,7 @@ def run_calculix_job(
         return result
     except Exception as exc:
         registered_data_ids = [item["data_id"] for item in registered]
+        audit_failures = []
         if registered_data_ids:
             # Keep registered artifacts intact; append a scoped reconciliation
             # event so an operator can inspect/recover partial job outputs.
@@ -764,19 +765,31 @@ def run_calculix_job(
                             "recovery_required": True,
                         },
                     )
-                except Exception:
-                    # Preserve the original solver/registration exception.
-                    pass
-        record_governance_event(
-            deck_data_id, "calculix_execution_failed",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={
-                "job_id": staged_job["job_id"],
-                "error_type": type(exc).__name__,
-                "partial_output_data_ids": registered_data_ids,
-                "recovery_required": bool(registered_data_ids),
-            },
-        )
+                except Exception as audit_exc:
+                    audit_failures.append(
+                        "partial-result reconciliation audit failed "
+                        f"for {data_id}: {type(audit_exc).__name__}: {audit_exc}"
+                    )
+        try:
+            record_governance_event(
+                deck_data_id, "calculix_execution_failed",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={
+                    "job_id": staged_job["job_id"],
+                    "error_type": type(exc).__name__,
+                    "partial_output_data_ids": registered_data_ids,
+                    "recovery_required": bool(registered_data_ids),
+                },
+            )
+        except Exception as audit_exc:
+            audit_failures.append(
+                "execution-failure governance audit failed: "
+                f"{type(audit_exc).__name__}: {audit_exc}"
+            )
+        # Python 3.11 is the supported CI/runtime baseline. Notes preserve the
+        # original exception type while making secondary audit failures visible.
+        for audit_failure in audit_failures:
+            exc.add_note(audit_failure)
         raise
     finally:
         # Re-lock the bind mount even after timeout, log overflow, or solver failure.
