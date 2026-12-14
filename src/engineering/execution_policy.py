@@ -1591,15 +1591,15 @@ def run_freecad_macro(
 
     stdout_path = log_root / "stdout.log"
     stderr_path = log_root / "stderr.log"
-    record_governance_event(
-        macro_data_id, "freecad_execution_started",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"executable_sha256": sha256_file(executable),
-                 "macro_sha256": record["sha256"], "log_directory": str(log_root)},
-    )
     process = None
     try:
-        with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
+        record_governance_event(
+            macro_data_id, "freecad_execution_started",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"executable_sha256": sha256_file(executable),
+                     "macro_sha256": record["sha256"], "log_directory": str(log_root)},
+        )
+        with stdout_path.open("xb") as stdout_handle, stderr_handle.open("xb") as stderr_handle:
             if sha256_file(execution_macro) != record["sha256"]:
                 raise PermissionError("Staged FreeCAD macro changed immediately before launch")
 
@@ -1734,11 +1734,18 @@ def run_freecad_macro(
                 process.wait(timeout=5)
             except (subprocess.TimeoutExpired, OSError):
                 pass
-        record_governance_event(
-            macro_data_id, "freecad_execution_failed",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={"error_type": type(exc).__name__, "log_directory": str(log_root)},
-        )
+        try:
+            record_governance_event(
+                macro_data_id, "freecad_execution_failed",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={"error_type": type(exc).__name__, "log_directory": str(log_root)},
+            )
+        except Exception as audit_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(
+                    "FreeCAD execution failure audit could not be recorded: "
+                    f"{type(audit_error).__name__}: {audit_error}"
+                )
         raise
 
 
@@ -1937,15 +1944,15 @@ def run_gmsh_job(
         owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
         execution_identity=build_gmsh_execution_identity(staged_job, image_digest),
     )
-    record_governance_event(
-        script_data_id, "gmsh_execution_started",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"job_id": staged_job["job_id"], "image_digest": image_digest,
-                 "timeout_seconds": timeout_seconds},
-    )
 
     process = None
     try:
+        record_governance_event(
+            script_data_id, "gmsh_execution_started",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "image_digest": image_digest,
+                     "timeout_seconds": timeout_seconds},
+        )
         # The hardened Gmsh container runs as UID/GID 1000. Keep the job
         # private and grant write access only to its output bind mount.
         output_dir.chmod(0o777)
@@ -2090,11 +2097,18 @@ def run_gmsh_job(
         )
         return result
     except Exception as exc:
-        record_governance_event(
-            script_data_id, "gmsh_execution_failed",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
-        )
+        try:
+            record_governance_event(
+                script_data_id, "gmsh_execution_failed",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
+            )
+        except Exception as audit_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(
+                    "Gmsh execution failure audit could not be recorded: "
+                    f"{type(audit_error).__name__}: {audit_error}"
+                )
         raise
     finally:
         # Re-lock the output bind mount after success or any failure.
@@ -2319,18 +2333,17 @@ def run_gmsh_geometry_preflight(
         execution_identity=identity,
     )
 
-    record_governance_event(
-        staged_job["source_data_id"], "gmsh_geometry_preflight_started",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={
-            "job_id": staged_job["job_id"],
-            "image_digest": image_digest,
-            "timeout_seconds": timeout_seconds,
-            "container_name": container_name,
-        },
-    )
-
     try:
+        record_governance_event(
+            staged_job["source_data_id"], "gmsh_geometry_preflight_started",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "job_id": staged_job["job_id"],
+                "image_digest": image_digest,
+                "timeout_seconds": timeout_seconds,
+                "container_name": container_name,
+            },
+        )
         # Re-verify the staged inputs immediately before launch to keep the
         # check-to-use window as small as possible.
         _verify_staged_geometry_inputs(staged_step, staged_geo, staged_job)
@@ -2446,14 +2459,21 @@ def run_gmsh_geometry_preflight(
         )
         return result
     except Exception as exc:
-        record_governance_event(
-            staged_job["source_data_id"], "gmsh_geometry_preflight_failed",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={
-                "job_id": staged_job["job_id"],
-                "error_type": type(exc).__name__,
-            },
-        )
+        try:
+            record_governance_event(
+                staged_job["source_data_id"], "gmsh_geometry_preflight_failed",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={
+                    "job_id": staged_job["job_id"],
+                    "error_type": type(exc).__name__,
+                },
+            )
+        except Exception as audit_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(
+                    "Gmsh geometry-preflight failure audit could not be recorded: "
+                    f"{type(audit_error).__name__}: {audit_error}"
+                )
         raise
 
 _MAX_GMSH_OUTPUT_BYTES = 512 * 1024 * 1024
