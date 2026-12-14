@@ -1766,4 +1766,4 @@ def test_execution_start_audit_failure_is_recorded_and_never_launches_tool(
         with pytest.raises(OSError, match="injected execution-start audit failure"):
             _run_preflight(staged, image, approval)
 
-    assert audit_actions == [started_action, failed_action]
+    assert audit_actions == ["cad_execution_approval_consumed", started_action, failed_action]
