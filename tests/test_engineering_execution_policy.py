@@ -1807,3 +1807,53 @@ def test_approval_grant_audit_failure_revokes_unusable_approval(governed_macro, 
             audit["approval_id"], record["data_id"], tool_id="freecad",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
         )
+
+def test_execution_approval_can_only_be_consumed_once_under_concurrency(
+    governed_macro, monkeypatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+
+    # Keep the test focused on the SQLite one-use transaction; governance
+    # event persistence is covered by the dedicated audit-failure tests.
+    monkeypatch.setattr(execution_policy, "record_governance_event", lambda *args, **kwargs: None)
+    barrier = Barrier(2)
+
+    def attempt_consumption():
+        barrier.wait(timeout=10)
+        try:
+            execution_policy.consume_execution_approval(
+                approval["approval_id"], record["data_id"], tool_id="freecad",
+                owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            )
+            return "consumed"
+        except PermissionError:
+            return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(lambda _: attempt_consumption(), range(2)))
+
+    assert outcomes.count("consumed") == 1
+    assert outcomes.count("rejected") == 1
+
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            "SELECT consumed_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+        audit = conn.execute(
+            """SELECT event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval["approval_id"],),
+        ).fetchone()
+
+    assert row["consumed_at"] is not None
+    assert audit["event_action"] == "cad_execution_approval_consumed"
+    assert audit["governance_audit_status"] == "recorded"
+
