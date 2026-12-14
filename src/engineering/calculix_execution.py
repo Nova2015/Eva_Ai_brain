@@ -683,6 +683,10 @@ def run_calculix_job(
             except subprocess.TimeoutExpired as exc:
                 _stop_calculix_container(process, docker, cid_file, "timed out")
                 stream_thread.join(timeout=5)
+                if stream_thread.is_alive():
+                    raise RuntimeError(
+                        "CalculiX solver log capture did not stop after timeout cleanup"
+                    ) from exc
                 raise TimeoutError(f"CalculiX execution exceeded {timeout_seconds} seconds") from exc
             stream_thread.join(timeout=5)
             if stream_thread.is_alive():
