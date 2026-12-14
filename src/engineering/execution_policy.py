@@ -2931,7 +2931,7 @@ def recover_execution_approval_audit(
     workspace_id: str,
     actor_id: str,
 ) -> dict[str, str]:
-    """Idempotently repair one pending/failed approval lifecycle audit event."""
+    """Repair an unresolved lifecycle audit without making a grant usable again."""
     if not isinstance(approval_id, str) or not approval_id.startswith("EVA-EXEC-"):
         raise ValueError("A valid execution approval ID is required")
     if any(not isinstance(value, str) or not value.strip()
@@ -2996,19 +2996,58 @@ def recover_execution_approval_audit(
             raise ValueError("Unsupported execution approval audit action")
         artifact_data_id = row["artifact_data_id"]
         tool_id = row["tool_id"]
+        recover_grant = action == "cad_execution_approval_granted"
         conn.commit()
 
-    # The stable key makes retries safe if the event was committed but local
-    # finalization failed. A payload mismatch is rejected by the governance store.
+    # Stable keys make retries safe if a prior event write succeeded but local
+    # finalization failed. A recovered grant is always revoked before it can be
+    # consumed: the original approval call did not complete successfully.
     record_governance_event(
-        artifact_data_id,
-        action,
-        owner_id=owner_id,
-        workspace_id=workspace_id,
-        actor_id=actor_id,
-        details=details,
-        idempotency_key=idempotency_key,
+        artifact_data_id, action, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+        details=details, idempotency_key=idempotency_key,
     )
+
+    if recover_grant:
+        with _connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute(
+                """SELECT consumed_at, revoked_at FROM engineering_execution_approvals
+                   WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
+            if current is None or current["consumed_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Approval lifecycle changed; grant recovery cannot revoke safely")
+            if current["revoked_at"] is None:
+                conn.execute(
+                    """UPDATE engineering_execution_approvals
+                       SET revoked_at=CURRENT_TIMESTAMP
+                       WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+                    (approval_id,),
+                )
+            conn.execute(
+                """INSERT INTO engineering_execution_approval_audit
+                   (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                    actor_id, event_action, governance_audit_status, audit_error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL)
+                   ON CONFLICT(approval_id) DO UPDATE SET
+                     event_action=excluded.event_action,
+                     governance_audit_status='pending',
+                     audit_error=NULL""",
+                (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                 actor_id, "cad_execution_approval_revoked"),
+            )
+            conn.commit()
+        action = "cad_execution_approval_revoked"
+        details = {"approval_id": approval_id, "tool_id": tool_id}
+        idempotency_key = f"{approval_id}:revoke"
+        record_governance_event(
+            artifact_data_id, action, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+            details=details, idempotency_key=idempotency_key,
+        )
+
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         cursor = conn.execute(
