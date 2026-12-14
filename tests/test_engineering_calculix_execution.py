@@ -913,6 +913,88 @@ def test_calculix_container_cleanup_failures_are_reported(
         assert len(cleanup_calls) == 1
         assert cleanup_calls[0][0][1:3] == ["rm", "--force"]
 
+
+def test_calculix_stuck_stdout_capture_is_closed_and_joined_after_cleanup(
+    governed_deck, tmp_path, monkeypatch,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+    docker_calls = []
+
+    def fake_run(argv, **kwargs):
+        docker_calls.append(argv)
+        if argv[1:3] == ["image", "inspect"]:
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps([_IMAGE]), stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(calculix_execution.subprocess, "run", fake_run)
+
+    class FakeStream:
+        closed = False
+
+        def read(self, size):
+            raise AssertionError("The simulated stuck reader must not run")
+
+        def close(self):
+            self.closed = True
+
+    stream = FakeStream()
+    processes = []
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = stream
+            self.killed = False
+            self.wait_calls = 0
+            processes.append(self)
+            cid_file = Path(next(
+                item.split("=", 1)[1] for item in argv if item.startswith("--cidfile=")
+            ))
+            cid_file.write_text("c" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            self.wait_calls += 1
+            return 0
+
+        def kill(self):
+            self.killed = True
+
+    class StuckThread:
+        def __init__(self, target, daemon):
+            self.alive = True
+            self.join_calls = 0
+
+        def start(self):
+            pass
+
+        def join(self, timeout):
+            self.join_calls += 1
+            if self.join_calls >= 2:
+                self.alive = False
+
+        def is_alive(self):
+            return self.alive
+
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(calculix_execution.threading, "Thread", StuckThread)
+
+    with pytest.raises(RuntimeError, match="solver log capture did not finish"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+        )
+
+    assert len(processes) == 1 and processes[0].killed
+    assert stream.closed
+    assert any(call[1:3] == ["rm", "--force"] for call in docker_calls)
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
+
+
 def test_calculix_timeout_reports_container_cleanup_timeout_and_locks_output(
     governed_deck, tmp_path, monkeypatch,
 ):
