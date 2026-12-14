@@ -1703,7 +1703,7 @@ def test_execution_start_audit_failure_is_recorded_and_never_launches_tool(
     if tool_kind == "freecad":
         artifact, _ = governed_macro
         record, _executable, approval = _prepare_freecad_runner_case(
-            artifact, get_record(governed_macro[1]["data_id"]),
+            artifact, governed_macro[1],
             tmp_path, monkeypatch,
         )
         audit_actions.clear()
