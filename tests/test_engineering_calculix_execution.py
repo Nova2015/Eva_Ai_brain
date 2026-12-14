@@ -811,7 +811,17 @@ def test_calculix_solver_output_capture_failure_locks_output_directory(
     _, record = governed_deck
     staged = _stage(governed_deck)
     approval = _approve(governed_deck, staged)
-    _install_fake_docker(tmp_path, monkeypatch)
+    docker_calls = []
+
+    def fake_run(argv, **kwargs):
+        docker_calls.append(argv)
+        if argv[1:3] == ["image", "inspect"]:
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps([_IMAGE]), stderr="",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(calculix_execution.subprocess, "run", fake_run)
 
     class BrokenStream:
         def read(self, size):
@@ -820,9 +830,13 @@ def test_calculix_solver_output_capture_failure_locks_output_directory(
         def close(self):
             pass
 
+    process_instances = []
+
     class BrokenCaptureProcess:
         def __init__(self, argv, **kwargs):
             self.stdout = BrokenStream()
+            self.killed = False
+            process_instances.append(self)
             cid_file = Path(next(
                 arg.split("=", 1)[1] for arg in argv if arg.startswith("--cidfile=")
             ))
@@ -830,6 +844,9 @@ def test_calculix_solver_output_capture_failure_locks_output_directory(
 
         def wait(self, timeout):
             return 0
+
+        def kill(self):
+            self.killed = True
 
     monkeypatch.setattr(
         calculix_execution.subprocess, "Popen", BrokenCaptureProcess,
@@ -842,6 +859,8 @@ def test_calculix_solver_output_capture_failure_locks_output_directory(
             workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
         )
 
+    assert len(process_instances) == 1 and process_instances[0].killed
+    assert any(call[1:3] == ["rm", "--force"] for call in docker_calls)
     assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
 
 
