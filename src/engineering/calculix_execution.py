@@ -627,6 +627,7 @@ def run_calculix_job(
         details={"job_id": staged_job["job_id"], "image_digest": image_digest,
                  "timeout_seconds": timeout_seconds, "deck_sha256": record["sha256"]},
     )
+    registered = []
     try:
         output_input = output_dir / "model.inp"
         with staged_input.open("rb") as src, output_input.open("xb") as dst:
@@ -708,7 +709,6 @@ def run_calculix_job(
             raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
         solver_log = _validate_calculix_solver_log(log_path)
         validated = _validate_calculix_outputs(output_dir, record["sha256"])
-        registered = []
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
             if sha256_file(artifact_path) != artifact["sha256"]:
