@@ -1703,9 +1703,10 @@ def test_execution_start_audit_failure_is_recorded_and_never_launches_tool(
     if tool_kind == "freecad":
         artifact, _ = governed_macro
         record, _executable, approval = _prepare_freecad_runner_case(
-            artifact, get_record(artifact_data_id := governed_macro[1]["data_id"]),
+            artifact, get_record(governed_macro[1]["data_id"]),
             tmp_path, monkeypatch,
         )
+        audit_actions.clear()
         with pytest.raises(OSError, match="injected execution-start audit failure"):
             execution_policy.run_freecad_macro(
                 record["data_id"], approval_id=approval["approval_id"],
@@ -1735,6 +1736,7 @@ def test_execution_start_audit_failure_is_recorded_and_never_launches_tool(
             workspace_id="cad", actor_id="owner-1", approved=True,
             execution_identity=execution_policy.build_gmsh_execution_identity(staged, image),
         )
+        audit_actions.clear()
         docker = tmp_path / "docker"
         docker.write_text("docker cli placeholder", encoding="utf-8")
         monkeypatch.setattr(
@@ -1759,6 +1761,7 @@ def test_execution_start_audit_failure_is_recorded_and_never_launches_tool(
         image, staged, approval = _prepare_preflight(
             governed_step, tmp_path, monkeypatch, "b",
         )
+        audit_actions.clear()
         _record_docker_calls(monkeypatch, image)
         with pytest.raises(OSError, match="injected execution-start audit failure"):
             _run_preflight(staged, image, approval)
