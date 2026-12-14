@@ -265,8 +265,12 @@ def consume_execution_approval(
         conn.execute(
             """INSERT INTO engineering_execution_approval_audit
                (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
-                actor_id, event_action, governance_audit_status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                actor_id, event_action, governance_audit_status, audit_error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL)
+               ON CONFLICT(approval_id) DO UPDATE SET
+                 event_action=excluded.event_action,
+                 governance_audit_status='pending',
+                 audit_error=NULL""",
             (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
              actor_id, "cad_execution_approval_consumed"),
         )
