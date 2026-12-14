@@ -2012,6 +2012,38 @@ def test_execution_approval_revoke_and_consume_are_mutually_exclusive_under_conc
 
 
 
+
+def test_execution_approval_rejects_unrecorded_grant_audit(governed_macro):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='failed', audit_error=?
+               WHERE approval_id=?""",
+            ("injected grant-audit persistence failure", approval["approval_id"]),
+        )
+
+    with pytest.raises(PermissionError, match="grant audit is missing or not durably recorded"):
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            """SELECT consumed_at FROM engineering_execution_approvals
+               WHERE approval_id=?""",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert row["consumed_at"] is None
+
+
+
 def test_execution_approval_rejects_wrong_tool_and_runtime_identity_without_consuming(
     governed_macro,
 ):
