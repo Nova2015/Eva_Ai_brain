@@ -349,6 +349,20 @@ def consume_execution_approval(
         if row["approved_by"] != actor_id:
             conn.rollback()
             raise PermissionError("Execution approval belongs to a different actor")
+        grant_audit = conn.execute(
+            """SELECT event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval_id,),
+        ).fetchone()
+        if (
+            grant_audit is None
+            or grant_audit["event_action"] != "cad_execution_approval_granted"
+            or grant_audit["governance_audit_status"] != "recorded"
+        ):
+            conn.rollback()
+            raise PermissionError(
+                "Execution approval grant audit is missing or not durably recorded"
+            )
         if row["revoked_at"] is not None or row["consumed_at"] is not None:
             conn.rollback()
             raise PermissionError("Execution approval is revoked or already consumed")
