@@ -761,6 +761,58 @@ def test_calculix_result_tampering_during_governance_registration_is_rejected(
 
 
 
+
+def test_calculix_later_result_registration_failure_records_partial_artifacts(
+    governed_deck, tmp_path, monkeypatch,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+    real_register_import = calculix_execution.register_import
+    registered = []
+    calls = 0
+
+    def fail_on_second_registration(path, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected later artifact registration failure")
+        imported = real_register_import(path, **kwargs)
+        registered.append(imported)
+        return imported
+
+    monkeypatch.setattr(calculix_execution, "register_import", fail_on_second_registration)
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = io.BytesIO(b"CalculiX solver output\\nJob finished\\n")
+            cid_file = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
+            cid_file.write_text("f" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            _write_valid_outputs(Path(staged["output_directory"]))
+            return 0
+
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", FakeProcess)
+
+    with pytest.raises(RuntimeError, match="injected later artifact registration failure"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+        )
+
+    assert calls == 2
+    assert len(registered) == 1
+    reconciliation = list_reconciliation_events(
+        owner_id="owner-1", workspace_id="cad", data_id=registered[0]["data_id"],
+    )
+    assert len(reconciliation) == 1
+    assert reconciliation[0]["action"] == "calculix_partial_result_registration"
+    assert reconciliation[0]["details"]["registered_data_ids"] == [registered[0]["data_id"]]
+    assert reconciliation[0]["details"]["recovery_required"] is True
+
 def test_calculix_log_overflow_kills_container_and_locks_output_directory(
     governed_deck, tmp_path, monkeypatch,
 ):
