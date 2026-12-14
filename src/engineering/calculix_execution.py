@@ -20,7 +20,7 @@ from typing import Any
 
 from ..data_governance import (
     authorize_data_action, get_record, record_governance_event,
-    register_import, sha256_file,
+    record_reconciliation_event, register_import, sha256_file,
 )
 from . import execution_policy, tool_registry
 from .domain_validation import validate_calculix_input
@@ -721,12 +721,14 @@ def run_calculix_job(
                 content_sha256=artifact["sha256"],
                 content_size_bytes=artifact["size_bytes"],
             )
-            if sha256_file(artifact_path) != artifact["sha256"]:
-                raise PermissionError("CalculiX result changed during governance registration")
+            # Persist the Data ID in the in-memory recovery list immediately after
+            # registration, before any subsequent operation can fail.
             registered.append({
                 **artifact, "data_id": imported["data_id"],
                 "classification": record["classification"],
             })
+            if sha256_file(artifact_path) != artifact["sha256"]:
+                raise PermissionError("CalculiX result changed during governance registration")
         result = {
             "job_id": staged_job["job_id"], "status": "completed",
             "execution_performed": True, "solver_execution_performed": True,
@@ -743,10 +745,37 @@ def run_calculix_job(
         )
         return result
     except Exception as exc:
+        registered_data_ids = [item["data_id"] for item in registered]
+        if registered_data_ids:
+            # Keep registered artifacts intact; append a scoped reconciliation
+            # event so an operator can inspect/recover partial job outputs.
+            for data_id in registered_data_ids:
+                try:
+                    record_reconciliation_event(
+                        data_id,
+                        owner_id=owner_id, workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="calculix_partial_result_registration",
+                        details={
+                            "job_id": staged_job["job_id"],
+                            "deck_data_id": deck_data_id,
+                            "registered_data_ids": registered_data_ids,
+                            "error_type": type(exc).__name__,
+                            "recovery_required": True,
+                        },
+                    )
+                except Exception:
+                    # Preserve the original solver/registration exception.
+                    pass
         record_governance_event(
             deck_data_id, "calculix_execution_failed",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
+            details={
+                "job_id": staged_job["job_id"],
+                "error_type": type(exc).__name__,
+                "partial_output_data_ids": registered_data_ids,
+                "recovery_required": bool(registered_data_ids),
+            },
         )
         raise
     finally:
