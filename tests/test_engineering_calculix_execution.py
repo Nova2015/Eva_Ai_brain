@@ -1262,3 +1262,44 @@ def test_calculix_audit_write_failure_is_reported_without_masking_registration_e
         audit_target == "reconciliation" and "reconciliation audit failed" in notes[0]
     )
     assert "injected" in notes[0]
+
+
+def test_calculix_started_audit_failure_is_recorded_as_execution_failure(
+    governed_deck, tmp_path, monkeypatch,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+    real_governance_audit = calculix_execution.record_governance_event
+    audit_actions = []
+
+    def fail_started_audit(data_id, action, **kwargs):
+        audit_actions.append(action)
+        if action == "calculix_execution_started":
+            raise OSError("injected execution-start audit database failure")
+        return real_governance_audit(data_id, action, **kwargs)
+
+    monkeypatch.setattr(
+        calculix_execution, "record_governance_event", fail_started_audit,
+    )
+
+    def unexpected_solver_start(*args, **kwargs):
+        raise AssertionError("Solver must not start when the start audit fails")
+
+    monkeypatch.setattr(
+        calculix_execution.subprocess, "Popen", unexpected_solver_start,
+    )
+
+    with pytest.raises(
+        OSError, match="injected execution-start audit database failure",
+    ):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+        )
+
+    assert audit_actions == [
+        "calculix_execution_started", "calculix_execution_failed",
+    ]
