@@ -1623,3 +1623,49 @@ def test_freecad_runner_publishes_only_validated_private_step_export(
     assert not (Path(result["log_directory"]) / "_eva_export.step").exists()
     assert get_record(export["data_id"])["classification"] == "confidential"
     assert list_audit_events(export["data_id"])[-1]["action"] == "freecad_step_export_published"
+
+
+def test_consumption_governance_audit_failure_is_durable_and_keeps_approval_consumed(
+    governed_macro, monkeypatch,
+):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+
+    real_audit = execution_policy.record_governance_event
+
+    def fail_consumed_audit(data_id, action, **kwargs):
+        if action == "cad_execution_approval_consumed":
+            raise OSError("injected approval-consumption audit failure")
+        return real_audit(data_id, action, **kwargs)
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", fail_consumed_audit)
+
+    with pytest.raises(OSError, match="injected approval-consumption audit failure") as caught:
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    assert any("remains consumed" in note for note in getattr(caught.value, "__notes__", []))
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            """SELECT governance_audit_status, audit_error
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval["approval_id"],),
+        ).fetchone()
+        approval_row = conn.execute(
+            "SELECT consumed_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert row["governance_audit_status"] == "failed"
+    assert "injected approval-consumption audit failure" in row["audit_error"]
+    assert approval_row["consumed_at"] is not None
+
+    with pytest.raises(PermissionError, match="already consumed"):
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
