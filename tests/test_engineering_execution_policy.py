@@ -1669,3 +1669,98 @@ def test_consumption_governance_audit_failure_is_durable_and_keeps_approval_cons
             approval["approval_id"], record["data_id"], tool_id="freecad",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
         )
+
+
+@pytest.mark.parametrize(
+    ("tool_kind", "started_action", "failed_action"),
+    [
+        ("freecad", "freecad_execution_started", "freecad_execution_failed"),
+        ("gmsh", "gmsh_execution_started", "gmsh_execution_failed"),
+        ("geometry", "gmsh_geometry_preflight_started", "gmsh_geometry_preflight_failed"),
+    ],
+)
+def test_execution_start_audit_failure_is_recorded_and_never_launches_tool(
+    tool_kind, started_action, failed_action, governed_macro, governed_step,
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    audit_actions = []
+    real_audit = execution_policy.record_governance_event
+
+    def fail_started_audit(data_id, action, **kwargs):
+        audit_actions.append(action)
+        if action == started_action:
+            raise OSError("injected execution-start audit failure")
+        return real_audit(data_id, action, **kwargs)
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", fail_started_audit)
+    monkeypatch.setattr(
+        execution_policy.subprocess, "Popen",
+        lambda *args, **kwargs: pytest.fail("Tool must not launch when start audit fails"),
+    )
+
+    if tool_kind == "freecad":
+        artifact, _ = governed_macro
+        record, _executable, approval = _prepare_freecad_runner_case(
+            artifact, get_record(artifact_data_id := governed_macro[1]["data_id"]),
+            tmp_path, monkeypatch,
+        )
+        with pytest.raises(OSError, match="injected execution-start audit failure"):
+            execution_policy.run_freecad_macro(
+                record["data_id"], approval_id=approval["approval_id"],
+                owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+                timeout_seconds=30,
+            )
+    elif tool_kind == "gmsh":
+        _, script_record = governed_macro
+        source_record = _register_gmsh_source_step(tmp_path)
+        image = "registry.example/eva-gmsh@sha256:" + "a" * 64
+        job_root = tmp_path / "gmsh-start-audit"
+        input_dir, output_dir = job_root / "input", job_root / "output"
+        input_dir.mkdir(parents=True)
+        output_dir.mkdir()
+        (input_dir / "source.step").write_bytes(b"fixture STEP")
+        (input_dir / "job.geo").write_text('SetFactory("OpenCASCADE");\n', encoding="utf-8")
+        staged = {
+            "job_id": "gmsh-start-audit", "script_data_id": script_record["data_id"],
+            "source_data_id": source_record["data_id"], "job_directory": str(job_root),
+            "input_directory": str(input_dir), "output_directory": str(output_dir),
+            "input_filename": "job.geo", "output_filename": "mesh.msh",
+            "staged_geo_sha256": hashlib.sha256((input_dir / "job.geo").read_bytes()).hexdigest(),
+            "staged_step_sha256": source_record["sha256"],
+        }
+        approval = execution_policy.approve_execution(
+            script_record["data_id"], tool_id="gmsh", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", approved=True,
+            execution_identity=execution_policy.build_gmsh_execution_identity(staged, image),
+        )
+        docker = tmp_path / "docker"
+        docker.write_text("docker cli placeholder", encoding="utf-8")
+        monkeypatch.setattr(
+            tool_registry, "resolve_tool",
+            lambda tool_id: {"executable_path": str(docker.resolve())},
+        )
+        monkeypatch.setattr(
+            execution_policy.subprocess, "run",
+            lambda *args, **kwargs: SimpleNamespace(
+                returncode=0,
+                stdout=(image if args[0][-1] == "{{.Id}}" else '["' + image + '"]'),
+                stderr="",
+            ),
+        )
+        with pytest.raises(OSError, match="injected execution-start audit failure"):
+            execution_policy.run_gmsh_job(
+                staged, image_digest=image, approval_id=approval["approval_id"],
+                script_data_id=script_record["data_id"], owner_id="owner-1",
+                workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+            )
+    else:
+        image, staged, approval = _prepare_preflight(
+            governed_step, tmp_path, monkeypatch, "b",
+        )
+        _record_docker_calls(monkeypatch, image)
+        with pytest.raises(OSError, match="injected execution-start audit failure"):
+            _run_preflight(staged, image, approval)
+
+    assert audit_actions == [started_action, failed_action]
