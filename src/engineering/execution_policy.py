@@ -83,6 +83,20 @@ def _init(conn: sqlite3.Connection) -> None:
            ON engineering_execution_approvals
            (artifact_data_id, owner_id, workspace_id, tool_id)"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS engineering_execution_approval_audit (
+            approval_id TEXT PRIMARY KEY,
+            artifact_data_id TEXT NOT NULL,
+            tool_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            event_action TEXT NOT NULL,
+            governance_audit_status TEXT NOT NULL,
+            audit_error TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"""
+    )
     conn.commit()
 
 
@@ -206,14 +220,52 @@ def consume_execution_approval(
         if cursor.rowcount != 1:
             conn.rollback()
             raise PermissionError("Execution approval was concurrently consumed")
+        conn.execute(
+            """INSERT INTO engineering_execution_approval_audit
+               (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                actor_id, event_action, governance_audit_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+            (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+             actor_id, "cad_execution_approval_consumed"),
+        )
         conn.commit()
-    record_governance_event(
-        artifact_data_id, "cad_execution_approval_consumed",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"approval_id": approval_id, "tool_id": tool_id,
-                 "artifact_sha256": record["sha256"],
-                 "execution_identity": execution_identity},
-    )
+    try:
+        record_governance_event(
+            artifact_data_id, "cad_execution_approval_consumed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"approval_id": approval_id, "tool_id": tool_id,
+                     "artifact_sha256": record["sha256"],
+                     "execution_identity": execution_identity},
+        )
+    except Exception as audit_error:
+        try:
+            with _connect() as conn:
+                conn.execute(
+                    """UPDATE engineering_execution_approval_audit
+                       SET governance_audit_status='failed', audit_error=?
+                       WHERE approval_id=?""",
+                    (f"{type(audit_error).__name__}: {audit_error}", approval_id),
+                )
+        except Exception as status_error:
+            if hasattr(audit_error, "add_note"):
+                audit_error.add_note(
+                    "Approval was consumed and its local audit row was committed; "
+                    "recording the governance-audit failure status also failed: "
+                    f"{type(status_error).__name__}: {status_error}"
+                )
+        if hasattr(audit_error, "add_note"):
+            audit_error.add_note(
+                "Execution approval remains consumed. The solver/CAD process must not "
+                "start; obtain a new explicit approval only after audit storage is repaired."
+            )
+        raise
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded'
+               WHERE approval_id=?""",
+            (approval_id,),
+        )
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
