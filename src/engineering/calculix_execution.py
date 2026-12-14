@@ -684,6 +684,9 @@ def run_calculix_job(
                 _stop_calculix_container(process, docker, cid_file, "solver log exceeded its size limit")
                 raise ValueError("CalculiX solver log exceeded the 10 MiB limit")
             if stream_errors:
+                _stop_calculix_container(
+                    process, docker, cid_file, "solver output capture failed"
+                )
                 raise RuntimeError("CalculiX solver output capture failed") from stream_errors[0]
         output_dir.chmod(0o700)
         if return_code != 0:
