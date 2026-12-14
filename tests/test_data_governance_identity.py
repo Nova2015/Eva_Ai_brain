@@ -384,3 +384,50 @@ def test_set_permissions_rejects_non_owner(tmp_path, monkeypatch):
         )
 
     assert get_record(record["data_id"])["permissions"] == record["permissions"]
+
+
+def test_governance_event_idempotency_key_prevents_duplicate_audit_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "idempotent-audit.txt"
+    source.write_text("audit payload", encoding="utf-8")
+    record = _register(source)
+
+    kwargs = {
+        "owner_id": "user-1",
+        "workspace_id": "workspace-1",
+        "actor_id": "user-1",
+        "details": {"approval_id": "EVA-EXEC-ONE", "tool_id": "gmsh"},
+        "idempotency_key": "EVA-EXEC-ONE:grant",
+    }
+    record_governance_event(record["data_id"], "cad_execution_approval_granted", **kwargs)
+    record_governance_event(record["data_id"], "cad_execution_approval_granted", **kwargs)
+
+    events = [
+        event for event in list_audit_events(record["data_id"])
+        if event["action"] == "cad_execution_approval_granted"
+    ]
+    assert len(events) == 1
+    assert events[0]["details"] == kwargs["details"]
+
+
+def test_governance_event_idempotency_key_rejects_different_payload(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "idempotency-conflict.txt"
+    source.write_text("audit payload", encoding="utf-8")
+    record = _register(source)
+
+    record_governance_event(
+        record["data_id"], "cad_execution_approval_granted",
+        owner_id="user-1", workspace_id="workspace-1", actor_id="user-1",
+        details={"approval_id": "EVA-EXEC-ONE"},
+        idempotency_key="EVA-EXEC-ONE:grant",
+    )
+    with pytest.raises(ValueError, match="already bound"):
+        record_governance_event(
+            record["data_id"], "cad_execution_approval_revoked",
+            owner_id="user-1", workspace_id="workspace-1", actor_id="user-1",
+            details={"approval_id": "EVA-EXEC-ONE"},
+            idempotency_key="EVA-EXEC-ONE:grant",
+        )
+    events = list_audit_events(record["data_id"])
+    assert len([event for event in events if event["details"].get("approval_id") == "EVA-EXEC-ONE"]) == 1
