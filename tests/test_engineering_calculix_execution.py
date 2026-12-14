@@ -912,3 +912,60 @@ def test_calculix_container_cleanup_failures_are_reported(
     else:
         assert len(cleanup_calls) == 1
         assert cleanup_calls[0][0][1:3] == ["rm", "--force"]
+
+def test_calculix_timeout_reports_container_cleanup_timeout_and_locks_output(
+    governed_deck, tmp_path, monkeypatch,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+    cleanup_calls = []
+
+    def fake_run(argv, **kwargs):
+        if argv[1:3] == ["image", "inspect"]:
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps([_IMAGE]), stderr="",
+            )
+        cleanup_calls.append(argv)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(calculix_execution.subprocess, "run", fake_run)
+    processes = []
+
+    class TimedOutProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = io.BytesIO(b"")
+            self.wait_calls = 0
+            self.killed = False
+            processes.append(self)
+            cid = Path(next(
+                item.split("=", 1)[1] for item in argv if item.startswith("--cidfile=")
+            ))
+            cid.write_text("a" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                raise subprocess.TimeoutExpired("docker", timeout)
+            return -9
+
+        def kill(self):
+            self.killed = True
+
+    monkeypatch.setattr(
+        calculix_execution.subprocess, "Popen", TimedOutProcess,
+    )
+
+    with pytest.raises(RuntimeError, match="container cleanup failed"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=1,
+        )
+
+    assert len(processes) == 1 and processes[0].killed
+    assert len(cleanup_calls) == 1
+    assert cleanup_calls[0][1:3] == ["rm", "--force"]
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
+
