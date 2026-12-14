@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.data_governance import get_record, register_import
+from src.data_governance import get_record, list_reconciliation_events, register_import
 from src.engineering import calculix_execution, execution_adapters, execution_policy, tool_registry
 
 
@@ -751,6 +751,14 @@ def test_calculix_result_tampering_during_governance_registration_is_rejected(
     assert registered
     artifact_path, imported = registered[0]
     assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() != imported["sha256"]
+    reconciliation = list_reconciliation_events(
+        owner_id="owner-1", workspace_id="cad", data_id=imported["data_id"],
+    )
+    assert len(reconciliation) == 1
+    assert reconciliation[0]["action"] == "calculix_partial_result_registration"
+    assert reconciliation[0]["details"]["registered_data_ids"] == [imported["data_id"]]
+    assert reconciliation[0]["details"]["recovery_required"] is True
+
 
 
 def test_calculix_log_overflow_kills_container_and_locks_output_directory(
