@@ -811,6 +811,7 @@ def test_calculix_solver_output_capture_failure_locks_output_directory(
     _, record = governed_deck
     staged = _stage(governed_deck)
     approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
     docker_calls = []
 
     def fake_run(argv, **kwargs):
