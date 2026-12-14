@@ -74,6 +74,10 @@ class ExecutionApprovalRevokeRequest(BaseModel):
     workspace_id: str
 
 
+class ExecutionApprovalAuditRecoveryRequest(BaseModel):
+    workspace_id: str
+
+
 
 class JobClaimRequest(BaseModel):
     machine_id: str
@@ -1595,3 +1599,27 @@ def engineering_pending_execution_approval_audits(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "pending_audits": audits}
+
+@router.post("/execution-approvals/{approval_id}/audit/recover")
+def engineering_recover_execution_approval_audit(
+    approval_id: str,
+    req: ExecutionApprovalAuditRecoveryRequest,
+    user_id: str = Depends(get_user_id),
+):
+    """Retry an idempotent governance audit write for one unresolved approval."""
+    actor_id = _authenticated(user_id)
+    try:
+        result = execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id=actor_id, workspace_id=req.workspace_id,
+            actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Execution approval audit not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "audit": result}
+
