@@ -2305,7 +2305,7 @@ def test_revoke_finalize_audit_write_failure_keeps_approval_revoked(governed_mac
     assert audit["governance_audit_status"] == "pending"
     assert state["revoked_at"] is not None
     assert state["consumed_at"] is None
-    with pytest.raises(PermissionError, match="already revoked"):
+    with pytest.raises(PermissionError, match="revoked or already consumed"):
         execution_policy.consume_execution_approval(
             approval["approval_id"], record["data_id"], tool_id="freecad",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
