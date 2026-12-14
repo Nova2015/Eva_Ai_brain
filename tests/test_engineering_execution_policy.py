@@ -2310,3 +2310,40 @@ def test_revoke_finalize_audit_write_failure_keeps_approval_revoked(governed_mac
             approval["approval_id"], record["data_id"], tool_id="freecad",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
         )
+
+
+
+def test_pending_execution_approval_audits_are_owner_and_workspace_scoped(
+    governed_macro,
+):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='pending', audit_error='injected pending state'
+               WHERE approval_id=?""",
+            (approval["approval_id"],),
+        )
+
+    pending = execution_policy.list_pending_execution_approval_audits(
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    assert len(pending) == 1
+    assert pending[0]["approval_id"] == approval["approval_id"]
+    assert pending[0]["event_action"] == "cad_execution_approval_granted"
+    assert pending[0]["governance_audit_status"] == "pending"
+    assert pending[0]["audit_error"] == "injected pending state"
+    assert pending[0]["consumed_at"] is None
+    assert pending[0]["revoked_at"] is None
+
+    assert execution_policy.list_pending_execution_approval_audits(
+        owner_id="owner-1", workspace_id="other-workspace", actor_id="owner-1",
+    ) == []
+    with pytest.raises(PermissionError, match="Only the governed data owner"):
+        execution_policy.list_pending_execution_approval_audits(
+            owner_id="owner-1", workspace_id="cad", actor_id="other-user",
+        )
