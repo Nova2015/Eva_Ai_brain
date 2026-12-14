@@ -1194,3 +1194,71 @@ def test_calculix_timeout_rejects_stdout_reader_that_survives_cleanup(
     assert stream.closed
     assert any(call[1:3] == ["rm", "--force"] for call in docker_calls)
     assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
+
+@pytest.mark.parametrize("audit_target", ["reconciliation", "governance"])
+def test_calculix_audit_write_failure_is_reported_without_masking_registration_error(
+    governed_deck, tmp_path, monkeypatch, audit_target,
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    _install_fake_docker(tmp_path, monkeypatch)
+    real_register_import = calculix_execution.register_import
+    calls = 0
+
+    def fail_on_second_registration(path, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("original artifact registration failure")
+        return real_register_import(path, **kwargs)
+
+    monkeypatch.setattr(calculix_execution, "register_import", fail_on_second_registration)
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = io.BytesIO(b"CalculiX solver output\\nJob finished\\n")
+            cid_file = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
+            cid_file.write_text("9" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            _write_valid_outputs(Path(staged["output_directory"]))
+            return 0
+
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", FakeProcess)
+
+    if audit_target == "reconciliation":
+        def fail_reconciliation_audit(*args, **kwargs):
+            raise OSError("injected reconciliation database failure")
+
+        monkeypatch.setattr(
+            calculix_execution, "record_reconciliation_event",
+            fail_reconciliation_audit,
+        )
+    else:
+        real_governance_audit = calculix_execution.record_governance_event
+
+        def fail_failure_governance_audit(data_id, action, **kwargs):
+            if action == "calculix_execution_failed":
+                raise OSError("injected governance audit database failure")
+            return real_governance_audit(data_id, action, **kwargs)
+
+        monkeypatch.setattr(
+            calculix_execution, "record_governance_event",
+            fail_failure_governance_audit,
+        )
+
+    with pytest.raises(RuntimeError, match="original artifact registration failure") as caught:
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+        )
+
+    assert calls == 2
+    notes = getattr(caught.value, "__notes__", [])
+    assert len(notes) == 1
+    assert audit_target in notes[0] or (
+        audit_target == "reconciliation" and "reconciliation audit failed" in notes[0]
+    )
+    assert "injected" in notes[0]
