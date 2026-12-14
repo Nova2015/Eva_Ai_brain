@@ -135,7 +135,7 @@ def approve_execution(
     approved: bool,
     execution_identity: str | None = None,
 ) -> dict[str, str]:
-    """Create a one-use approval bound to artifact, tool and optional runtime identity."""
+    """Create a one-use approval only when its grant audit is durable."""
     if approved is not True:
         raise PermissionError("Separate explicit approval is required for CAD execution")
     if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight", "topology_optimization_2d", "topology_optimization_3d_hex8", "calculix"}:
@@ -146,6 +146,7 @@ def approve_execution(
     approval_id = "EVA-EXEC-" + uuid.uuid4().hex.upper()
     with _connect() as conn:
         _init(conn)
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """INSERT INTO engineering_execution_approvals
                (approval_id, artifact_data_id, artifact_sha256, tool_id,
@@ -154,14 +155,55 @@ def approve_execution(
             (approval_id, artifact_data_id, record["sha256"], tool_id,
              owner_id, workspace_id, actor_id, execution_identity),
         )
+        conn.execute(
+            """INSERT INTO engineering_execution_approval_audit
+               (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                actor_id, event_action, governance_audit_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+            (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+             actor_id, "cad_execution_approval_granted"),
+        )
         conn.commit()
-    record_governance_event(
-        artifact_data_id, "cad_execution_approval_granted",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"approval_id": approval_id, "tool_id": tool_id,
-                 "artifact_sha256": record["sha256"],
-                 "execution_identity": execution_identity},
-    )
+    try:
+        record_governance_event(
+            artifact_data_id, "cad_execution_approval_granted",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"approval_id": approval_id, "tool_id": tool_id,
+                     "artifact_sha256": record["sha256"],
+                     "execution_identity": execution_identity},
+        )
+    except Exception as audit_error:
+        try:
+            with _connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """UPDATE engineering_execution_approvals
+                       SET revoked_at=CURRENT_TIMESTAMP
+                       WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+                    (approval_id,),
+                )
+                conn.execute(
+                    """UPDATE engineering_execution_approval_audit
+                       SET governance_audit_status='failed', audit_error=?
+                       WHERE approval_id=?""",
+                    (f"{type(audit_error).__name__}: {audit_error}", approval_id),
+                )
+                conn.commit()
+        except Exception as status_error:
+            if hasattr(audit_error, "add_note"):
+                audit_error.add_note(
+                    "Approval grant audit failed. The approval may remain present; "
+                    "manual reconciliation is required before any execution: "
+                    f"{type(status_error).__name__}: {status_error}"
+                )
+        raise
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded'
+               WHERE approval_id=?""",
+            (approval_id,),
+        )
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
