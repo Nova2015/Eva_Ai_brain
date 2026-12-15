@@ -3114,11 +3114,31 @@ def recover_execution_approval_audit(
                 conn.rollback()
                 raise PermissionError("Approval lifecycle changed; grant recovery cannot revoke safely")
             if current["revoked_at"] is None:
-                conn.execute(
+                revoke_cursor = conn.execute(
                     """UPDATE engineering_execution_approvals
                        SET revoked_at=CURRENT_TIMESTAMP
                        WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
                     (approval_id,),
+                )
+                if revoke_cursor.rowcount != 1:
+                    conn.rollback()
+                    raise RuntimeError(
+                        "Approval could not be revoked during grant-audit recovery"
+                    )
+            verified = conn.execute(
+                """SELECT consumed_at, revoked_at
+                   FROM engineering_execution_approvals
+                   WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
+            if (
+                verified is None
+                or verified["consumed_at"] is not None
+                or verified["revoked_at"] is None
+            ):
+                conn.rollback()
+                raise RuntimeError(
+                    "Grant-audit recovery could not verify the approval is revoked"
                 )
             conn.execute(
                 """INSERT INTO engineering_execution_approval_audit
