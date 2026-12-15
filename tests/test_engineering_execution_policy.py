@@ -2693,3 +2693,66 @@ def test_mismatched_approval_audit_bindings_are_visible_but_never_recovered(
     assert row["consumed_at"] is None and row["revoked_at"] is None
     assert row["event_action"] == "cad_execution_approval_granted"
     assert row["governance_audit_status"] == "recorded"
+
+
+
+def test_execution_approval_audit_recovery_is_safe_under_concurrency(
+    governed_macro, monkeypatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    approval_id = approval["approval_id"]
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """CREATE TRIGGER fail_concurrent_consume_finalize
+               BEFORE UPDATE OF governance_audit_status
+               ON engineering_execution_approval_audit
+               WHEN NEW.governance_audit_status='recorded'
+               BEGIN SELECT RAISE(ABORT, 'injected concurrent finalize failure'); END"""
+        )
+    with pytest.raises(Exception, match="injected concurrent finalize failure"):
+        execution_policy.consume_execution_approval(
+            approval_id, record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+    with execution_policy._connect() as conn:
+        conn.execute("DROP TRIGGER fail_concurrent_consume_finalize")
+
+    original = execution_policy.record_governance_event
+    barrier = Barrier(2)
+
+    def synchronized_record(*args, **kwargs):
+        barrier.wait(timeout=15)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", synchronized_record)
+
+    def recover():
+        return execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: recover(), range(2)))
+
+    assert results[0] == results[1]
+    assert results[0]["event_action"] == "cad_execution_approval_consumed"
+    assert results[0]["status"] == "recorded"
+    with execution_policy._connect() as conn:
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        audit = conn.execute(
+            "SELECT event_action, governance_audit_status FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert state["consumed_at"] is not None and state["revoked_at"] is None
+    assert audit["event_action"] == "cad_execution_approval_consumed"
+    assert audit["governance_audit_status"] == "recorded"
