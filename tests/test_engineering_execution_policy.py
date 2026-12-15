@@ -2350,6 +2350,48 @@ def test_pending_execution_approval_audits_are_owner_and_workspace_scoped(
 
 
 
+def test_invalid_approval_audit_status_is_visible_and_not_recovered(governed_macro):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='corrupt'
+               WHERE approval_id=?""",
+            (approval["approval_id"],),
+        )
+
+    pending = execution_policy.list_pending_execution_approval_audits(
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    assert len(pending) == 1
+    assert pending[0]["approval_id"] == approval["approval_id"]
+    assert pending[0]["governance_audit_status"] == "invalid_status"
+
+    with pytest.raises(ValueError, match="not pending or failed"):
+        execution_policy.recover_execution_approval_audit(
+            approval["approval_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+        audit = conn.execute(
+            "SELECT governance_audit_status FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert state["consumed_at"] is None
+    assert state["revoked_at"] is None
+    assert audit["governance_audit_status"] == "corrupt"
+
+
+
 def test_grant_audit_recovery_is_idempotent_and_preserves_approval_state(governed_macro):
     from src.data_governance import list_audit_events
 
