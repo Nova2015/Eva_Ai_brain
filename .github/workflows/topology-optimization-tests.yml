@@ -10,6 +10,7 @@ on:
     branches:
       - main
       - feat/freecad-step-export-secure
+      - feat/topology-3d-boundary-surface
 
 permissions:
   contents: read
