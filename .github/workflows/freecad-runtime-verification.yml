@@ -65,12 +65,12 @@ jobs:
         run: |
           ./FreeCAD.AppImage --appimage-extract
           test -x squashfs-root/AppRun
-          cat > "$RUNNER_TEMP/eva-freecadcmd" <<'EOF'
+          cat > "$RUNNER_TEMP/freecadcmd" <<'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
           exec "$GITHUB_WORKSPACE/squashfs-root/AppRun" freecadcmd "$@"
           EOF
-          chmod +x "$RUNNER_TEMP/eva-freecadcmd"
-          echo "EVA_FREECADCMD=$RUNNER_TEMP/eva-freecadcmd" >> "$GITHUB_ENV"
+          chmod +x "$RUNNER_TEMP/freecadcmd"
+          echo "EVA_FREECADCMD=$RUNNER_TEMP/freecadcmd" >> "$GITHUB_ENV"
       - name: Execute approved macro through governed FreeCAD CLI runner
         run: python -m pytest -q -rs tests/test_engineering_freecad_runtime.py
