@@ -190,7 +190,8 @@ def approve_execution(
                 conn.execute(
                     """UPDATE engineering_execution_approval_audit
                        SET governance_audit_status='failed', audit_error=?
-                       WHERE approval_id=?""",
+                       WHERE approval_id=? AND event_action='cad_execution_approval_granted'
+                         AND governance_audit_status='pending'""",
                     (f"{type(audit_error).__name__}: {audit_error}", approval_id),
                 )
                 conn.commit()
