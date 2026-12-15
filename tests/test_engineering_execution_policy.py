@@ -2569,3 +2569,78 @@ def test_execution_approval_audit_recovery_is_owner_and_workspace_scoped(governe
             approval["approval_id"], owner_id="owner-1",
             workspace_id="cad", actor_id="other-user",
         )
+
+
+@pytest.mark.parametrize("lifecycle", ["granted", "consumed", "revoked"])
+def test_missing_execution_approval_audit_is_visible_and_recoverable(
+    governed_macro, lifecycle,
+):
+    from src.data_governance import list_audit_events
+
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    approval_id = approval["approval_id"]
+    if lifecycle == "consumed":
+        execution_policy.consume_execution_approval(
+            approval_id, record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+    elif lifecycle == "revoked":
+        execution_policy.revoke_execution_approval(
+            approval_id, owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        conn.execute(
+            "DELETE FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        )
+
+    pending = execution_policy.list_pending_execution_approval_audits(
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    missing = [item for item in pending if item["approval_id"] == approval_id]
+    assert len(missing) == 1
+    assert missing[0]["governance_audit_status"] == "missing"
+
+    recovered = execution_policy.recover_execution_approval_audit(
+        approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    expected_action = (
+        "cad_execution_approval_consumed"
+        if lifecycle == "consumed"
+        else "cad_execution_approval_revoked"
+    )
+    assert recovered["event_action"] == expected_action
+    assert recovered["status"] == "recorded"
+
+    with execution_policy._connect() as conn:
+        audit = conn.execute(
+            """SELECT event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval_id,),
+        ).fetchone()
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert audit["event_action"] == expected_action
+    assert audit["governance_audit_status"] == "recorded"
+    if lifecycle == "consumed":
+        assert state["consumed_at"] is not None and state["revoked_at"] is None
+    else:
+        assert state["consumed_at"] is None and state["revoked_at"] is not None
+
+    events = [
+        event for event in list_audit_events(record["data_id"])
+        if event["details"].get("approval_id") == approval_id
+    ]
+    assert [event["action"] for event in events].count(expected_action) == 1
+    if lifecycle == "granted":
+        assert [event["action"] for event in events].count(
+            "cad_execution_approval_granted"
+        ) == 1
