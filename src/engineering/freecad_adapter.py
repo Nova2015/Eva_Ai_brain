@@ -660,6 +660,9 @@ def build_freecad_macro(
                 safe_vertices.append(point)
             safe_triangles: list[list[int]] = []
             edge_counts: dict[tuple[int, int], int] = {}
+            edge_directions: dict[tuple[int, int], int] = {}
+            computed_area = 0.0
+            computed_volume = 0.0
             for triangle_index, triangle in enumerate(triangles):
                 if not isinstance(triangle, (list, tuple)) or len(triangle) != 3:
                     raise ValueError(f"Faceted solid triangle {triangle_index} must contain three indices")
@@ -669,15 +672,41 @@ def build_freecad_macro(
                     raise ValueError("Faceted solid triangle indices are invalid")
                 tri = list(triangle)
                 safe_triangles.append(tri)
+                p0, p1, p2 = (safe_vertices[value] for value in tri)
+                u = [p1[axis] - p0[axis] for axis in range(3)]
+                v = [p2[axis] - p0[axis] for axis in range(3)]
+                cross = (
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                )
+                triangle_area = 0.5 * math.sqrt(sum(value * value for value in cross))
+                if not math.isfinite(triangle_area) or triangle_area <= 0:
+                    raise ValueError("Faceted solid contains a degenerate triangle")
+                computed_area += triangle_area
+                computed_volume += (
+                    p0[0] * (p1[1] * p2[2] - p1[2] * p2[1])
+                    + p0[1] * (p1[2] * p2[0] - p1[0] * p2[2])
+                    + p0[2] * (p1[0] * p2[1] - p1[1] * p2[0])
+                ) / 6.0
                 for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
                     edge = (a, b) if a < b else (b, a)
                     edge_counts[edge] = edge_counts.get(edge, 0) + 1
-            if any(count != 2 for count in edge_counts.values()):
-                raise ValueError("Faceted solid triangle mesh is not a closed two-manifold")
+                    edge_directions[edge] = edge_directions.get(edge, 0) + (1 if a < b else -1)
+            if any(count != 2 for count in edge_counts.values()) or any(
+                direction != 0 for direction in edge_directions.values()
+            ):
+                raise ValueError("Faceted solid triangle mesh is not a consistently oriented closed two-manifold")
+            if not math.isfinite(computed_volume) or computed_volume <= 0:
+                raise ValueError("Faceted solid triangles must have outward orientation")
             expected_volume = operation.get("enclosed_volume_mm3")
             expected_area = operation.get("surface_area_mm2")
             expected_volume = _positive_number(expected_volume, "enclosed_volume_mm3")
             expected_area = _positive_number(expected_area, "surface_area_mm2")
+            if abs(computed_volume - expected_volume) > max(1e-6, expected_volume * 1e-8):
+                raise ValueError("Faceted solid triangle volume does not match its boundary metadata")
+            if abs(computed_area - expected_area) > max(1e-6, expected_area * 1e-8):
+                raise ValueError("Faceted solid triangle area does not match its boundary metadata")
             vertex_literal = repr(safe_vertices)
             triangle_literal = repr(safe_triangles)
             lines.extend([
