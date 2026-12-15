@@ -2959,6 +2959,16 @@ def recover_execution_approval_audit(
         if row["approved_by"] != actor_id or row["audit_actor_id"] != actor_id:
             conn.rollback()
             raise PermissionError("Execution approval audit belongs to a different actor")
+        if row["governance_audit_status"] == "recorded":
+            result = {
+                "approval_id": approval_id,
+                "artifact_data_id": row["artifact_data_id"],
+                "tool_id": row["tool_id"],
+                "event_action": row["event_action"],
+                "status": "recorded",
+            }
+            conn.commit()
+            return result
         if row["governance_audit_status"] not in {"pending", "failed"}:
             conn.rollback()
             raise ValueError("Execution approval audit is not pending or failed")
