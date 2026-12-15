@@ -79,3 +79,14 @@ def test_density_export_rejects_non_hex8_or_malformed_mesh_metadata():
     result["element_type"] = "C3D4"
     with pytest.raises(ValueError, match="HEX8"):
         build_gmsh_msh22_from_topology_density(result, density_threshold=0.5)
+
+
+@pytest.mark.parametrize("analysis_type", [None, "2D_plane_stress", "3D_shell", ""])
+def test_density_export_rejects_non_3d_analysis_type(analysis_type):
+    result = _result([[[0.9]]])
+    if analysis_type is None:
+        result.pop("analysis_type")
+    else:
+        result["analysis_type"] = analysis_type
+    with pytest.raises(ValueError, match="3D_solid HEX8"):
+        build_gmsh_msh22_from_topology_density(result, density_threshold=0.5)
