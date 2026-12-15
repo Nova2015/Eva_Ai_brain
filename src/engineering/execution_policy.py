@@ -199,12 +199,14 @@ def approve_execution(
                 )
         raise
     with _connect() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """UPDATE engineering_execution_approval_audit
                SET governance_audit_status='recorded'
                WHERE approval_id=?""",
             (approval_id,),
         )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Execution approval grant audit could not be finalized")
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
@@ -306,12 +308,14 @@ def revoke_execution_approval(
         raise
 
     with _connect() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """UPDATE engineering_execution_approval_audit
                SET governance_audit_status='recorded'
                WHERE approval_id=?""",
             (approval_id,),
         )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Execution approval revoke audit could not be finalized")
     return {
         "approval_id": approval_id,
         "artifact_data_id": row["artifact_data_id"],
@@ -427,12 +431,14 @@ def consume_execution_approval(
             )
         raise
     with _connect() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """UPDATE engineering_execution_approval_audit
                SET governance_audit_status='recorded'
                WHERE approval_id=?""",
             (approval_id,),
         )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Execution approval consume audit could not be finalized")
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
