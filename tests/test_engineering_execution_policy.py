@@ -2861,7 +2861,7 @@ def test_grant_audit_recovery_requires_verified_revocation(governed_macro):
 
     assert state["consumed_at"] is None and state["revoked_at"] is None
     assert audit["event_action"] == "cad_execution_approval_granted"
-    assert audit["governance_audit_status"] == "pending"
+    assert audit["governance_audit_status"] == "failed"
 
     # The approval remains unusable while recovery cannot prove it was revoked.
     with pytest.raises(PermissionError, match="grant audit"):
