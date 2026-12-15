@@ -500,6 +500,7 @@ __all__ = [
     "build_topology_optimization_3d_identity",
     "run_governed_topology_optimization_3d",
     "build_gmsh_msh22_from_topology_density",
+    "build_topology_optimization_3d_boundary_surface",
     "build_topology_optimization_3d_mesh_export_identity",
     "approve_topology_optimization_3d_mesh_export",
     "run_governed_topology_optimization_3d_mesh_export",
