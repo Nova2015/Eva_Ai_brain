@@ -2830,6 +2830,12 @@ def test_grant_audit_recovery_requires_verified_revocation(governed_macro):
     approval_id = approval["approval_id"]
     with execution_policy._connect() as conn:
         conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='failed'
+               WHERE approval_id=?""",
+            (approval_id,),
+        )
+        conn.execute(
             """CREATE TRIGGER ignore_grant_recovery_revoke
                BEFORE UPDATE OF revoked_at ON engineering_execution_approvals
                WHEN NEW.revoked_at IS NOT NULL
