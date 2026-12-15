@@ -12,6 +12,105 @@ from src.data_governance import get_record, list_audit_events
 from src.engineering import freecad_adapter
 
 
+def _single_hex8_boundary_surface():
+    from src.engineering.topology_optimization_3d import (
+        build_topology_optimization_3d_boundary_surface,
+    )
+
+    return build_topology_optimization_3d_boundary_surface(
+        {
+            "analysis_type": "3D_solid",
+            "element_type": "HEX8",
+            "mesh": {"nx": 1, "ny": 1, "nz": 1, "domain_mm": [10, 20, 30]},
+            "density_grid_z_y_x": [[[0.9]]],
+        },
+        density_threshold=0.5,
+    )
+
+
+def test_freecad_macro_builds_validated_faceted_solid_and_step_export(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    surface = _single_hex8_boundary_surface()
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_faceted_solid", "name": "TopologySolid", **surface},
+            {"op": "export_step", "objects": ["TopologySolid"], "filename": "topology.step"},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    macro = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+
+    assert manifest["status"] == "prepared_for_review"
+    assert manifest["execution_performed"] is False
+    assert manifest["machine_start_allowed"] is False
+    assert manifest["operations"][0]["op"] == "create_faceted_solid"
+    assert manifest["operations"][0]["vertex_count"] == 8
+    assert manifest["operations"][0]["triangle_count"] == 12
+    assert "Part.makePolygon" in macro
+    assert "Part.Face" in macro
+    assert "Part.makeShell" in macro
+    assert "Part.makeSolid" in macro
+    assert "isClosed()" in macro
+    assert "len(_eva_solid_TopologySolid.Solids) != 1" in macro
+    assert "Part.export([doc.getObject(" in macro
+    assert '"_eva_export.step"' in macro
+    assert "topology.step" in macro
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("watertight", False, "watertight and manifold"),
+        ("manifold", False, "watertight and manifold"),
+        ("orientation", "inward", "outward orientation"),
+        ("solid_component_count", 2, "exactly one connected"),
+        ("surface_format", "unknown", "Unsupported topology boundary"),
+        ("unit_system", "inch", "millimetres"),
+    ],
+)
+def test_freecad_faceted_solid_rejects_untrusted_surface_metadata(
+    tmp_path, monkeypatch, field, value, message
+):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    surface = _single_hex8_boundary_surface()
+    surface[field] = value
+    with pytest.raises(ValueError, match=message):
+        freecad_adapter.build_freecad_macro(
+            [{"op": "create_faceted_solid", "name": "TopologySolid", **surface}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+
+def test_freecad_faceted_solid_rejects_open_or_invalid_triangle_indices(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    surface = _single_hex8_boundary_surface()
+    surface["triangles"] = surface["triangles"][:-1]
+    with pytest.raises(ValueError, match="closed two-manifold"):
+        freecad_adapter.build_freecad_macro(
+            [{"op": "create_faceted_solid", "name": "TopologySolid", **surface}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+    surface = _single_hex8_boundary_surface()
+    surface["triangles"][0] = [0, 1, 999]
+    with pytest.raises(ValueError, match="indices are invalid"):
+        freecad_adapter.build_freecad_macro(
+            [{"op": "create_faceted_solid", "name": "TopologySolid", **surface}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+
+def test_freecad_faceted_solid_requires_explicit_owner_approval(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    surface = _single_hex8_boundary_surface()
+    with pytest.raises(PermissionError, match="Explicit approval"):
+        freecad_adapter.build_freecad_macro(
+            [{"op": "create_faceted_solid", "name": "TopologySolid", **surface}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=False,
+        )
+
+
+
 def test_freecad_macro_generation_is_structured_approved_and_not_executed(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
     operations = [
