@@ -3132,6 +3132,69 @@ def test_approval_lifecycle_rejects_silent_audit_finalize_noop(
         assert final_state["consumed_at"] is None and final_state["revoked_at"] is not None
 
 
+@pytest.mark.parametrize("lifecycle", ["consume", "revoke"])
+def test_lifecycle_finalize_rejects_audit_action_changed_during_event_write(
+    governed_macro, monkeypatch, lifecycle,
+):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    expected_action = (
+        "cad_execution_approval_consumed"
+        if lifecycle == "consume" else "cad_execution_approval_revoked"
+    )
+    conflicting_action = (
+        "cad_execution_approval_revoked"
+        if lifecycle == "consume" else "cad_execution_approval_consumed"
+    )
+    original = execution_policy.record_governance_event
+
+    def corrupt_audit_after_event(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if kwargs.get("idempotency_key") == f"{approval['approval_id']}:{lifecycle}":
+            with execution_policy._connect() as conn:
+                conn.execute(
+                    """UPDATE engineering_execution_approval_audit
+                       SET event_action=? WHERE approval_id=?""",
+                    (conflicting_action, approval["approval_id"]),
+                )
+        return result
+
+    monkeypatch.setattr(
+        execution_policy, "record_governance_event", corrupt_audit_after_event,
+    )
+    with pytest.raises(RuntimeError, match="changed during finalization"):
+        if lifecycle == "consume":
+            execution_policy.consume_execution_approval(
+                approval["approval_id"], record["data_id"], tool_id="freecad",
+                owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            )
+        else:
+            execution_policy.revoke_execution_approval(
+                approval["approval_id"], owner_id="owner-1",
+                workspace_id="cad", actor_id="owner-1",
+            )
+
+    with execution_policy._connect() as conn:
+        audit = conn.execute(
+            """SELECT event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval["approval_id"],),
+        ).fetchone()
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert audit["event_action"] == conflicting_action
+    assert audit["governance_audit_status"] == "pending"
+    if lifecycle == "consume":
+        assert state["consumed_at"] is not None and state["revoked_at"] is None
+    else:
+        assert state["consumed_at"] is None and state["revoked_at"] is not None
+
+
 def test_grant_finalize_does_not_report_success_after_concurrent_recovery(
     governed_macro, monkeypatch,
 ):
