@@ -2932,6 +2932,8 @@ def list_pending_execution_approval_audits(
                                  AND a.event_action != 'cad_execution_approval_granted')
                              OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NOT NULL)
                              THEN 'lifecycle_mismatch'
+                           WHEN a.governance_audit_status NOT IN ('pending', 'failed', 'recorded')
+                             THEN 'invalid_status'
                            ELSE a.governance_audit_status END AS governance_audit_status,
                       a.audit_error, COALESCE(a.created_at, p.approved_at) AS created_at,
                       p.consumed_at, p.revoked_at
@@ -2952,7 +2954,8 @@ def list_pending_execution_approval_audits(
                       OR (p.consumed_at IS NULL AND p.revoked_at IS NULL
                           AND a.event_action != 'cad_execution_approval_granted')
                       OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NOT NULL)
-                      OR a.governance_audit_status IN ('pending', 'failed'))
+                      OR a.governance_audit_status IN ('pending', 'failed')
+                      OR a.governance_audit_status NOT IN ('pending', 'failed', 'recorded'))
                ORDER BY COALESCE(a.created_at, p.approved_at), p.approval_id""",
             (owner_id, workspace_id),
         ).fetchall()
