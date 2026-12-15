@@ -1373,6 +1373,11 @@ def test_calculix_api_execute_consumes_approval_and_rejects_replay(
     assert first.json()["machine_started"] is False
     assert len(launches) == 1
 
+    # The endpoint validates an empty output directory before consuming approval.
+    # Reset only this isolated test job's outputs so replay reaches the one-use gate.
+    shutil.rmtree(staged["output_directory"])
+    Path(staged["output_directory"]).mkdir(mode=0o700)
+
     replay = client.post("/engineering/fea/calculix/execute", json=execute_payload)
     assert replay.status_code == 403, replay.text
     assert len(launches) == 1
