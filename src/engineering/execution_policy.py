@@ -2913,7 +2913,7 @@ def list_pending_execution_approval_audits(
                       a.event_action,
                       CASE WHEN a.approval_id IS NULL THEN 'missing'
                            ELSE a.governance_audit_status END AS governance_audit_status,
-                      a.audit_error, COALESCE(a.created_at, p.created_at) AS created_at,
+                      a.audit_error, COALESCE(a.created_at, p.approved_at) AS created_at,
                       p.consumed_at, p.revoked_at
                FROM engineering_execution_approvals AS p
                LEFT JOIN engineering_execution_approval_audit AS a
@@ -2922,7 +2922,7 @@ def list_pending_execution_approval_audits(
                WHERE p.owner_id=? AND p.workspace_id=?
                  AND (a.approval_id IS NULL
                       OR a.governance_audit_status IN ('pending', 'failed'))
-               ORDER BY COALESCE(a.created_at, p.created_at), p.approval_id""",
+               ORDER BY COALESCE(a.created_at, p.approved_at), p.approval_id""",
             (owner_id, workspace_id),
         ).fetchall()
     return [dict(row) for row in rows]
