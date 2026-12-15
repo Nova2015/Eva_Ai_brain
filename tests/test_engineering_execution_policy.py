@@ -2869,3 +2869,99 @@ def test_grant_audit_recovery_requires_verified_revocation(governed_macro):
             approval_id, record["data_id"], tool_id="freecad",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
         )
+
+
+@pytest.mark.parametrize("lifecycle", ["grant", "consume", "revoke"])
+def test_approval_lifecycle_rejects_silent_audit_finalize_noop(
+    governed_macro, lifecycle,
+):
+    _, record = governed_macro
+    approval = None
+    if lifecycle != "grant":
+        approval = execution_policy.approve_execution(
+            record["data_id"], tool_id="freecad", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+    trigger_name = f"ignore_{lifecycle}_audit_finalize"
+    with execution_policy._connect() as conn:
+        execution_policy._init(conn)
+        conn.execute(
+            f"""CREATE TRIGGER {trigger_name}
+                BEFORE UPDATE OF governance_audit_status
+                ON engineering_execution_approval_audit
+                WHEN NEW.governance_audit_status='recorded'
+                BEGIN SELECT RAISE(IGNORE); END"""
+        )
+
+    if lifecycle == "grant":
+        with pytest.raises(RuntimeError, match="grant audit could not be finalized"):
+            execution_policy.approve_execution(
+                record["data_id"], tool_id="freecad", owner_id="owner-1",
+                workspace_id="cad", actor_id="owner-1", approved=True,
+            )
+        with execution_policy._connect() as conn:
+            approval_id = conn.execute(
+                """SELECT approval_id FROM engineering_execution_approval_audit
+                   WHERE artifact_data_id=? ORDER BY created_at DESC LIMIT 1""",
+                (record["data_id"],),
+            ).fetchone()["approval_id"]
+    elif lifecycle == "consume":
+        with pytest.raises(RuntimeError, match="consume audit could not be finalized"):
+            execution_policy.consume_execution_approval(
+                approval["approval_id"], record["data_id"], tool_id="freecad",
+                owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            )
+        approval_id = approval["approval_id"]
+    else:
+        with pytest.raises(RuntimeError, match="revoke audit could not be finalized"):
+            execution_policy.revoke_execution_approval(
+                approval["approval_id"], owner_id="owner-1",
+                workspace_id="cad", actor_id="owner-1",
+            )
+        approval_id = approval["approval_id"]
+
+    with execution_policy._connect() as conn:
+        conn.execute(f"DROP TRIGGER {trigger_name}")
+        audit = conn.execute(
+            """SELECT event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval_id,),
+        ).fetchone()
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+
+    assert audit["governance_audit_status"] == "pending"
+    if lifecycle == "grant":
+        assert audit["event_action"] == "cad_execution_approval_granted"
+        assert state["consumed_at"] is None and state["revoked_at"] is None
+    elif lifecycle == "consume":
+        assert audit["event_action"] == "cad_execution_approval_consumed"
+        assert state["consumed_at"] is not None and state["revoked_at"] is None
+    else:
+        assert audit["event_action"] == "cad_execution_approval_revoked"
+        assert state["consumed_at"] is None and state["revoked_at"] is not None
+
+    recovered = execution_policy.recover_execution_approval_audit(
+        approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    assert recovered["status"] == "recorded"
+    with execution_policy._connect() as conn:
+        final_audit = conn.execute(
+            "SELECT event_action, governance_audit_status FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        final_state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert final_audit["governance_audit_status"] == "recorded"
+    if lifecycle == "grant":
+        assert final_audit["event_action"] == "cad_execution_approval_revoked"
+        assert final_state["consumed_at"] is None and final_state["revoked_at"] is not None
+    elif lifecycle == "consume":
+        assert final_state["consumed_at"] is not None and final_state["revoked_at"] is None
+    else:
+        assert final_state["consumed_at"] is None and final_state["revoked_at"] is not None
