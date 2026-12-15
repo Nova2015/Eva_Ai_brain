@@ -217,6 +217,11 @@ def test_gmsh_http_api_stages_approves_executes_and_rejects_replay(
     assert first.json()["machine_started"] is False
     assert len(launches) == 1
 
+    import shutil
+    shutil.rmtree(staged["output_directory"])
+    Path(staged["output_directory"]).mkdir(mode=0o700)
+    (Path(staged["job_directory"]) / "container.cid").unlink(missing_ok=True)
+
     replay = client.post("/engineering/mesh/gmsh/execute", json=payload)
     assert replay.status_code == 403, replay.text
     assert len(launches) == 1
