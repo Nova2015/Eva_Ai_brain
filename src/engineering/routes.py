@@ -1,6 +1,6 @@
-"""Authenticated API for the EVA Engineering Tool Registry.
+"""Authenticated API for EVA engineering tools and governed local CAD execution.
 
-These routes configure and inspect tools. They do not execute tools or start machines.
+Machine start is prohibited. FreeCAD execution is restricted to approved local CLI macros.
 """
 from typing import Any, Optional, Union
 
@@ -10,10 +10,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
 StrictNumber = Union[StrictFloat, StrictInt]
 
-try:
-    from ..rag.rag_routes_v2 import get_user_id
-except ImportError:
-    from rag.rag_routes_v2 import get_user_id
+from ..auth_dependency import get_user_id
 from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
@@ -151,6 +148,19 @@ class FreeCADMacroRequest(BaseModel):
     workspace_id: str
     document_name: str = "EVA_Engineering_Model"
     approved: StrictBool
+
+
+class FreeCADExecutionApprovalRequest(BaseModel):
+    macro_data_id: str
+    workspace_id: str
+    approved: StrictBool
+
+
+class FreeCADExecuteRequest(BaseModel):
+    macro_data_id: str
+    workspace_id: str
+    approval_id: str
+    timeout_seconds: StrictInt = 300
 
 
 class BlenderScriptRequest(BaseModel):
@@ -769,6 +779,61 @@ def engineering_build_freecad_macro(
     }
 
 
+@router.post("/cad/freecad/approve")
+def engineering_approve_freecad_execution(
+    req: FreeCADExecutionApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        identity = execution_policy.build_freecad_execution_identity(
+            req.macro_data_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+        )
+        approval = execution_policy.approve_execution(
+            req.macro_data_id, tool_id="freecad", owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+            approved=req.approved, execution_identity=identity,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed FreeCAD macro not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True, "approval": approval, "execution_identity": identity,
+        "execution_performed": False, "machine_started": False,
+    }
+
+
+@router.post("/cad/freecad/execute")
+def engineering_execute_freecad_macro(
+    req: FreeCADExecuteRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = execution_policy.run_freecad_macro(
+            req.macro_data_id, approval_id=req.approval_id,
+            owner_id=actor_id, workspace_id=req.workspace_id,
+            actor_id=actor_id, timeout_seconds=req.timeout_seconds,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed FreeCAD macro not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except execution_policy.subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="FreeCAD CLI execution timed out; process was stopped")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"FreeCAD CLI launch failed: {type(exc).__name__}")
+    return {"ok": True, "result": result}
+
+
 @router.post("/3d/blender/script")
 def engineering_build_blender_script(
     req: BlenderScriptRequest,
@@ -1142,4 +1207,3 @@ def engineering_workflow_report(
     if not jobs:
         raise HTTPException(status_code=404, detail="No jobs found for this workflow")
     return HTMLResponse(report.build_workflow_report(jobs, title=f"Workflow {workflow_id}"))
-

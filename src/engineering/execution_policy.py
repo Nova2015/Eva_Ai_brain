@@ -1,10 +1,12 @@
-"""Fail-closed CAD execution approvals, staging, and Docker sandbox runtime.
+"""Fail-closed CAD execution approvals, local FreeCAD CLI runtime, and Docker sandbox runtime.
 
-FreeCAD macros are not launched here. Gmsh execution is limited to a staged,
+FreeCAD is owner-approved local CLI execution (not container-sandboxed). Gmsh is limited to a staged,
 digest-pinned, offline Docker job with one-use governance approval.
 """
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import math
 import os
@@ -666,6 +668,931 @@ def build_gmsh_geometry_preflight_identity(
         staged_job["staged_geo_sha256"],
         staged_job["staged_step_sha256"],
     ))
+
+
+_FREECAD_MAX_MACRO_BYTES = 2 * 1024 * 1024
+_FREECAD_MAX_LOG_BYTES = 10 * 1024 * 1024
+_FREECAD_DEFAULT_TIMEOUT_SECONDS = 300
+_FREECAD_STREAM_JOIN_SECONDS = 5
+_FREECAD_FORBIDDEN_MACRO_TOKENS = (
+    "import os", "import subprocess", "import socket", "import sys",
+    "import shutil", "import pathlib", "import urllib", "import requests",
+    "exec(", "eval(", "__import__(", "os.system", "subprocess.",
+    "doc.saveas", "doc.save(", "import.export", "part.export",
+    "open(", "sendto(", "connect(",
+)
+
+
+def _resolve_freecad_cli() -> tuple[Path, dict[str, Any]]:
+    tool = tool_registry.resolve_tool("freecad")
+    executable_value = tool.get("executable_path")
+    if not isinstance(executable_value, str) or not executable_value.strip():
+        raise PermissionError("Validated FreeCAD CLI executable is unavailable")
+    candidate = Path(executable_value).expanduser()
+    if candidate.is_symlink() or not candidate.is_file():
+        raise PermissionError("Validated FreeCAD CLI must be a regular, non-symlink file")
+    executable = candidate.resolve(strict=True)
+    if executable.name.casefold() not in {"freecadcmd.exe", "freecadcmd"}:
+        raise PermissionError(
+            "FreeCAD runtime must be the command-line executable (freecadcmd), not the GUI"
+        )
+    return executable, tool
+
+
+def build_freecad_execution_identity(
+    macro_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str
+) -> str:
+    """Bind approval to the governed macro and the exact validated FreeCAD CLI binary."""
+    record = _validate_artifact_scope(
+        macro_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
+    )
+    _validate_freecad_macro_file(record)
+    executable, tool = _resolve_freecad_cli()
+    identity = {
+        "schema": "eva-freecad-runtime-v1",
+        "macro_data_id": macro_data_id,
+        "macro_sha256": record["sha256"],
+        "executable_path": str(executable),
+        "executable_sha256": tool.get("executable_sha256"),
+        "executable_version": tool.get("version") or "",
+    }
+    if not re.fullmatch(r"[0-9a-f]{64}", str(identity["executable_sha256"] or "")):
+        raise PermissionError("FreeCAD executable SHA-256 is not registered")
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    return "eva-freecad-v1:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+
+def _validate_freecad_macro_source(source: str) -> None:
+    """Accept only the small Python AST emitted by the EVA FreeCAD adapter.
+
+    A marker/comment and a substring blacklist are not a provenance or safety
+    boundary. Restrict imports, syntax nodes, attributes and call targets so a
+    modified macro cannot add arbitrary Python execution.
+    """
+    try:
+        tree = ast.parse(source, mode="exec")
+    except SyntaxError as exc:
+        raise PermissionError("FreeCAD macro is not valid generated Python") from exc
+
+    allowed_nodes = {
+        ast.Module, ast.Import, ast.alias, ast.Assign, ast.Name, ast.Call,
+        ast.Attribute, ast.Constant, ast.List, ast.For, ast.If, ast.Raise,
+        ast.Compare, ast.Is, ast.BoolOp, ast.Or, ast.UnaryOp, ast.Not,
+        ast.BinOp, ast.Add, ast.Expr, ast.Load, ast.Store,
+        ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.Eq, ast.NotEq,
+        ast.Sub, ast.Mult, ast.Div,
+    }
+    for node in ast.walk(tree):
+        if type(node) not in allowed_nodes:
+            raise PermissionError(
+                f"FreeCAD macro contains unsupported Python syntax: {type(node).__name__}"
+            )
+
+    imported: set[str] = set()
+    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Import)):
+        for alias in node.names:
+            expected_alias = {"FreeCAD": "App", "Part": None, "math": None}
+            if alias.name not in expected_alias:
+                raise PermissionError("FreeCAD macro imports a non-allowlisted module")
+            if alias.asname != expected_alias[alias.name]:
+                raise PermissionError("FreeCAD macro uses an invalid import alias")
+            imported.add(alias.asname or alias.name)
+
+    stored_names = {
+        node.id for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
+    allowed_names = imported | stored_names | {
+        "print", "float", "RuntimeError", "None", "True", "False",
+        "abs", "max", "repr",
+    }
+    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Name)):
+        if isinstance(node.ctx, ast.Load) and node.id not in allowed_names:
+            raise PermissionError(f"FreeCAD macro references a non-allowlisted name: {node.id}")
+
+    allowed_attributes = {
+        "newDocument", "makeBox", "makeCylinder", "makeSphere", "makeCone",
+        "Vector", "addObject", "recompute", "getObject", "Shape",
+        "isNull", "isValid", "isfinite", "Volume", "Visibility",
+        "BoundBox", "XLength", "YLength", "ZLength",
+        "XMin", "YMin", "ZMin",
+    }
+    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Attribute)):
+        if node.attr not in allowed_attributes:
+            raise PermissionError(f"FreeCAD macro uses a non-allowlisted attribute: {node.attr}")
+
+    allowed_name_calls = {
+        "print", "float", "RuntimeError", "abs", "max", "repr",
+    }
+    allowed_attribute_calls = {
+        ("App", "newDocument"), ("App", "Vector"),
+        ("Part", "makeBox"), ("Part", "makeCylinder"),
+        ("Part", "makeSphere"), ("Part", "makeCone"),
+        ("doc", "addObject"), ("doc", "recompute"), ("doc", "getObject"),
+        ("_eva_shape", "isNull"), ("_eva_shape", "isValid"),
+        ("math", "isfinite"),
+    }
+    print_calls = []
+    created_object_names: list[str] = []
+    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Call)):
+        if node.keywords:
+            raise PermissionError("FreeCAD macro calls may not use keyword arguments")
+        if isinstance(node.func, ast.Name):
+            if node.func.id not in allowed_name_calls:
+                raise PermissionError("FreeCAD macro calls a non-allowlisted function")
+            if node.func.id == "print":
+                print_calls.append(node)
+        elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            call_key = (node.func.value.id, node.func.attr)
+            if call_key not in allowed_attribute_calls:
+                raise PermissionError("FreeCAD macro calls a non-allowlisted method")
+            if call_key == ("doc", "addObject"):
+                if (len(node.args) != 2
+                        or not isinstance(node.args[0], ast.Constant)
+                        or node.args[0].value not in {
+                            "Part::Feature", "Part::Cut", "Part::Fuse", "Part::Common"
+                        }
+                        or not isinstance(node.args[1], ast.Constant)
+                        or not isinstance(node.args[1].value, str)):
+                    raise PermissionError("FreeCAD macro requests a non-allowlisted CAD object type")
+
+                object_name = node.args[1].value
+                if not object_name.strip():
+                    raise PermissionError("FreeCAD macro CAD object name must not be empty")
+                created_object_names.append(object_name)
+            if call_key == ("App", "newDocument"):
+                if len(node.args) != 1 or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
+                    raise PermissionError("FreeCAD macro document name must be a literal string")
+        else:
+            raise PermissionError("FreeCAD macro uses a dynamic or indirect function call")
+
+
+    # Exactly one literal execution marker is required.
+    execution_markers = []
+    geometry_markers = []
+
+    for call in print_calls:
+        if len(call.args) != 1:
+            raise PermissionError("FreeCAD print calls must have one argument")
+        arg = call.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            execution_markers.append(arg.value)
+        else:
+            geometry_markers.append(ast.unparse(call))
+
+    if (
+        len(execution_markers) != 1
+        or not re.fullmatch(
+            r"EVA_FREECAD_EXECUTION_OK:EVA-FCAD-[A-F0-9]{32}",
+            execution_markers[0],
+        )
+    ):
+        raise PermissionError("FreeCAD macro execution marker is invalid")
+
+    box_assignments = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Attribute)
+        and node.targets[0].attr == "Shape"
+        and isinstance(node.targets[0].value, ast.Name)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Attribute)
+        and isinstance(node.value.func.value, ast.Name)
+        and node.value.func.value.id == "Part"
+        and node.value.func.attr == "makeBox"
+    ]
+
+
+    box_assignments.sort(key=lambda node: node.lineno)
+
+    expected_bbox_names = set()
+
+    if box_assignments:
+        volume_assignments = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and re.fullmatch(
+                r"_eva_(expected_volume|actual_volume|volume_tolerance)(?:_\d+)?",
+                node.targets[0].id,
+            )
+        ]
+
+        by_name = {
+            node.targets[0].id: node
+            for node in volume_assignments
+        }
+
+        if len(volume_assignments) != 3 * len(box_assignments):
+            raise PermissionError("FreeCAD box volume assignments are incomplete")
+
+        expected_names = set()
+        expected_geometry_markers = []
+
+        bbox_assignments = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and re.fullmatch(
+                r"_eva_(bbox|actual_(xlength|ylength|zlength|xmin|ymin|zmin))(?:_\d+)?",
+                node.targets[0].id,
+            )
+        ]
+        bbox_by_name = {
+            node.targets[0].id: node for node in bbox_assignments
+        }
+
+        if len(bbox_assignments) != 7 * len(box_assignments):
+            raise PermissionError("FreeCAD bounding-box assignments are incomplete")
+
+        for index, box in enumerate(box_assignments):
+            box_name = box.targets[0].value.id
+            dims = box.value.args
+
+            if len(dims) != 4 or any(
+                not isinstance(x, ast.Constant)
+                or isinstance(x.value, bool)
+                or not isinstance(x.value, (int, float))
+                or not math.isfinite(float(x.value))
+                or float(x.value) <= 0
+                for x in dims[:3]
+            ):
+                raise PermissionError("FreeCAD box dimensions are invalid")
+
+            vector = dims[3]
+            if (
+                not isinstance(vector, ast.Call)
+                or not isinstance(vector.func, ast.Attribute)
+                or not isinstance(vector.func.value, ast.Name)
+                or vector.func.value.id != "App"
+                or vector.func.attr != "Vector"
+                or vector.keywords
+                or len(vector.args) != 3
+                or any(
+                    not isinstance(x, ast.Constant)
+                    or isinstance(x.value, bool)
+                    or not isinstance(x.value, (int, float))
+                    or not math.isfinite(float(x.value))
+                    for x in vector.args
+                )
+            ):
+                raise PermissionError("FreeCAD box placement vector is invalid")
+
+            expected_bounds = [
+                float(dims[0].value), float(dims[1].value),
+                float(dims[2].value),
+                *(float(x.value) for x in vector.args),
+            ]
+
+            expected_volume = (
+                expected_bounds[0] * expected_bounds[1] * expected_bounds[2]
+            )
+
+            suffix = "" if index == 0 else f"_{index}"
+            expected_var = f"_eva_expected_volume{suffix}"
+            actual_var = f"_eva_actual_volume{suffix}"
+            tolerance_var = f"_eva_volume_tolerance{suffix}"
+
+            expected_names.update({
+                expected_var,
+                actual_var,
+                tolerance_var,
+            })
+
+            if not {expected_var, actual_var, tolerance_var}.issubset(by_name):
+                raise PermissionError("FreeCAD box volume assignments are incomplete")
+
+            expected_node = by_name[expected_var].value
+            if (
+                not isinstance(expected_node, ast.Constant)
+                or isinstance(expected_node.value, bool)
+                or not isinstance(expected_node.value, (int, float))
+                or float(expected_node.value) != expected_volume
+            ):
+                raise PermissionError(
+                    "FreeCAD expected volume does not match box dimensions"
+                )
+
+            actual_expr = f"float({box_name}.Shape.Volume)"
+            if ast.unparse(by_name[actual_var].value) != actual_expr:
+                raise PermissionError("FreeCAD actual volume expression is invalid")
+
+            tolerance_expr = (
+                f"max(1e-07, abs({expected_var}) * 1e-09)"
+            )
+            if ast.unparse(by_name[tolerance_var].value) != tolerance_expr:
+                raise PermissionError("FreeCAD volume tolerance expression is invalid")
+
+            suffix_bbox = "" if index == 0 else f"_{index}"
+            bbox_var = f"_eva_bbox{suffix_bbox}"
+            actual_bbox_vars = [
+                f"_eva_actual_{axis}{suffix_bbox}"
+                for axis in ("xlength", "ylength", "zlength", "xmin", "ymin", "zmin")
+            ]
+            bbox_names = {bbox_var, *actual_bbox_vars}
+            if not bbox_names.issubset(bbox_by_name):
+                raise PermissionError("FreeCAD bounding-box assignments are incomplete")
+
+            expected_bbox_expr = f"{box_name}.Shape.BoundBox"
+            if ast.unparse(bbox_by_name[bbox_var].value) != expected_bbox_expr:
+                raise PermissionError("FreeCAD bounding-box source is invalid")
+
+            bbox_attributes = [
+                "XLength", "YLength", "ZLength", "XMin", "YMin", "ZMin"
+            ]
+            for actual_name, attribute in zip(actual_bbox_vars, bbox_attributes):
+                expected_expr = f"float({bbox_var}.{attribute})"
+                if ast.unparse(bbox_by_name[actual_name].value) != expected_expr:
+                    raise PermissionError("FreeCAD bounding-box measurement is invalid")
+
+            expected_bbox_terms = [
+                f"abs({actual_name} - {expected!r}) > "
+                f"max(1e-07, abs({expected!r}) * 1e-09)"
+                for actual_name, expected in zip(actual_bbox_vars, expected_bounds)
+            ]
+
+            def _matches_bbox_assertion(node):
+                def flatten_or(value):
+                    if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
+                        terms = []
+                        for child in value.values:
+                            terms.extend(flatten_or(child))
+                        return terms
+                    return [value]
+
+                actual_terms = [
+                    ast.unparse(term)
+                    for term in flatten_or(node)
+                ]
+                return actual_terms == expected_bbox_terms
+            bbox_conditions = [
+                node for node in ast.walk(tree)
+                if isinstance(node, ast.If)
+                and _matches_bbox_assertion(node.test)
+            ]
+            if len(bbox_conditions) != 1:
+                raise PermissionError("FreeCAD bounding-box assertion is missing")
+
+            bbox_body = bbox_conditions[0].body
+            if (
+                len(bbox_body) != 1
+                or not isinstance(bbox_body[0], ast.Raise)
+                or not isinstance(bbox_body[0].exc, ast.Call)
+                or not isinstance(bbox_body[0].exc.func, ast.Name)
+                or bbox_body[0].exc.func.id != "RuntimeError"
+                or len(bbox_body[0].exc.args) != 1
+                or not isinstance(bbox_body[0].exc.args[0], ast.Constant)
+                or bbox_body[0].exc.args[0].value
+                    != f"EVA bounding-box validation failed for {box_name}"
+            ):
+                raise PermissionError("FreeCAD bounding-box failure path is invalid")
+
+            condition_expr = (
+                f"abs({actual_var} - {expected_var}) > {tolerance_var}"
+            )
+
+            volume_conditions = [
+                node for node in ast.walk(tree)
+                if isinstance(node, ast.If)
+                and ast.unparse(node.test) == condition_expr
+            ]
+
+            if len(volume_conditions) != 1:
+                raise PermissionError(
+                    "FreeCAD expected-volume assertion is missing"
+                )
+
+            body = volume_conditions[0].body
+            if (
+                len(body) != 1
+                or not isinstance(body[0], ast.Raise)
+                or not isinstance(body[0].exc, ast.Call)
+                or not isinstance(body[0].exc.func, ast.Name)
+                or body[0].exc.func.id != "RuntimeError"
+            ):
+                raise PermissionError(
+                    "FreeCAD volume assertion failure path is invalid"
+                )
+
+            expected_bounds_literal = repr(expected_bounds)
+            actual_bounds_literal = "[" + ", ".join(actual_bbox_vars) + "]"
+            marker_source = (
+                "print('EVA_GEOMETRY_VALIDATION_OK:" + box_name
+                + ":expected_volume=' + repr(" + expected_var + ")"
+                + " + ':actual_volume=' + repr(" + actual_var + ")"
+                + " + ':expected_bounds=' + repr(" + expected_bounds_literal + ")"
+                + " + ':actual_bounds=' + repr(" + actual_bounds_literal + "))"
+            )
+            expected_geometry_markers.append(
+                ast.unparse(ast.parse(marker_source).body[0])
+            )
+
+        if set(by_name) != expected_names:
+            raise PermissionError("FreeCAD box volume assignments are invalid")
+
+        for index in range(len(box_assignments)):
+            suffix_bbox = "" if index == 0 else f"_{index}"
+            expected_bbox_names.add(f"_eva_bbox{suffix_bbox}")
+            expected_bbox_names.update(
+                f"_eva_actual_{axis}{suffix_bbox}"
+                for axis in ("xlength", "ylength", "zlength", "xmin", "ymin", "zmin")
+            )
+
+        if (
+            len(bbox_by_name) != len(bbox_assignments)
+            or set(bbox_by_name) != expected_bbox_names
+        ):
+            raise PermissionError("FreeCAD bounding-box assignments are invalid")
+
+        if geometry_markers != expected_geometry_markers:
+            raise PermissionError("FreeCAD geometry validation marker is invalid")
+
+        if len(print_calls) != len(box_assignments) + 1:
+            raise PermissionError("FreeCAD macro contains an unexpected print call")
+
+        conditional_count = sum(
+            isinstance(node, ast.If) for node in ast.walk(tree)
+        )
+        if conditional_count != 3 + 2 * len(box_assignments):
+            raise PermissionError("FreeCAD macro contains an unexpected conditional")
+
+    else:
+        if geometry_markers or len(print_calls) != 1:
+            raise PermissionError("FreeCAD macro contains an unexpected print call")
+
+        conditional_count = sum(
+            isinstance(node, ast.If) for node in ast.walk(tree)
+        )
+        if conditional_count == 0:
+            raise PermissionError("FreeCAD macro geometry validation is missing")
+        if conditional_count != 3:
+            raise PermissionError("FreeCAD macro contains an unexpected conditional")
+    validation_pattern = (
+        r"(?m)^doc\.recompute\(\)\r?\n"
+        r"^_eva_expected_objects = \[[^\r\n]*\]\r?\n"
+        r"^for _eva_name in _eva_expected_objects:\r?\n"
+        r"^    _eva_obj = doc\.getObject\(_eva_name\)\r?\n"
+        r"^    if _eva_obj is None:\r?\n"
+        r"^        raise RuntimeError\('EVA validation failed: missing CAD object ' \+ _eva_name\)\r?\n"
+        r"^    _eva_shape = _eva_obj\.Shape\r?\n"
+        r"^    if _eva_shape is None or _eva_shape\.isNull\(\) or not _eva_shape\.isValid\(\):\r?\n"
+        r"^        raise RuntimeError\('EVA validation failed: invalid CAD shape ' \+ _eva_name\)\r?\n"
+        r"^    _eva_volume = float\(_eva_shape\.Volume\)\r?\n"
+        r"^    if not math\.isfinite\(_eva_volume\):\r?\n"
+        r"^        raise RuntimeError\('EVA validation failed: non-finite volume ' \+ _eva_name\)\r?$"
+    )
+    if not re.search(validation_pattern, source):
+        raise PermissionError(
+            "FreeCAD macro geometry validation block is incomplete or modified"
+        )
+
+    expected_assignments = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name)
+            and target.id == "_eva_expected_objects"
+            for target in node.targets
+        )
+    ]
+
+    if len(expected_assignments) != 1:
+        raise PermissionError(
+            "FreeCAD macro must define exactly one expected CAD object list"
+        )
+
+    expected_assignment = expected_assignments[0]
+    if (
+        len(expected_assignment.targets) != 1
+        or not isinstance(expected_assignment.targets[0], ast.Name)
+        or expected_assignment.targets[0].id != "_eva_expected_objects"
+        or not isinstance(expected_assignment.value, ast.List)
+    ):
+        raise PermissionError("FreeCAD macro expected CAD object list is invalid")
+
+    expected_elements = expected_assignment.value.elts
+    expected_object_names: list[str] = []
+    if not expected_elements:
+        raise PermissionError("FreeCAD macro expected CAD object list must be non-empty")
+
+    for item in expected_elements:
+        if not isinstance(item, ast.Constant):
+            raise PermissionError(
+                "FreeCAD macro expected CAD object list must be non-empty"
+            )
+        value = item.value
+        if not isinstance(value, str) or not value.strip():
+            raise PermissionError(
+                "FreeCAD macro expected CAD object list must be non-empty"
+            )
+        expected_object_names.append(value)
+
+    if (
+        not created_object_names
+        or len(created_object_names) != len(set(created_object_names))
+        or len(expected_object_names) != len(set(expected_object_names))
+        or set(expected_object_names) != set(created_object_names)
+    ):
+        raise PermissionError(
+            "FreeCAD macro expected CAD objects do not match created CAD objects"
+        )
+
+    # Restrict every assignment target to the exact structure emitted by EVA.
+    created_names = set(created_object_names)
+    expected_names = set(expected_object_names)
+    volume_targets = set()
+    for index in range(len(box_assignments)):
+        suffix = "" if index == 0 else f"_{index}"
+        volume_targets.update({
+            f"_eva_expected_volume{suffix}",
+            f"_eva_actual_volume{suffix}",
+            f"_eva_volume_tolerance{suffix}",
+        })
+
+    simple_targets = {
+        "doc", "_eva_expected_objects", "_eva_obj",
+        "_eva_shape", "_eva_volume",
+    } | created_names | volume_targets | expected_bbox_names
+    def _is_doc_get_object_call(value, *, require_known_name=True):
+        return (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and isinstance(value.func.value, ast.Name)
+            and value.func.value.id == "doc"
+            and value.func.attr == "getObject"
+            and len(value.args) == 1
+            and isinstance(value.args[0], ast.Constant)
+            and isinstance(value.args[0].value, str)
+            and not value.keywords
+            and (
+                not require_known_name
+                or value.args[0].value in expected_names
+            )
+        )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            if len(node.targets) != 1:
+                raise PermissionError(
+                    "FreeCAD macro assignment must have exactly one target"
+                )
+
+            target = node.targets[0]
+            value = node.value
+
+            if isinstance(target, ast.Name):
+                if target.id not in simple_targets:
+                    raise PermissionError(
+                        "FreeCAD macro assigns a non-allowlisted variable"
+                    )
+
+                if target.id == "doc":
+                    valid = (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Attribute)
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id == "App"
+                        and value.func.attr == "newDocument"
+                    )
+                    if not valid:
+                        raise PermissionError(
+                            "FreeCAD document assignment is invalid"
+                        )
+
+                elif target.id in created_names:
+                    valid = (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Attribute)
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id == "doc"
+                        and value.func.attr == "addObject"
+                        and len(value.args) == 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == target.id
+                    )
+                    if not valid:
+                        raise PermissionError(
+                            "FreeCAD CAD object assignment is invalid"
+                        )
+
+            elif isinstance(target, ast.Attribute):
+                if (
+                    isinstance(target.value, ast.Name)
+                    and target.attr == "Shape"
+                    and target.value.id in created_names
+                ):
+                    valid = (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Attribute)
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id == "Part"
+                        and value.func.attr in {
+                            "makeBox", "makeCylinder", "makeSphere", "makeCone"
+                        }
+                    )
+                elif (
+                    isinstance(target.value, ast.Name)
+                    and target.attr in {"Base", "Tool"}
+                    and target.value.id in created_names
+                ):
+                    valid = _is_doc_get_object_call(value)
+                elif (
+                    target.attr == "Visibility"
+                    and _is_doc_get_object_call(target.value)
+                ):
+                    valid = (
+                        isinstance(value, ast.Constant)
+                        and value.value is False
+                    )
+                else:
+                    valid = False
+
+                if not valid:
+                    raise PermissionError(
+                        "FreeCAD macro uses a non-allowlisted assignment target"
+                    )
+            else:
+                raise PermissionError(
+                    "FreeCAD macro uses an unsupported assignment target"
+                )
+
+        elif isinstance(node, ast.For):
+            if not (
+                isinstance(node.target, ast.Name)
+                and node.target.id == "_eva_name"
+                and isinstance(node.iter, ast.Name)
+                and node.iter.id == "_eva_expected_objects"
+            ):
+                raise PermissionError(
+                    "FreeCAD macro uses a non-allowlisted loop target"
+                )
+
+
+def _stage_freecad_macro_copy(
+    macro: Path, record: dict[str, Any], log_root: Path
+) -> Path:
+    """Copy the approved bytes to a private run directory and verify the copy."""
+    try:
+        if macro.is_symlink() or not macro.is_file():
+            raise PermissionError("Governed FreeCAD macro is no longer a regular file")
+        if macro.stat().st_size <= 0 or macro.stat().st_size > _FREECAD_MAX_MACRO_BYTES:
+            raise PermissionError("Governed FreeCAD macro changed size before execution staging")
+        payload = macro.read_bytes()
+    except OSError as exc:
+        raise PermissionError("Governed FreeCAD macro could not be read for staging") from exc
+    if not payload or len(payload) > _FREECAD_MAX_MACRO_BYTES:
+        raise PermissionError("Governed FreeCAD macro changed size before execution staging")
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != record.get("sha256"):
+        raise PermissionError("FreeCAD macro changed before execution staging; new approval is required")
+    try:
+        source = payload.decode("utf-8")
+    except UnicodeError as exc:
+        raise PermissionError("FreeCAD macro must be UTF-8 text") from exc
+    _validate_freecad_macro_source(source)
+
+    staged = log_root / "approved_macro.FCMacro"
+    try:
+        with staged.open("xb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            staged.chmod(0o400)
+        except OSError:
+            # Windows read-only attribute is best-effort; the private temp
+            # directory and immediate digest check remain the primary controls.
+            pass
+    except OSError as exc:
+        raise RuntimeError("Could not create the private FreeCAD execution copy") from exc
+    if sha256_file(staged) != digest:
+        raise PermissionError("Staged FreeCAD macro hash does not match the approved artifact")
+    return staged
+
+
+def _validate_freecad_macro_file(record: dict[str, Any]) -> Path:
+    macro = Path(record["file_path"])
+    if macro.is_symlink() or not macro.is_file() or macro.suffix.casefold() != ".fcmacro":
+        raise PermissionError("Governed FreeCAD macro must be a regular .FCMacro file")
+    macro = macro.resolve(strict=True)
+    size = macro.stat().st_size
+    if size <= 0 or size > _FREECAD_MAX_MACRO_BYTES:
+        raise ValueError("FreeCAD macro size is empty or exceeds the 2 MiB limit")
+    try:
+        source = macro.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("FreeCAD macro must be readable UTF-8 text") from exc
+    if "# Generated by EVA FreeCAD Adapter." not in source:
+        raise PermissionError("Only macros generated by the EVA FreeCAD adapter may execute")
+    if "EVA_FREECAD_EXECUTION_OK:EVA-FCAD-" not in source:
+        raise PermissionError("FreeCAD macro is missing the EVA execution verification marker")
+    lowered = source.casefold()
+    if any(token in lowered for token in _FREECAD_FORBIDDEN_MACRO_TOKENS):
+        raise PermissionError("FreeCAD macro contains a prohibited file, network or process operation")
+    _validate_freecad_macro_source(source)
+    return macro
+
+
+def _pump_freecad_stream(
+    stream: Any, handle: Any, limit_hit: threading.Event,
+    errors: list[BaseException],
+) -> None:
+    written = 0
+    try:
+        while True:
+            chunk = stream.read(64 * 1024)
+            if not chunk:
+                break
+            remaining = _FREECAD_MAX_LOG_BYTES - written
+            if len(chunk) > remaining:
+                if remaining:
+                    handle.write(chunk[:remaining])
+                handle.flush()
+                limit_hit.set()
+                break
+            handle.write(chunk)
+            written += len(chunk)
+        handle.flush()
+    except BaseException as exc:
+        errors.append(exc)
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def run_freecad_macro(
+    macro_data_id: str, *, approval_id: str, owner_id: str,
+    workspace_id: str, actor_id: str,
+    timeout_seconds: int = _FREECAD_DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Run one approved EVA-generated FreeCAD macro using the local CLI only."""
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int):
+        raise ValueError("FreeCAD timeout must be an integer")
+    if not 1 <= timeout_seconds <= 3600:
+        raise ValueError("FreeCAD timeout must be between 1 and 3600 seconds")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may execute a FreeCAD macro")
+
+    record = _validate_artifact_scope(
+        macro_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
+    )
+    macro = _validate_freecad_macro_file(record)
+    executable, _tool = _resolve_freecad_cli()
+    execution_identity = build_freecad_execution_identity(
+        macro_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
+    )
+
+    log_root = Path(tempfile.mkdtemp(prefix="eva-freecad-run-"))
+    try:
+        execution_macro = _stage_freecad_macro_copy(macro, record, log_root)
+        # Consume the one-use approval only after the exact execution copy is staged.
+        consume_execution_approval(
+            approval_id, macro_data_id, tool_id="freecad",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            execution_identity=execution_identity,
+        )
+    except BaseException:
+        shutil.rmtree(log_root, ignore_errors=True)
+        raise
+
+    stdout_path = log_root / "stdout.log"
+    stderr_path = log_root / "stderr.log"
+    record_governance_event(
+        macro_data_id, "freecad_execution_started",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"executable_sha256": sha256_file(executable),
+                 "macro_sha256": record["sha256"], "log_directory": str(log_root)},
+    )
+    process = None
+    try:
+        with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
+            if sha256_file(execution_macro) != record["sha256"]:
+                raise PermissionError("Staged FreeCAD macro changed immediately before launch")
+
+            # Re-resolve and re-hash the CLI immediately before process creation.
+            launch_executable, launch_tool = _resolve_freecad_cli()
+            expected_executable_hash = _tool.get("executable_sha256")
+            if (
+                launch_executable.resolve(strict=True)
+                != executable.resolve(strict=True)
+                or not expected_executable_hash
+                or launch_tool.get("executable_sha256") != expected_executable_hash
+                or sha256_file(launch_executable) != expected_executable_hash
+            ):
+                raise PermissionError(
+                    "Validated FreeCAD executable changed immediately before launch"
+                )
+            executable = launch_executable
+
+            process = subprocess.Popen(
+                [str(executable), str(execution_macro)],
+                shell=False, cwd=str(log_root), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            limit_hit = threading.Event()
+            stream_errors: list[BaseException] = []
+            readers = [
+                threading.Thread(
+                    target=_pump_freecad_stream,
+                    args=(process.stdout, stdout_handle, limit_hit, stream_errors),
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=_pump_freecad_stream,
+                    args=(process.stderr, stderr_handle, limit_hit, stream_errors),
+                    daemon=True,
+                ),
+            ]
+            for reader in readers:
+                reader.start()
+
+            deadline = time.monotonic() + timeout_seconds
+            timed_out = False
+            while process.poll() is None:
+                if limit_hit.is_set():
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                time.sleep(0.05)
+
+            if timed_out or limit_hit.is_set():
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+            try:
+                return_code = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                return_code = process.wait(timeout=5)
+
+            join_deadline = time.monotonic() + _FREECAD_STREAM_JOIN_SECONDS
+            for reader in readers:
+                reader.join(max(0.0, join_deadline - time.monotonic()))
+            if any(reader.is_alive() for reader in readers):
+                raise RuntimeError("FreeCAD log capture did not stop after process exit")
+            if stream_errors:
+                raise RuntimeError("FreeCAD stdout/stderr capture failed") from stream_errors[0]
+
+        if timed_out:
+            raise subprocess.TimeoutExpired([str(executable), str(execution_macro)], timeout_seconds)
+        if limit_hit.is_set():
+            raise RuntimeError("FreeCAD stdout or stderr exceeded the 10 MiB log limit")
+        stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
+        stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
+        sentinel = re.search(r"^EVA_FREECAD_EXECUTION_OK:(EVA-FCAD-[A-F0-9]+)$",
+                             stdout_text, flags=re.MULTILINE)
+        if return_code != 0:
+            raise RuntimeError(f"FreeCAD CLI exited with code {return_code}")
+        if sentinel is None:
+            raise RuntimeError("FreeCAD macro did not emit the required successful geometry-validation marker")
+
+        result = {
+            "status": "completed",
+            "macro_data_id": macro_data_id,
+            "macro_sha256": record["sha256"],
+            "macro_id": sentinel.group(1),
+            "execution_performed": True,
+            "machine_started": False,
+            "export_performed": False,
+            "return_code": return_code,
+            "stdout_log": str(stdout_path),
+            "stderr_log": str(stderr_path),
+            "log_directory": str(log_root),
+        }
+        record_governance_event(
+            macro_data_id, "freecad_execution_completed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"macro_id": result["macro_id"], "return_code": return_code,
+                     "stdout_sha256": sha256_file(stdout_path),
+                     "stderr_sha256": sha256_file(stderr_path)},
+        )
+        return result
+    except BaseException as exc:
+        if process is not None and process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        record_governance_event(
+            macro_data_id, "freecad_execution_failed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"error_type": type(exc).__name__, "log_directory": str(log_root)},
+        )
+        raise
+
 
 
 def build_gmsh_geometry_preflight_argv(

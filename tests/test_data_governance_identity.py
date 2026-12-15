@@ -343,3 +343,44 @@ def test_register_import_rejects_symlink_with_preverified_metadata(tmp_path, mon
             content_sha256=hashlib.sha256(b"target").hexdigest(),
             content_size_bytes=len(b"target"),
         )
+
+def test_set_permissions_allows_owner_and_audits_change(tmp_path, monkeypatch):
+    from src.data_governance import set_permissions
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "permissions.txt"
+    source.write_text("private data", encoding="utf-8")
+    record = _register(source)
+
+    updated = set_permissions(
+        record["data_id"],
+        {
+            "read": ["user-1"],
+            "write": ["user-1"],
+            "execute": ["user-1"],
+        },
+        actor_id="user-1",
+    )
+
+    assert updated["permissions"]["execute"] == ["user-1"]
+    events = list_audit_events(record["data_id"])
+    assert events[-1]["action"] == "permissions_changed"
+    assert events[-1]["actor_id"] == "user-1"
+
+
+def test_set_permissions_rejects_non_owner(tmp_path, monkeypatch):
+    from src.data_governance import set_permissions
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "permissions.txt"
+    source.write_text("private data", encoding="utf-8")
+    record = _register(source)
+
+    with pytest.raises(PermissionError, match="Only the data owner"):
+        set_permissions(
+            record["data_id"],
+            {"read": ["attacker"], "execute": ["attacker"]},
+            actor_id="attacker",
+        )
+
+    assert get_record(record["data_id"])["permissions"] == record["permissions"]
