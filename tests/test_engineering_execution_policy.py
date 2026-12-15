@@ -2819,3 +2819,47 @@ def test_execution_approval_audit_recovery_is_safe_under_concurrency(
     assert state["consumed_at"] is not None and state["revoked_at"] is None
     assert audit["event_action"] == "cad_execution_approval_consumed"
     assert audit["governance_audit_status"] == "recorded"
+
+
+def test_grant_audit_recovery_requires_verified_revocation(governed_macro):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    approval_id = approval["approval_id"]
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """CREATE TRIGGER ignore_grant_recovery_revoke
+               BEFORE UPDATE OF revoked_at ON engineering_execution_approvals
+               WHEN NEW.revoked_at IS NOT NULL
+               BEGIN SELECT RAISE(IGNORE); END"""
+        )
+
+    with pytest.raises(RuntimeError, match="could not be revoked"):
+        execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        conn.execute("DROP TRIGGER ignore_grant_recovery_revoke")
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        audit = conn.execute(
+            "SELECT event_action, governance_audit_status FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+
+    assert state["consumed_at"] is None and state["revoked_at"] is None
+    assert audit["event_action"] == "cad_execution_approval_granted"
+    assert audit["governance_audit_status"] == "pending"
+
+    # The approval remains unusable while recovery cannot prove it was revoked.
+    with pytest.raises(PermissionError, match="grant audit"):
+        execution_policy.consume_execution_approval(
+            approval_id, record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
