@@ -179,9 +179,9 @@ def test_gmsh_http_api_stages_approves_executes_and_rejects_replay(
         ),
     )
     mesh_text = (
-        "$MeshFormat\\n2.2 0 8\\n$EndMeshFormat\\n"
-        "$Nodes\\n4\\n1 0 0 0\\n2 1 0 0\\n3 0 1 0\\n4 0 0 1\\n$EndNodes\\n"
-        "$Elements\\n1\\n1 4 2 0 1 1 2 3 4\\n$EndElements\\n"
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        "$Nodes\n4\n1 0 0 0\n2 1 0 0\n3 0 1 0\n4 0 0 1\n$EndNodes\n"
+        "$Elements\n1\n1 4 2 0 1 1 2 3 4\n$EndElements\n"
     )
     launches = []
 
