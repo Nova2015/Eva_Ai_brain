@@ -3130,3 +3130,76 @@ def test_approval_lifecycle_rejects_silent_audit_finalize_noop(
         assert final_state["consumed_at"] is not None and final_state["revoked_at"] is None
     else:
         assert final_state["consumed_at"] is None and final_state["revoked_at"] is not None
+
+
+def test_grant_finalize_does_not_report_success_after_concurrent_recovery(
+    governed_macro, monkeypatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+
+    _, record = governed_macro
+    grant_written = Event()
+    allow_approve_finalize = Event()
+    call_lock = Lock()
+    call_count = 0
+    original = execution_policy.record_governance_event
+
+    def pause_first_grant(*args, **kwargs):
+        nonlocal call_count
+        result = original(*args, **kwargs)
+        if kwargs.get("idempotency_key", "").endswith(":grant"):
+            with call_lock:
+                call_count += 1
+                first_call = call_count == 1
+            if first_call:
+                grant_written.set()
+                assert allow_approve_finalize.wait(timeout=15)
+        return result
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", pause_first_grant)
+
+    def approve():
+        return execution_policy.approve_execution(
+            record["data_id"], tool_id="freecad", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(approve)
+        assert grant_written.wait(timeout=15)
+
+        pending = execution_policy.list_pending_execution_approval_audits(
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+        grants = [
+            item for item in pending
+            if item["event_action"] == "cad_execution_approval_granted"
+            and item["governance_audit_status"] == "pending"
+        ]
+        assert len(grants) == 1
+        approval_id = grants[0]["approval_id"]
+
+        recovered = execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+        assert recovered["status"] == "recorded"
+        assert recovered["event_action"] == "cad_execution_approval_revoked"
+
+        allow_approve_finalize.set()
+        with pytest.raises(RuntimeError, match="changed during finalization"):
+            future.result(timeout=15)
+
+    with execution_policy._connect() as conn:
+        approval = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        audit = conn.execute(
+            "SELECT event_action, governance_audit_status FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert approval["consumed_at"] is None
+    assert approval["revoked_at"] is not None
+    assert audit["event_action"] == "cad_execution_approval_revoked"
+    assert audit["governance_audit_status"] == "recorded"
