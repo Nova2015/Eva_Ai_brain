@@ -24,7 +24,7 @@ from .unit_system import from_mm, length_unit_metadata, normalize_length_unit, t
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _EXPORT_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp)$", re.IGNORECASE)
 _ALLOWED_OPERATIONS = {
-    "create_box", "create_cylinder", "create_sphere", "create_cone",
+    "create_box", "create_cylinder", "create_sphere", "create_cone", "create_faceted_solid",
     "boolean_cut", "boolean_fuse", "boolean_common", "export_step",
 }
 
@@ -621,6 +621,100 @@ def build_freecad_macro(
             ])
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
+
+        elif op == "create_faceted_solid":
+            name = _identifier(operation.get("name"), f"operation_{index}.name")
+            if name in known_objects:
+                raise ValueError(f"Duplicate CAD object name: {name}")
+            if operation.get("surface_format") != "eva-triangulated-boundary-v1":
+                raise ValueError("Unsupported topology boundary surface format")
+            if operation.get("unit_system") != "mm":
+                raise ValueError("Topology boundary surface must use millimetres")
+            if operation.get("watertight") is not True or operation.get("manifold") is not True:
+                raise ValueError("Topology boundary surface must be watertight and manifold")
+            if operation.get("orientation") != "outward":
+                raise ValueError("Topology boundary surface must have outward orientation")
+            if operation.get("solid_component_count") != 1:
+                raise ValueError("Faceted solid export requires exactly one connected solid component")
+            vertices = operation.get("vertices_mm")
+            triangles = operation.get("triangles")
+            if not isinstance(vertices, list) or not 4 <= len(vertices) <= 20000:
+                raise ValueError("Faceted solid requires 4 to 20000 vertices")
+            if not isinstance(triangles, list) or not 4 <= len(triangles) <= 20000:
+                raise ValueError("Faceted solid requires 4 to 20000 triangles")
+            safe_vertices: list[list[float]] = []
+            for vertex_index, vertex in enumerate(vertices):
+                if not isinstance(vertex, (list, tuple)) or len(vertex) != 3:
+                    raise ValueError(f"Faceted solid vertex {vertex_index} must contain three coordinates")
+                point = []
+                for coordinate in vertex:
+                    if isinstance(coordinate, bool):
+                        raise ValueError("Faceted solid coordinates must be finite numbers")
+                    try:
+                        value = float(coordinate)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise ValueError("Faceted solid coordinates must be finite numbers") from exc
+                    if not math.isfinite(value):
+                        raise ValueError("Faceted solid coordinates must be finite numbers")
+                    point.append(value)
+                safe_vertices.append(point)
+            safe_triangles: list[list[int]] = []
+            edge_counts: dict[tuple[int, int], int] = {}
+            for triangle_index, triangle in enumerate(triangles):
+                if not isinstance(triangle, (list, tuple)) or len(triangle) != 3:
+                    raise ValueError(f"Faceted solid triangle {triangle_index} must contain three indices")
+                if any(isinstance(value, bool) or not isinstance(value, int) for value in triangle):
+                    raise ValueError("Faceted solid triangle indices must be integers")
+                if len(set(triangle)) != 3 or any(value < 0 or value >= len(vertices) for value in triangle):
+                    raise ValueError("Faceted solid triangle indices are invalid")
+                tri = list(triangle)
+                safe_triangles.append(tri)
+                for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
+                    edge = (a, b) if a < b else (b, a)
+                    edge_counts[edge] = edge_counts.get(edge, 0) + 1
+            if any(count != 2 for count in edge_counts.values()):
+                raise ValueError("Faceted solid triangle mesh is not a closed two-manifold")
+            expected_volume = operation.get("enclosed_volume_mm3")
+            expected_area = operation.get("surface_area_mm2")
+            expected_volume = _positive_number(expected_volume, "enclosed_volume_mm3")
+            expected_area = _positive_number(expected_area, "surface_area_mm2")
+            vertex_literal = repr(safe_vertices)
+            triangle_literal = repr(safe_triangles)
+            lines.extend([
+                f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
+                f"_eva_vertices_{name} = {vertex_literal}",
+                f"_eva_triangles_{name} = {triangle_literal}",
+                f"_eva_faces_{name} = []",
+                f"for _eva_tri_{name} in _eva_triangles_{name}:",
+                f"    _eva_points_{name} = [App.Vector(*_eva_vertices_{name}[_eva_index]) for _eva_index in _eva_tri_{name}]",
+                f"    _eva_wire_{name} = Part.makePolygon(_eva_points_{name} + [_eva_points_{name}[0]])",
+                f"    _eva_faces_{name}.append(Part.Face(_eva_wire_{name}))",
+                f"_eva_shell_{name} = Part.makeShell(_eva_faces_{name})",
+                f"if _eva_shell_{name}.isNull() or not _eva_shell_{name}.isClosed():",
+                f"    raise RuntimeError('EVA topology surface did not sew into a closed shell: {name}')",
+                f"_eva_solid_{name} = Part.makeSolid(_eva_shell_{name})",
+                f"if _eva_solid_{name}.isNull() or not _eva_solid_{name}.isValid() or len(_eva_solid_{name}.Solids) != 1:",
+                f"    raise RuntimeError('EVA topology surface did not form one valid solid: {name}')",
+                f"_eva_actual_volume_{name} = float(_eva_solid_{name}.Volume)",
+                f"if not math.isfinite(_eva_actual_volume_{name}) or abs(_eva_actual_volume_{name} - {expected_volume!r}) > max(1e-6, {expected_volume!r} * 1e-8):",
+                f"    raise RuntimeError('EVA topology solid volume validation failed: {name}')",
+                f"{name}.Shape = _eva_solid_{name}",
+                "doc.recompute()",
+            ])
+            known_objects.add(name)
+            manifest_operations.append({
+                "op": op, "name": name,
+                "surface_format": "eva-triangulated-boundary-v1",
+                "unit_system": "mm",
+                "vertex_count": len(safe_vertices),
+                "triangle_count": len(safe_triangles),
+                "surface_area_mm2": expected_area,
+                "enclosed_volume_mm3": expected_volume,
+                "solid_component_count": 1,
+                "watertight": True,
+                "manifold": True,
+                "orientation": "outward",
+            })
 
         elif op == "export_step":
             if index != len(operations):
