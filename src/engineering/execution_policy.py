@@ -2909,15 +2909,20 @@ def list_pending_execution_approval_audits(
     with _connect() as conn:
         _init(conn)
         rows = conn.execute(
-            """SELECT a.approval_id, a.artifact_data_id, a.tool_id, a.actor_id,
-                      a.event_action, a.governance_audit_status, a.audit_error,
-                      a.created_at, p.consumed_at, p.revoked_at
-               FROM engineering_execution_approval_audit AS a
-               JOIN engineering_execution_approvals AS p
-                 ON p.approval_id = a.approval_id
-               WHERE a.owner_id=? AND a.workspace_id=?
-                 AND a.governance_audit_status IN ('pending', 'failed')
-               ORDER BY a.created_at, a.approval_id""",
+            """SELECT p.approval_id, p.artifact_data_id, p.tool_id, p.approved_by AS actor_id,
+                      a.event_action,
+                      CASE WHEN a.approval_id IS NULL THEN 'missing'
+                           ELSE a.governance_audit_status END AS governance_audit_status,
+                      a.audit_error, COALESCE(a.created_at, p.created_at) AS created_at,
+                      p.consumed_at, p.revoked_at
+               FROM engineering_execution_approvals AS p
+               LEFT JOIN engineering_execution_approval_audit AS a
+                 ON a.approval_id = p.approval_id
+                AND a.owner_id = p.owner_id AND a.workspace_id = p.workspace_id
+               WHERE p.owner_id=? AND p.workspace_id=?
+                 AND (a.approval_id IS NULL
+                      OR a.governance_audit_status IN ('pending', 'failed'))
+               ORDER BY COALESCE(a.created_at, p.created_at), p.approval_id""",
             (owner_id, workspace_id),
         ).fetchall()
     return [dict(row) for row in rows]
@@ -2945,20 +2950,49 @@ def recover_execution_approval_audit(
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             """SELECT p.*, a.actor_id AS audit_actor_id, a.event_action,
-                      a.governance_audit_status
+                      a.governance_audit_status, a.approval_id AS audit_row_id
                FROM engineering_execution_approvals AS p
-               JOIN engineering_execution_approval_audit AS a
+               LEFT JOIN engineering_execution_approval_audit AS a
                  ON a.approval_id=p.approval_id
-               WHERE p.approval_id=? AND p.owner_id=? AND p.workspace_id=?
-                 AND a.owner_id=? AND a.workspace_id=?""",
-            (approval_id, owner_id, workspace_id, owner_id, workspace_id),
+                AND a.owner_id=p.owner_id AND a.workspace_id=p.workspace_id
+               WHERE p.approval_id=? AND p.owner_id=? AND p.workspace_id=?""",
+            (approval_id, owner_id, workspace_id),
         ).fetchone()
         if row is None:
             conn.rollback()
             raise KeyError("Execution approval audit was not found in this owner/workspace scope")
-        if row["approved_by"] != actor_id or row["audit_actor_id"] != actor_id:
+        if row["approved_by"] != actor_id or (
+            row["audit_actor_id"] is not None and row["audit_actor_id"] != actor_id
+        ):
             conn.rollback()
             raise PermissionError("Execution approval audit belongs to a different actor")
+        if row["audit_row_id"] is None:
+            if row["consumed_at"] is not None and row["revoked_at"] is None:
+                missing_action = "cad_execution_approval_consumed"
+            elif row["revoked_at"] is not None and row["consumed_at"] is None:
+                missing_action = "cad_execution_approval_revoked"
+            elif row["consumed_at"] is None and row["revoked_at"] is None:
+                missing_action = "cad_execution_approval_granted"
+            else:
+                conn.rollback()
+                raise PermissionError("Approval has conflicting consumed and revoked lifecycle state")
+            conn.execute(
+                """INSERT INTO engineering_execution_approval_audit
+                   (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                    actor_id, event_action, governance_audit_status, audit_error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'local audit row was missing')""",
+                (approval_id, row["artifact_data_id"], row["tool_id"], owner_id,
+                 workspace_id, actor_id, missing_action),
+            )
+            row = conn.execute(
+                """SELECT p.*, a.actor_id AS audit_actor_id, a.event_action,
+                          a.governance_audit_status, a.approval_id AS audit_row_id
+                   FROM engineering_execution_approvals AS p
+                   JOIN engineering_execution_approval_audit AS a
+                     ON a.approval_id=p.approval_id
+                   WHERE p.approval_id=? AND p.owner_id=? AND p.workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
         if row["governance_audit_status"] == "recorded":
             result = {
                 "approval_id": approval_id,
