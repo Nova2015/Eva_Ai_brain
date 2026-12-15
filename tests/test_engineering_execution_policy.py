@@ -2,6 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import hashlib
 import io
+import sqlite3
 
 import pytest
 
@@ -2310,6 +2311,37 @@ def test_revoke_finalize_audit_write_failure_keeps_approval_revoked(governed_mac
             approval["approval_id"], record["data_id"], tool_id="freecad",
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
         )
+
+
+
+def test_legacy_execution_approval_database_migrates_revoked_at(tmp_path, monkeypatch):
+    database = tmp_path / "legacy-engineering.db"
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(database))
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            """CREATE TABLE engineering_execution_approvals (
+                approval_id TEXT PRIMARY KEY,
+                artifact_data_id TEXT NOT NULL,
+                artifact_sha256 TEXT NOT NULL,
+                tool_id TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                approved_by TEXT NOT NULL,
+                approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                consumed_at TEXT
+            )"""
+        )
+
+    with execution_policy._connect() as conn:
+        execution_policy._init(conn)
+        columns = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(engineering_execution_approvals)"
+            ).fetchall()
+        }
+
+    assert "execution_identity" in columns
+    assert "revoked_at" in columns
 
 
 
