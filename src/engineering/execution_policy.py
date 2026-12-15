@@ -2918,6 +2918,14 @@ def list_pending_execution_approval_audits(
                              OR a.workspace_id != p.workspace_id
                              OR a.actor_id != p.approved_by
                              THEN 'scope_mismatch'
+                           WHEN (p.consumed_at IS NOT NULL AND p.revoked_at IS NULL
+                                 AND a.event_action != 'cad_execution_approval_consumed')
+                             OR (p.revoked_at IS NOT NULL AND p.consumed_at IS NULL
+                                 AND a.event_action != 'cad_execution_approval_revoked')
+                             OR (p.consumed_at IS NULL AND p.revoked_at IS NULL
+                                 AND a.event_action != 'cad_execution_approval_granted')
+                             OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NOT NULL)
+                             THEN 'lifecycle_mismatch'
                            ELSE a.governance_audit_status END AS governance_audit_status,
                       a.audit_error, COALESCE(a.created_at, p.approved_at) AS created_at,
                       p.consumed_at, p.revoked_at
@@ -2931,6 +2939,13 @@ def list_pending_execution_approval_audits(
                       OR a.owner_id != p.owner_id
                       OR a.workspace_id != p.workspace_id
                       OR a.actor_id != p.approved_by
+                      OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NULL
+                          AND a.event_action != 'cad_execution_approval_consumed')
+                      OR (p.revoked_at IS NOT NULL AND p.consumed_at IS NULL
+                          AND a.event_action != 'cad_execution_approval_revoked')
+                      OR (p.consumed_at IS NULL AND p.revoked_at IS NULL
+                          AND a.event_action != 'cad_execution_approval_granted')
+                      OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NOT NULL)
                       OR a.governance_audit_status IN ('pending', 'failed'))
                ORDER BY COALESCE(a.created_at, p.approved_at), p.approval_id""",
             (owner_id, workspace_id),
@@ -3015,6 +3030,20 @@ def recover_execution_approval_audit(
                 (approval_id, owner_id, workspace_id),
             ).fetchone()
         if row["governance_audit_status"] == "recorded":
+            expected_action = (
+                "cad_execution_approval_consumed"
+                if row["consumed_at"] is not None and row["revoked_at"] is None
+                else "cad_execution_approval_revoked"
+                if row["revoked_at"] is not None and row["consumed_at"] is None
+                else "cad_execution_approval_granted"
+                if row["consumed_at"] is None and row["revoked_at"] is None
+                else None
+            )
+            if row["event_action"] != expected_action:
+                conn.rollback()
+                raise PermissionError(
+                    "Recorded approval audit does not match its lifecycle state"
+                )
             result = {
                 "approval_id": approval_id,
                 "artifact_data_id": row["artifact_data_id"],
