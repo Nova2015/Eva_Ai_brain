@@ -764,11 +764,11 @@ def test_freecad_http_api_executes_governed_step_export_and_rejects_replay(
     assert approval_response.json()["execution_performed"] is False
 
     step_payload = (
-        "ISO-10303-21;\\nHEADER;\\n"
-        "FILE_DESCRIPTION(('fixture'),'2;1');\\nENDSEC;\\n"
-        "DATA;\\n#1=(SI_UNIT(.MILLI.,.METRE.));\\n"
-        "#2=CARTESIAN_POINT('',(0.,0.,0.));\\n"
-        "ENDSEC;\\nEND-ISO-10303-21;\\n"
+        "ISO-10303-21;\nHEADER;\n"
+        "FILE_DESCRIPTION(('fixture'),'2;1');\nENDSEC;\n"
+        "DATA;\n#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n"
     )
     launches = []
 
@@ -785,9 +785,9 @@ def test_freecad_http_api_executes_governed_step_export_and_rejects_replay(
                 step_payload, encoding="utf-8",
             )
             self.stdout = io.BytesIO(
-                f"EVA_FREECAD_EXECUTION_OK:{match.group(1)}\\n".encode("ascii")
+                f"EVA_FREECAD_EXECUTION_OK:{match.group(1)}\n".encode("ascii")
             )
-            self.stderr = io.BytesIO(b"FreeCAD integration-test stderr\\n")
+            self.stderr = io.BytesIO(b"FreeCAD integration-test stderr\n")
             self.returncode = 0
 
         def poll(self):
