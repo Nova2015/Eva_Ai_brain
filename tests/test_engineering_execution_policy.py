@@ -2644,3 +2644,43 @@ def test_missing_execution_approval_audit_is_visible_and_recoverable(
         assert [event["action"] for event in events].count(
             "cad_execution_approval_granted"
         ) == 1
+
+
+def test_mismatched_approval_audit_scope_is_visible_but_never_recovered(governed_macro):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    approval_id = approval["approval_id"]
+    with execution_policy._connect() as conn:
+        conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET owner_id='other-owner' WHERE approval_id=?""",
+            (approval_id,),
+        )
+
+    pending = execution_policy.list_pending_execution_approval_audits(
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    item = next(row for row in pending if row["approval_id"] == approval_id)
+    assert item["governance_audit_status"] == "scope_mismatch"
+
+    with pytest.raises(PermissionError, match="scope does not match"):
+        execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            """SELECT p.consumed_at, p.revoked_at, a.owner_id, a.event_action,
+                      a.governance_audit_status
+               FROM engineering_execution_approvals AS p
+               JOIN engineering_execution_approval_audit AS a
+                 ON a.approval_id=p.approval_id
+               WHERE p.approval_id=?""",
+            (approval_id,),
+        ).fetchone()
+    assert row["consumed_at"] is None and row["revoked_at"] is None
+    assert row["owner_id"] == "other-owner"
+    assert row["event_action"] == "cad_execution_approval_granted"
