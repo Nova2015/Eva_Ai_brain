@@ -126,3 +126,31 @@ def test_execution_approval_audit_recovery_route_maps_policy_errors(monkeypatch)
             user_id="owner-1",
         )
     assert error.value.status_code == 409
+
+    def missing(*args, **kwargs):
+        raise KeyError("audit not found")
+
+    monkeypatch.setattr(
+        routes.execution_policy, "recover_execution_approval_audit", missing,
+    )
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_recover_execution_approval_audit(
+            "EVA-EXEC-ONE",
+            routes.ExecutionApprovalAuditRecoveryRequest(workspace_id="cad"),
+            user_id="owner-1",
+        )
+    assert error.value.status_code == 404
+
+    def invalid(*args, **kwargs):
+        raise ValueError("unsupported audit state")
+
+    monkeypatch.setattr(
+        routes.execution_policy, "recover_execution_approval_audit", invalid,
+    )
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_recover_execution_approval_audit(
+            "EVA-EXEC-ONE",
+            routes.ExecutionApprovalAuditRecoveryRequest(workspace_id="cad"),
+            user_id="owner-1",
+        )
+    assert error.value.status_code == 400
