@@ -2229,6 +2229,58 @@ def test_grant_finalize_audit_write_failure_blocks_consumption(governed_macro):
         )
 
 
+def test_explicit_revoke_rejects_unrecorded_grant_audit(governed_macro):
+    _, record = governed_macro
+    with execution_policy._connect() as conn:
+        execution_policy._init(conn)
+        conn.execute(
+            """CREATE TRIGGER fail_grant_audit_finalize_before_revoke
+               BEFORE UPDATE OF governance_audit_status
+               ON engineering_execution_approval_audit
+               WHEN NEW.governance_audit_status='recorded'
+               BEGIN SELECT RAISE(ABORT, 'injected grant finalize failure'); END"""
+        )
+
+    with pytest.raises(Exception, match="injected grant finalize failure"):
+        execution_policy.approve_execution(
+            record["data_id"], tool_id="freecad", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+    with execution_policy._connect() as conn:
+        audit = conn.execute(
+            """SELECT approval_id, event_action, governance_audit_status
+               FROM engineering_execution_approval_audit
+               WHERE artifact_data_id=? ORDER BY created_at DESC LIMIT 1""",
+            (record["data_id"],),
+        ).fetchone()
+
+    with pytest.raises(PermissionError, match="grant audit is not durably recorded"):
+        execution_policy.revoke_execution_approval(
+            audit["approval_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        approval_state = conn.execute(
+            """SELECT consumed_at, revoked_at FROM engineering_execution_approvals
+               WHERE approval_id=?""",
+            (audit["approval_id"],),
+        ).fetchone()
+        unchanged_audit = conn.execute(
+            """SELECT event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (audit["approval_id"],),
+        ).fetchone()
+
+    assert audit["event_action"] == "cad_execution_approval_granted"
+    assert audit["governance_audit_status"] == "pending"
+    assert approval_state["consumed_at"] is None
+    assert approval_state["revoked_at"] is None
+    assert unchanged_audit["event_action"] == "cad_execution_approval_granted"
+    assert unchanged_audit["governance_audit_status"] == "pending"
+
+
 def test_consume_finalize_audit_write_failure_keeps_approval_consumed(governed_macro):
     _, record = governed_macro
     approval = execution_policy.approve_execution(
