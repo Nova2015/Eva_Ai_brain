@@ -2912,7 +2912,11 @@ def list_pending_execution_approval_audits(
             """SELECT p.approval_id, p.artifact_data_id, p.tool_id, p.approved_by AS actor_id,
                       a.event_action,
                       CASE WHEN a.approval_id IS NULL THEN 'missing'
-                           WHEN a.owner_id != p.owner_id OR a.workspace_id != p.workspace_id
+                           WHEN a.artifact_data_id != p.artifact_data_id
+                             OR a.tool_id != p.tool_id
+                             OR a.owner_id != p.owner_id
+                             OR a.workspace_id != p.workspace_id
+                             OR a.actor_id != p.approved_by
                              THEN 'scope_mismatch'
                            ELSE a.governance_audit_status END AS governance_audit_status,
                       a.audit_error, COALESCE(a.created_at, p.approved_at) AS created_at,
@@ -2922,7 +2926,11 @@ def list_pending_execution_approval_audits(
                  ON a.approval_id = p.approval_id
                WHERE p.owner_id=? AND p.workspace_id=?
                  AND (a.approval_id IS NULL
-                      OR a.owner_id != p.owner_id OR a.workspace_id != p.workspace_id
+                      OR a.artifact_data_id != p.artifact_data_id
+                      OR a.tool_id != p.tool_id
+                      OR a.owner_id != p.owner_id
+                      OR a.workspace_id != p.workspace_id
+                      OR a.actor_id != p.approved_by
                       OR a.governance_audit_status IN ('pending', 'failed'))
                ORDER BY COALESCE(a.created_at, p.approved_at), p.approval_id""",
             (owner_id, workspace_id),
@@ -2953,7 +2961,9 @@ def recover_execution_approval_audit(
         row = conn.execute(
             """SELECT p.*, a.actor_id AS audit_actor_id, a.event_action,
                       a.governance_audit_status, a.approval_id AS audit_row_id,
-                      a.owner_id AS audit_owner_id, a.workspace_id AS audit_workspace_id
+                      a.artifact_data_id AS audit_artifact_data_id,
+                      a.tool_id AS audit_tool_id, a.owner_id AS audit_owner_id,
+                      a.workspace_id AS audit_workspace_id
                FROM engineering_execution_approvals AS p
                LEFT JOIN engineering_execution_approval_audit AS a
                  ON a.approval_id=p.approval_id
@@ -2964,8 +2974,11 @@ def recover_execution_approval_audit(
             conn.rollback()
             raise KeyError("Execution approval audit was not found in this owner/workspace scope")
         if row["audit_row_id"] is not None and (
-            row["audit_owner_id"] != owner_id
+            row["audit_artifact_data_id"] != row["artifact_data_id"]
+            or row["audit_tool_id"] != row["tool_id"]
+            or row["audit_owner_id"] != owner_id
             or row["audit_workspace_id"] != workspace_id
+            or row["audit_actor_id"] != actor_id
         ):
             conn.rollback()
             raise PermissionError("Execution approval audit scope does not match its approval")
