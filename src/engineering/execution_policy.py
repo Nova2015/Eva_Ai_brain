@@ -342,14 +342,30 @@ def revoke_execution_approval(
         raise
 
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.execute(
             """UPDATE engineering_execution_approval_audit
-               SET governance_audit_status='recorded'
-               WHERE approval_id=?""",
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND event_action='cad_execution_approval_revoked'
+                 AND governance_audit_status='pending'""",
             (approval_id,),
         )
         if cursor.rowcount != 1:
-            raise RuntimeError("Execution approval revoke audit could not be finalized")
+            current = conn.execute(
+                """SELECT event_action, governance_audit_status
+                   FROM engineering_execution_approval_audit WHERE approval_id=?""",
+                (approval_id,),
+            ).fetchone()
+            if (
+                current is None
+                or current["event_action"] != "cad_execution_approval_revoked"
+                or current["governance_audit_status"] != "recorded"
+            ):
+                conn.rollback()
+                raise RuntimeError(
+                    "Execution approval revoke audit changed during finalization; inspect lifecycle state"
+                )
+        conn.commit()
     return {
         "approval_id": approval_id,
         "artifact_data_id": row["artifact_data_id"],
@@ -474,14 +490,30 @@ def consume_execution_approval(
             )
         raise
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.execute(
             """UPDATE engineering_execution_approval_audit
-               SET governance_audit_status='recorded'
-               WHERE approval_id=?""",
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND event_action='cad_execution_approval_consumed'
+                 AND governance_audit_status='pending'""",
             (approval_id,),
         )
         if cursor.rowcount != 1:
-            raise RuntimeError("Execution approval consume audit could not be finalized")
+            current = conn.execute(
+                """SELECT event_action, governance_audit_status
+                   FROM engineering_execution_approval_audit WHERE approval_id=?""",
+                (approval_id,),
+            ).fetchone()
+            if (
+                current is None
+                or current["event_action"] != "cad_execution_approval_consumed"
+                or current["governance_audit_status"] != "recorded"
+            ):
+                conn.rollback()
+                raise RuntimeError(
+                    "Execution approval consume audit changed during finalization; inspect lifecycle state"
+                )
+        conn.commit()
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
