@@ -2386,6 +2386,10 @@ def test_grant_audit_recovery_is_idempotent_and_preserves_approval_state(governe
     recovered = execution_policy.recover_execution_approval_audit(
         approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
     )
+    retried = execution_policy.recover_execution_approval_audit(
+        approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    assert recovered == retried
     assert recovered["status"] == "recorded"
     with execution_policy._connect() as conn:
         audit = conn.execute(
