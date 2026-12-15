@@ -725,8 +725,11 @@ def build_freecad_macro(
                 f"if _eva_solid_{name}.isNull() or not _eva_solid_{name}.isValid() or len(_eva_solid_{name}.Solids) != 1:",
                 f"    raise RuntimeError('EVA topology surface did not form one valid solid: {name}')",
                 f"_eva_actual_volume_{name} = float(_eva_solid_{name}.Volume)",
+                f"_eva_actual_area_{name} = float(_eva_solid_{name}.Area)",
                 f"if not math.isfinite(_eva_actual_volume_{name}) or abs(_eva_actual_volume_{name} - {expected_volume!r}) > max(1e-6, {expected_volume!r} * 1e-8):",
                 f"    raise RuntimeError('EVA topology solid volume validation failed: {name}')",
+                f"if not math.isfinite(_eva_actual_area_{name}) or abs(_eva_actual_area_{name} - {expected_area!r}) > max(1e-6, {expected_area!r} * 1e-8):",
+                f"    raise RuntimeError('EVA topology solid area validation failed: {name}')",
                 f"{name}.Shape = _eva_solid_{name}",
                 "doc.recompute()",
             ])
