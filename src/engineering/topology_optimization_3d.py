@@ -602,6 +602,195 @@ def build_gmsh_msh22_from_topology_density(
 
 
 
+def build_topology_optimization_3d_boundary_surface(
+    result: Mapping[str, Any], *, density_threshold: float
+) -> dict[str, Any]:
+    """Extract a closed, outward-oriented triangulated boundary from retained HEX8 cells.
+
+    The output is a faceted surface representation in millimetres, not a
+    smoothed or parametric B-rep. Non-manifold voxel contacts are rejected.
+    """
+    threshold = _number("density_threshold", density_threshold, 0, 1)
+    if not 0 < threshold <= 1:
+        raise ValueError("density_threshold must be in (0, 1]")
+    if (
+        not isinstance(result, Mapping)
+        or result.get("analysis_type") != "3D_solid"
+        or result.get("element_type") != "HEX8"
+    ):
+        raise ValueError("A 3D_solid HEX8 topology result is required")
+
+    mesh = result.get("mesh")
+    if not isinstance(mesh, Mapping):
+        raise ValueError("Topology result mesh metadata is missing")
+    nx = _positive_int("mesh.nx", mesh.get("nx"))
+    ny = _positive_int("mesh.ny", mesh.get("ny"))
+    nz = _positive_int("mesh.nz", mesh.get("nz"))
+    if nx * ny * nz > _MAX_ELEMENTS:
+        raise ValueError("Topology mesh exceeds the boundary-surface element limit")
+    domain = mesh.get("domain_mm")
+    if not isinstance(domain, (list, tuple)) or len(domain) != 3:
+        raise ValueError("Topology result domain_mm must contain three dimensions")
+    lx, ly, lz = (
+        _number("domain_mm", value, 0, strict=True) for value in domain
+    )
+    density = result.get("density_grid_z_y_x")
+    if not isinstance(density, (list, tuple)) or len(density) != nz:
+        raise ValueError("Density grid z dimension does not match mesh")
+
+    retained: set[tuple[int, int, int]] = set()
+    for k, plane in enumerate(density):
+        if not isinstance(plane, (list, tuple)) or len(plane) != ny:
+            raise ValueError("Density grid y dimension does not match mesh")
+        for j, row in enumerate(plane):
+            if not isinstance(row, (list, tuple)) or len(row) != nx:
+                raise ValueError("Density grid x dimension does not match mesh")
+            for i, value in enumerate(row):
+                if _number("element density", value, 0, 1) >= threshold:
+                    retained.add((i, j, k))
+    if not retained:
+        raise ValueError("Density threshold removed every HEX8 element")
+
+    # Each face is ordered so its normal points away from the retained cell.
+    face_specs = (
+        ((-1, 0, 0), ((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0))),
+        ((1, 0, 0), ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))),
+        ((0, -1, 0), ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1))),
+        ((0, 1, 0), ((0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0))),
+        ((0, 0, -1), ((0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0))),
+        ((0, 0, 1), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))),
+    )
+    dx, dy, dz = lx / nx, ly / ny, lz / nz
+    vertex_ids: dict[tuple[int, int, int], int] = {}
+    vertices: list[tuple[float, float, float]] = []
+    triangles: list[tuple[int, int, int]] = []
+    boundary_quads = 0
+
+    def vertex_id(grid_point: tuple[int, int, int]) -> int:
+        existing = vertex_ids.get(grid_point)
+        if existing is not None:
+            return existing
+        index = len(vertices)
+        vertex_ids[grid_point] = index
+        vertices.append((
+            grid_point[0] * dx,
+            grid_point[1] * dy,
+            grid_point[2] * dz,
+        ))
+        return index
+
+    for i, j, k in sorted(retained, key=lambda cell: (cell[2], cell[1], cell[0])):
+        for (ox, oy, oz), corners in face_specs:
+            if (i + ox, j + oy, k + oz) in retained:
+                continue
+            quad = [
+                vertex_id((i + cx, j + cy, k + cz))
+                for cx, cy, cz in corners
+            ]
+            triangles.append((quad[0], quad[1], quad[2]))
+            triangles.append((quad[0], quad[2], quad[3]))
+            boundary_quads += 1
+
+    # A watertight 2-manifold has exactly two incident triangles per edge.
+    edge_to_triangles: dict[tuple[int, int], list[int]] = {}
+    vertex_to_triangles: dict[int, list[int]] = {}
+    for tri_index, tri in enumerate(triangles):
+        if len(set(tri)) != 3:
+            raise ValueError("Boundary surface contains a degenerate triangle")
+        for vertex in tri:
+            vertex_to_triangles.setdefault(vertex, []).append(tri_index)
+        for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
+            edge = (a, b) if a < b else (b, a)
+            edge_to_triangles.setdefault(edge, []).append(tri_index)
+    if any(len(owners) != 2 for owners in edge_to_triangles.values()):
+        raise ValueError("Retained HEX8 cells produce a non-manifold or open boundary")
+
+    # Edge incidence alone misses vertex-only contacts. Require one connected
+    # cyclic triangle fan around every surface vertex.
+    for vertex, incident in vertex_to_triangles.items():
+        link: dict[int, set[int]] = {}
+        for tri_index in incident:
+            other = [value for value in triangles[tri_index] if value != vertex]
+            if len(other) != 2:
+                raise ValueError("Boundary surface has an invalid vertex fan")
+            a, b = other
+            link.setdefault(a, set()).add(b)
+            link.setdefault(b, set()).add(a)
+        if not link or any(len(neighbors) != 2 for neighbors in link.values()):
+            raise ValueError("Retained HEX8 cells produce a non-manifold vertex")
+        pending = [next(iter(link))]
+        visited: set[int] = set()
+        while pending:
+            current = pending.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            pending.extend(link[current] - visited)
+        if len(visited) != len(link):
+            raise ValueError("Retained HEX8 cells touch only at a vertex")
+
+    # Triangle connectivity through shared edges identifies separate solids.
+    triangle_neighbors = [set() for _ in triangles]
+    for owners in edge_to_triangles.values():
+        a, b = owners
+        triangle_neighbors[a].add(b)
+        triangle_neighbors[b].add(a)
+    component_count = 0
+    pending_triangles = set(range(len(triangles)))
+    while pending_triangles:
+        component_count += 1
+        seed = pending_triangles.pop()
+        stack = [seed]
+        while stack:
+            current = stack.pop()
+            adjacent = triangle_neighbors[current] & pending_triangles
+            pending_triangles.difference_update(adjacent)
+            stack.extend(adjacent)
+
+    # Compute area and signed volume; positive volume confirms outward winding.
+    area = 0.0
+    signed_volume = 0.0
+    for a, b, c in triangles:
+        p0, p1, p2 = vertices[a], vertices[b], vertices[c]
+        u = tuple(p1[q] - p0[q] for q in range(3))
+        v = tuple(p2[q] - p0[q] for q in range(3))
+        cross = (
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        )
+        area += 0.5 * math.sqrt(sum(value * value for value in cross))
+        signed_volume += (
+            p0[0] * (p1[1] * p2[2] - p1[2] * p2[1])
+            + p0[1] * (p1[2] * p2[0] - p1[0] * p2[2])
+            + p0[2] * (p1[0] * p2[1] - p1[1] * p2[0])
+        ) / 6.0
+    if not math.isfinite(area) or area <= 0:
+        raise ValueError("Boundary surface area must be finite and positive")
+    if not math.isfinite(signed_volume) or signed_volume <= 0:
+        raise ValueError("Boundary surface winding is not outward-oriented")
+
+    return {
+        "surface_format": "eva-triangulated-boundary-v1",
+        "unit_system": "mm",
+        "density_threshold": threshold,
+        "source_element_count": nx * ny * nz,
+        "retained_element_count": len(retained),
+        "boundary_quad_count": boundary_quads,
+        "triangle_count": len(triangles),
+        "vertex_count": len(vertices),
+        "solid_component_count": component_count,
+        "surface_area_mm2": area,
+        "enclosed_volume_mm3": signed_volume,
+        "watertight": True,
+        "manifold": True,
+        "orientation": "outward",
+        "vertices_mm": [list(point) for point in vertices],
+        "triangles": [list(triangle) for triangle in triangles],
+    }
+
+
+
 def _mesh_export_source_record(
     result_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str
 ) -> dict[str, Any]:
