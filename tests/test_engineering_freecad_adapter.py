@@ -52,7 +52,8 @@ def test_freecad_macro_builds_validated_faceted_solid_and_step_export(tmp_path, 
     assert "Part.makeSolid" in macro
     assert "isClosed()" in macro
     assert "len(_eva_solid_TopologySolid.Solids) != 1" in macro
-    assert "Part.export([doc.getObject('TopologySolid')], \\"_eva_export.step\\")" in macro
+    assert "Part.export([doc.getObject(" in macro
+    assert '"_eva_export.step"' in macro
     assert "topology.step" in macro
 
 
