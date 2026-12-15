@@ -2646,6 +2646,69 @@ def test_missing_execution_approval_audit_is_visible_and_recoverable(
         ) == 1
 
 
+@pytest.mark.parametrize("lifecycle", ["granted", "consumed", "revoked"])
+def test_recorded_approval_audit_lifecycle_mismatch_is_visible_and_never_recovered(
+    governed_macro, lifecycle,
+):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    approval_id = approval["approval_id"]
+    if lifecycle == "consumed":
+        execution_policy.consume_execution_approval(
+            approval_id, record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+    elif lifecycle == "revoked":
+        execution_policy.revoke_execution_approval(
+            approval_id, owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1",
+        )
+
+    wrong_action = (
+        "cad_execution_approval_consumed"
+        if lifecycle == "granted"
+        else "cad_execution_approval_granted"
+    )
+    with execution_policy._connect() as conn:
+        conn.execute(
+            "UPDATE engineering_execution_approval_audit SET event_action=? WHERE approval_id=?",
+            (wrong_action, approval_id),
+        )
+
+    pending = execution_policy.list_pending_execution_approval_audits(
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+    mismatch = [item for item in pending if item["approval_id"] == approval_id]
+    assert len(mismatch) == 1
+    assert mismatch[0]["governance_audit_status"] == "lifecycle_mismatch"
+
+    with pytest.raises(PermissionError, match="does not match its lifecycle state"):
+        execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        audit = conn.execute(
+            "SELECT event_action, governance_audit_status FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert audit["event_action"] == wrong_action
+    assert audit["governance_audit_status"] == "recorded"
+    if lifecycle == "granted":
+        assert state["consumed_at"] is None and state["revoked_at"] is None
+    elif lifecycle == "consumed":
+        assert state["consumed_at"] is not None and state["revoked_at"] is None
+    else:
+        assert state["consumed_at"] is None and state["revoked_at"] is not None
+
+
 @pytest.mark.parametrize(("column", "tampered_value"), [
     ("artifact_data_id", "other-data-id"),
     ("tool_id", "gmsh"),
