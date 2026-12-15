@@ -37,17 +37,11 @@ def test_governed_freecad_cli_executes_and_validates_real_box(
     executable_path = Path(executable).expanduser().resolve(strict=True)
     assert executable_path.is_file()
 
-    tool_registry.register_tool(
-        tool_id="freecad",
-        name="FreeCAD Command Line",
-        category="cad",
-        integration_type="local_cli",
-        license_type="open_source",
-        capabilities=["geometry", "headless_execution"],
-        actor_id="freecad-ci-owner",
-        executable_candidates=[str(executable_path)],
-        machine_start_allowed=False,
-    )
+    # The engineering registry seeds a disabled FreeCAD candidate. Validate
+    # that existing entry rather than inserting a duplicate tool_id.
+    registered_tool = tool_registry.get_tool("freecad")
+    assert registered_tool is not None
+    assert registered_tool["machine_start_allowed"] is False
     tool_registry.validate_tool_installation(
         "freecad",
         executable_path=str(executable_path),
