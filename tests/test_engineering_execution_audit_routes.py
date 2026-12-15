@@ -154,3 +154,29 @@ def test_execution_approval_audit_recovery_route_maps_policy_errors(monkeypatch)
             user_id="owner-1",
         )
     assert error.value.status_code == 400
+
+
+
+def test_execution_approval_audit_recovery_route_rejects_binding_scope_mismatch(
+    monkeypatch,
+):
+    calls = []
+
+    def reject_mismatch(approval_id, **kwargs):
+        calls.append((approval_id, kwargs))
+        raise PermissionError("Execution approval audit scope does not match its approval")
+
+    monkeypatch.setattr(
+        routes.execution_policy, "recover_execution_approval_audit", reject_mismatch,
+    )
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_recover_execution_approval_audit(
+            "EVA-EXEC-TAMPERED",
+            routes.ExecutionApprovalAuditRecoveryRequest(workspace_id="cad"),
+            user_id="owner-1",
+        )
+    assert error.value.status_code == 403
+    assert calls == [(
+        "EVA-EXEC-TAMPERED",
+        {"owner_id": "owner-1", "workspace_id": "cad", "actor_id": "owner-1"},
+    )]
