@@ -3394,3 +3394,71 @@ def test_lifecycle_audit_failure_handler_does_not_overwrite_concurrent_recovery(
     assert audit["event_action"] == f"cad_execution_approval_{'consumed' if lifecycle == 'consume' else 'revoked'}"
     assert audit["governance_audit_status"] == "recorded"
     assert audit["audit_error"] is None
+
+
+def test_grant_audit_failure_handler_does_not_overwrite_concurrent_recovery(
+    governed_macro, monkeypatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    _, record = governed_macro
+    entered = Event()
+    release = Event()
+    call_count = 0
+    original = execution_policy.record_governance_event
+
+    def fail_first_grant(*args, **kwargs):
+        nonlocal call_count
+        if kwargs.get("idempotency_key", "").endswith(":grant"):
+            call_count += 1
+            if call_count == 1:
+                entered.set()
+                assert release.wait(timeout=15)
+                raise RuntimeError("injected delayed grant audit failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", fail_first_grant)
+
+    def approve():
+        return execution_policy.approve_execution(
+            record["data_id"], tool_id="freecad", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", approved=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(approve)
+        assert entered.wait(timeout=15)
+        pending = execution_policy.list_pending_execution_approval_audits(
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+        grants = [
+            item for item in pending
+            if item["event_action"] == "cad_execution_approval_granted"
+            and item["governance_audit_status"] == "pending"
+        ]
+        assert len(grants) == 1
+        approval_id = grants[0]["approval_id"]
+        recovered = execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+        assert recovered["status"] == "recorded"
+        assert recovered["event_action"] == "cad_execution_approval_revoked"
+        release.set()
+        with pytest.raises(RuntimeError, match="injected delayed grant audit failure"):
+            future.result(timeout=15)
+
+    with execution_policy._connect() as conn:
+        state = conn.execute(
+            "SELECT consumed_at, revoked_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        audit = conn.execute(
+            "SELECT event_action, governance_audit_status, audit_error "
+            "FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert state["consumed_at"] is None and state["revoked_at"] is not None
+    assert audit["event_action"] == "cad_execution_approval_revoked"
+    assert audit["governance_audit_status"] == "recorded"
+    assert audit["audit_error"] is None
