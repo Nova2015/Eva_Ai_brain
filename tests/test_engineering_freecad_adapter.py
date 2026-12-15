@@ -695,3 +695,145 @@ def test_freecad_step_export_must_be_last_operation(tmp_path, monkeypatch):
             ],
             owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
         )
+
+
+
+def test_freecad_http_api_executes_governed_step_export_and_rejects_replay(
+    tmp_path, monkeypatch,
+):
+    import hashlib
+    import io
+    import re
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.data_governance import get_record, list_audit_events
+    from src.engineering import execution_policy, routes, tool_registry
+
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[routes.get_user_id] = lambda: "owner-1"
+    client = TestClient(app)
+
+    macro_response = client.post(
+        "/engineering/cad/freecad/macro",
+        json={
+            "workspace_id": "cad",
+            "document_name": "ApiStepExport",
+            "approved": True,
+            "operations": [
+                {
+                    "op": "create_box", "name": "Base",
+                    "length_mm": 10, "width_mm": 8, "height_mm": 2,
+                },
+                {
+                    "op": "export_step", "filename": "api_export.step",
+                    "objects": ["Base"],
+                },
+            ],
+        },
+    )
+    assert macro_response.status_code == 200, macro_response.text
+    macro = macro_response.json()["macro"]
+    assert macro["status"] == "prepared_for_review"
+    assert macro_response.json()["execution_performed"] is False
+
+    executable = tmp_path / "freecadcmd.exe"
+    executable.write_bytes(b"FreeCAD CLI integration-test executable")
+    executable_hash = hashlib.sha256(executable.read_bytes()).hexdigest()
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id, **kwargs: {
+            "tool_id": tool_id, "executable_path": str(executable),
+            "executable_sha256": executable_hash, "version": "test",
+            "machine_start_allowed": False,
+        },
+    )
+
+    approval_response = client.post(
+        "/engineering/cad/freecad/approve",
+        json={
+            "macro_data_id": macro["macro_data_id"],
+            "workspace_id": "cad", "approved": True,
+        },
+    )
+    assert approval_response.status_code == 200, approval_response.text
+    approval = approval_response.json()["approval"]
+    assert approval_response.json()["execution_performed"] is False
+
+    step_payload = (
+        "ISO-10303-21;\\nHEADER;\\n"
+        "FILE_DESCRIPTION(('fixture'),'2;1');\\nENDSEC;\\n"
+        "DATA;\\n#1=(SI_UNIT(.MILLI.,.METRE.));\\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\\n"
+        "ENDSEC;\\nEND-ISO-10303-21;\\n"
+    )
+    launches = []
+
+    class FakeFreeCADProcess:
+        def __init__(self, argv, **kwargs):
+            launches.append(argv)
+            staged_macro = Path(argv[1])
+            source = staged_macro.read_text(encoding="utf-8")
+            match = re.search(
+                r"EVA_FREECAD_EXECUTION_OK:(EVA-FCAD-[A-F0-9]+)", source
+            )
+            assert match is not None
+            (staged_macro.parent / "_eva_export.step").write_text(
+                step_payload, encoding="utf-8",
+            )
+            self.stdout = io.BytesIO(
+                f"EVA_FREECAD_EXECUTION_OK:{match.group(1)}\\n".encode("ascii")
+            )
+            self.stderr = io.BytesIO(b"FreeCAD integration-test stderr\\n")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(
+        execution_policy.subprocess, "Popen", FakeFreeCADProcess
+    )
+
+    execute_payload = {
+        "macro_data_id": macro["macro_data_id"],
+        "workspace_id": "cad",
+        "approval_id": approval["approval_id"],
+        "timeout_seconds": 30,
+    }
+    execute_response = client.post(
+        "/engineering/cad/freecad/execute", json=execute_payload,
+    )
+    assert execute_response.status_code == 200, execute_response.text
+    result = execute_response.json()["result"]
+    assert result["status"] == "completed"
+    assert result["execution_performed"] is True
+    assert result["machine_started"] is False
+    assert result["export_performed"] is True
+    assert result["step_export"]["status"] == "published"
+    assert result["step_export"]["filename"] == "api_export.step"
+    assert result["step_export"]["object_names"] == ["Base"]
+    assert Path(result["step_export"]["path"]).is_file()
+    exported_record = get_record(result["step_export"]["data_id"])
+    assert exported_record["owner_id"] == "owner-1"
+    assert exported_record["workspace_id"] == "cad"
+    assert exported_record["sha256"] == result["step_export"]["sha256"]
+    actions = [event["action"] for event in list_audit_events(
+        result["step_export"]["data_id"]
+    )]
+    assert "freecad_step_export_published" in actions
+    assert len(launches) == 1
+
+    replay_response = client.post(
+        "/engineering/cad/freecad/execute", json=execute_payload,
+    )
+    assert replay_response.status_code == 403, replay_response.text
+    assert len(launches) == 1
