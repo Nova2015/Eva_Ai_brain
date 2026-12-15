@@ -3060,7 +3060,7 @@ def test_approval_lifecycle_rejects_silent_audit_finalize_noop(
         )
 
     if lifecycle == "grant":
-        with pytest.raises(RuntimeError, match="grant audit could not be finalized"):
+        with pytest.raises(RuntimeError, match="changed during finalization"):
             execution_policy.approve_execution(
                 record["data_id"], tool_id="freecad", owner_id="owner-1",
                 workspace_id="cad", actor_id="owner-1", approved=True,
