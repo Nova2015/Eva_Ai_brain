@@ -203,14 +203,21 @@ def approve_execution(
                 )
         raise
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         cursor = conn.execute(
             """UPDATE engineering_execution_approval_audit
-               SET governance_audit_status='recorded'
-               WHERE approval_id=?""",
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND event_action='cad_execution_approval_granted'
+                 AND governance_audit_status='pending'""",
             (approval_id,),
         )
         if cursor.rowcount != 1:
-            raise RuntimeError("Execution approval grant audit could not be finalized")
+            conn.rollback()
+            raise RuntimeError(
+                "Execution approval grant audit changed during finalization; "
+                "inspect lifecycle state before retrying"
+            )
+        conn.commit()
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
