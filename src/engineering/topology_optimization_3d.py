@@ -516,8 +516,12 @@ def build_gmsh_msh22_from_topology_density(
     threshold = _number("density_threshold", density_threshold, 0, 1)
     if not 0 < threshold <= 1:
         raise ValueError("density_threshold must be in (0, 1]")
-    if not isinstance(result, Mapping) or result.get("element_type") != "HEX8":
-        raise ValueError("A 3D HEX8 topology result is required")
+    if (
+        not isinstance(result, Mapping)
+        or result.get("analysis_type") != "3D_solid"
+        or result.get("element_type") != "HEX8"
+    ):
+        raise ValueError("A 3D_solid HEX8 topology result is required")
     mesh = result.get("mesh")
     if not isinstance(mesh, Mapping):
         raise ValueError("Topology result mesh metadata is missing")
