@@ -59,7 +59,9 @@ def get_user_id(
 
     if not isinstance(payload, dict):
         raise HTTPException(status_code=401, detail="Invalid token payload")
-    user_id = payload.get("sub")
+    # JWTGuard.generate_token() historically issues the user_id claim;
+    # accept it alongside the standard JWT subject claim.
+    user_id = payload.get("user_id") or payload.get("sub")
     if not isinstance(user_id, str) or not user_id.strip():
         raise HTTPException(status_code=401, detail="Invalid token payload")
     return user_id
