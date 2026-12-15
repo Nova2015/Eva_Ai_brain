@@ -84,6 +84,8 @@ jobs:
         run: python -m pytest -q -rs tests/test_engineering_topology_optimization_3d_governed.py
       - name: Test 3D topology density to HEX8 mesh export
         run: python -m pytest -q -rs tests/test_engineering_topology_optimization_3d_mesh_export.py
+      - name: Test 3D HEX8 watertight boundary surface extraction
+        run: python -m pytest -q -rs tests/test_engineering_topology_optimization_3d_boundary_surface.py
       - name: Test separately approved governed 3D HEX8 mesh export
         run: python -m pytest -q -rs tests/test_engineering_topology_optimization_3d_mesh_export_governed.py
       - name: Test governed CalculiX deck preparation from read-only HEX8 mesh
