@@ -1303,3 +1303,76 @@ def test_calculix_started_audit_failure_is_recorded_as_execution_failure(
     assert audit_actions == [
         "calculix_execution_started", "calculix_execution_failed",
     ]
+
+
+def test_calculix_api_execute_consumes_approval_and_rejects_replay(
+    governed_deck, tmp_path, monkeypatch,
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.engineering import routes
+
+    _, record = governed_deck
+    _install_fake_docker(tmp_path, monkeypatch)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[routes.get_user_id] = lambda: "owner-1"
+    client = TestClient(app)
+
+    stage_response = client.post(
+        "/engineering/fea/calculix/stage",
+        json={"deck_data_id": record["data_id"], "workspace_id": "cad"},
+    )
+    assert stage_response.status_code == 200, stage_response.text
+    staged = stage_response.json()["staged_job"]
+    assert stage_response.json()["solver_execution_performed"] is False
+
+    approval_response = client.post(
+        "/engineering/fea/calculix/approve",
+        json={
+            "job_id": staged["job_id"],
+            "deck_data_id": record["data_id"],
+            "workspace_id": "cad",
+            "image_digest": _IMAGE,
+            "approved": True,
+        },
+    )
+    assert approval_response.status_code == 200, approval_response.text
+    approval = approval_response.json()["approval"]
+    assert approval_response.json()["solver_execution_performed"] is False
+
+    launches = []
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            launches.append(argv)
+            self.stdout = io.BytesIO(b"CalculiX solver output\\nJob finished\\n")
+            cid_file = Path(next(
+                arg.split("=", 1)[1] for arg in argv if arg.startswith("--cidfile=")
+            ))
+            cid_file.write_text("e" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            _write_valid_outputs(Path(staged["output_directory"]))
+            return 0
+
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", FakeProcess)
+
+    execute_payload = {
+        "job_id": staged["job_id"],
+        "deck_data_id": record["data_id"],
+        "workspace_id": "cad",
+        "image_digest": _IMAGE,
+        "approval_id": approval["approval_id"],
+        "timeout_seconds": 30,
+    }
+    first = client.post("/engineering/fea/calculix/execute", json=execute_payload)
+    assert first.status_code == 200, first.text
+    assert first.json()["result"]["status"] == "completed"
+    assert first.json()["result"]["solver_execution_performed"] is True
+    assert first.json()["machine_started"] is False
+    assert len(launches) == 1
+
+    replay = client.post("/engineering/fea/calculix/execute", json=execute_payload)
+    assert replay.status_code == 403, replay.text
+    assert len(launches) == 1
