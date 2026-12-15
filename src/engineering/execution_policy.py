@@ -386,13 +386,22 @@ def consume_execution_approval(
             conn.rollback()
             raise PermissionError("Execution approval is revoked or already consumed")
         grant_audit = conn.execute(
-            """SELECT event_action, governance_audit_status
+            """SELECT artifact_data_id, tool_id, owner_id, workspace_id, actor_id,
+                      event_action, governance_audit_status
                FROM engineering_execution_approval_audit WHERE approval_id=?""",
             (approval_id,),
         ).fetchone()
+        if grant_audit is None or (
+            grant_audit["artifact_data_id"] != row["artifact_data_id"]
+            or grant_audit["tool_id"] != row["tool_id"]
+            or grant_audit["owner_id"] != row["owner_id"]
+            or grant_audit["workspace_id"] != row["workspace_id"]
+            or grant_audit["actor_id"] != row["approved_by"]
+        ):
+            conn.rollback()
+            raise PermissionError("Execution approval grant audit is missing or mismatched")
         if (
-            grant_audit is None
-            or grant_audit["event_action"] != "cad_execution_approval_granted"
+            grant_audit["event_action"] != "cad_execution_approval_granted"
             or grant_audit["governance_audit_status"] != "recorded"
         ):
             conn.rollback()
