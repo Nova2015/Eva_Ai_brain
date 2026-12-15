@@ -3329,3 +3329,68 @@ def test_grant_audit_recovery_is_safe_under_concurrent_recovery(
     assert state["consumed_at"] is None and state["revoked_at"] is not None
     assert audit["event_action"] == "cad_execution_approval_revoked"
     assert audit["governance_audit_status"] == "recorded"
+
+
+@pytest.mark.parametrize("lifecycle", ["consume", "revoke"])
+def test_lifecycle_audit_failure_handler_does_not_overwrite_concurrent_recovery(
+    governed_macro, monkeypatch, lifecycle,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    approval_id = approval["approval_id"]
+    entered = Event()
+    release = Event()
+    call_lock = Lock()
+    call_count = 0
+    original = execution_policy.record_governance_event
+
+    def fail_first_event(*args, **kwargs):
+        nonlocal call_count
+        if kwargs.get("idempotency_key") == f"{approval_id}:{lifecycle}":
+            with call_lock:
+                call_count += 1
+                first = call_count == 1
+            if first:
+                entered.set()
+                assert release.wait(timeout=15)
+                raise RuntimeError("injected delayed governance write failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(execution_policy, "record_governance_event", fail_first_event)
+
+    def transition():
+        if lifecycle == "consume":
+            return execution_policy.consume_execution_approval(
+                approval_id, record["data_id"], tool_id="freecad",
+                owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            )
+        return execution_policy.revoke_execution_approval(
+            approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(transition)
+        assert entered.wait(timeout=15)
+        recovered = execution_policy.recover_execution_approval_audit(
+            approval_id, owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+        assert recovered["status"] == "recorded"
+        release.set()
+        with pytest.raises(RuntimeError, match="injected delayed governance write failure"):
+            future.result(timeout=15)
+
+    with execution_policy._connect() as conn:
+        audit = conn.execute(
+            "SELECT event_action, governance_audit_status, audit_error "
+            "FROM engineering_execution_approval_audit WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert audit["event_action"] == f"cad_execution_approval_{'consumed' if lifecycle == 'consume' else 'revoked'}"
+    assert audit["governance_audit_status"] == "recorded"
+    assert audit["audit_error"] is None
