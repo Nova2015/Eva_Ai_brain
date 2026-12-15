@@ -78,6 +78,10 @@ def _init(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE engineering_execution_approvals ADD COLUMN execution_identity TEXT"
         )
+    if "revoked_at" not in columns:
+        conn.execute(
+            "ALTER TABLE engineering_execution_approvals ADD COLUMN revoked_at TEXT"
+        )
     conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_execution_approval_scope
            ON engineering_execution_approvals
