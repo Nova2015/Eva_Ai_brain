@@ -324,7 +324,8 @@ def revoke_execution_approval(
                 conn.execute(
                     """UPDATE engineering_execution_approval_audit
                        SET governance_audit_status='failed', audit_error=?
-                       WHERE approval_id=?""",
+                       WHERE approval_id=? AND event_action='cad_execution_approval_revoked'
+                         AND governance_audit_status='pending'""",
                     (f"{type(audit_error).__name__}: {audit_error}", approval_id),
                 )
         except Exception as status_error:
@@ -473,7 +474,8 @@ def consume_execution_approval(
                 conn.execute(
                     """UPDATE engineering_execution_approval_audit
                        SET governance_audit_status='failed', audit_error=?
-                       WHERE approval_id=?""",
+                       WHERE approval_id=? AND event_action='cad_execution_approval_consumed'
+                         AND governance_audit_status='pending'""",
                     (f"{type(audit_error).__name__}: {audit_error}", approval_id),
                 )
         except Exception as status_error:
