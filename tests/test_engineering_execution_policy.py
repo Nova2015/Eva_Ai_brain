@@ -3072,14 +3072,14 @@ def test_approval_lifecycle_rejects_silent_audit_finalize_noop(
                 (record["data_id"],),
             ).fetchone()["approval_id"]
     elif lifecycle == "consume":
-        with pytest.raises(RuntimeError, match="consume audit could not be finalized"):
+        with pytest.raises(RuntimeError, match="changed during finalization"):
             execution_policy.consume_execution_approval(
                 approval["approval_id"], record["data_id"], tool_id="freecad",
                 owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
             )
         approval_id = approval["approval_id"]
     else:
-        with pytest.raises(RuntimeError, match="revoke audit could not be finalized"):
+        with pytest.raises(RuntimeError, match="changed during finalization"):
             execution_policy.revoke_execution_approval(
                 approval["approval_id"], owner_id="owner-1",
                 workspace_id="cad", actor_id="owner-1",
