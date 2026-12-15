@@ -1,4 +1,6 @@
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+import threading
 from pathlib import Path
 
 import pytest
@@ -431,3 +433,37 @@ def test_governance_event_idempotency_key_rejects_different_payload(tmp_path, mo
         )
     events = list_audit_events(record["data_id"])
     assert len([event for event in events if event["details"].get("approval_id") == "EVA-EXEC-ONE"]) == 1
+
+
+def test_governance_event_idempotency_key_is_safe_under_concurrency(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "concurrent-idempotent-audit.txt"
+    source.write_text("audit payload", encoding="utf-8")
+    record = _register(source)
+    barrier = threading.Barrier(8)
+    kwargs = {
+        "owner_id": "user-1",
+        "workspace_id": "workspace-1",
+        "actor_id": "user-1",
+        "details": {"approval_id": "EVA-EXEC-CONCURRENT", "tool_id": "gmsh"},
+        "idempotency_key": "EVA-EXEC-CONCURRENT:grant",
+    }
+
+    def write_event():
+        barrier.wait(timeout=10)
+        record_governance_event(
+            record["data_id"], "cad_execution_approval_granted", **kwargs,
+        )
+        return "recorded"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: write_event(), range(8)))
+
+    assert results == ["recorded"] * 8
+    events = [
+        event for event in list_audit_events(record["data_id"])
+        if event["action"] == "cad_execution_approval_granted"
+        and event["details"].get("approval_id") == "EVA-EXEC-CONCURRENT"
+    ]
+    assert len(events) == 1
+    assert events[0]["details"] == kwargs["details"]
