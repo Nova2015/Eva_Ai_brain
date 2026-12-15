@@ -2045,6 +2045,45 @@ def test_execution_approval_rejects_unrecorded_grant_audit(governed_macro):
 
 
 
+@pytest.mark.parametrize(
+    ("column", "tampered_value"),
+    [
+        ("artifact_data_id", "different-artifact"),
+        ("tool_id", "gmsh"),
+        ("owner_id", "different-owner"),
+        ("workspace_id", "different-workspace"),
+        ("actor_id", "different-actor"),
+    ],
+)
+def test_execution_approval_rejects_mismatched_grant_audit_bindings(
+    governed_macro, column, tampered_value,
+):
+    _, record = governed_macro
+    approval = execution_policy.approve_execution(
+        record["data_id"], tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+
+    with execution_policy._connect() as conn:
+        conn.execute(
+            f"UPDATE engineering_execution_approval_audit SET {column}=? WHERE approval_id=?",
+            (tampered_value, approval["approval_id"]),
+        )
+
+    with pytest.raises(PermissionError, match="grant audit is missing or mismatched"):
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="freecad",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            "SELECT consumed_at FROM engineering_execution_approvals WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert row["consumed_at"] is None
+
+
 def test_execution_approval_rejects_wrong_tool_and_runtime_identity_without_consuming(
     governed_macro,
 ):
