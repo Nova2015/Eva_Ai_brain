@@ -2912,15 +2912,17 @@ def list_pending_execution_approval_audits(
             """SELECT p.approval_id, p.artifact_data_id, p.tool_id, p.approved_by AS actor_id,
                       a.event_action,
                       CASE WHEN a.approval_id IS NULL THEN 'missing'
+                           WHEN a.owner_id != p.owner_id OR a.workspace_id != p.workspace_id
+                             THEN 'scope_mismatch'
                            ELSE a.governance_audit_status END AS governance_audit_status,
                       a.audit_error, COALESCE(a.created_at, p.approved_at) AS created_at,
                       p.consumed_at, p.revoked_at
                FROM engineering_execution_approvals AS p
                LEFT JOIN engineering_execution_approval_audit AS a
                  ON a.approval_id = p.approval_id
-                AND a.owner_id = p.owner_id AND a.workspace_id = p.workspace_id
                WHERE p.owner_id=? AND p.workspace_id=?
                  AND (a.approval_id IS NULL
+                      OR a.owner_id != p.owner_id OR a.workspace_id != p.workspace_id
                       OR a.governance_audit_status IN ('pending', 'failed'))
                ORDER BY COALESCE(a.created_at, p.approved_at), p.approval_id""",
             (owner_id, workspace_id),
@@ -2950,17 +2952,23 @@ def recover_execution_approval_audit(
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             """SELECT p.*, a.actor_id AS audit_actor_id, a.event_action,
-                      a.governance_audit_status, a.approval_id AS audit_row_id
+                      a.governance_audit_status, a.approval_id AS audit_row_id,
+                      a.owner_id AS audit_owner_id, a.workspace_id AS audit_workspace_id
                FROM engineering_execution_approvals AS p
                LEFT JOIN engineering_execution_approval_audit AS a
                  ON a.approval_id=p.approval_id
-                AND a.owner_id=p.owner_id AND a.workspace_id=p.workspace_id
                WHERE p.approval_id=? AND p.owner_id=? AND p.workspace_id=?""",
             (approval_id, owner_id, workspace_id),
         ).fetchone()
         if row is None:
             conn.rollback()
             raise KeyError("Execution approval audit was not found in this owner/workspace scope")
+        if row["audit_row_id"] is not None and (
+            row["audit_owner_id"] != owner_id
+            or row["audit_workspace_id"] != workspace_id
+        ):
+            conn.rollback()
+            raise PermissionError("Execution approval audit scope does not match its approval")
         if row["approved_by"] != actor_id or (
             row["audit_actor_id"] is not None and row["audit_actor_id"] != actor_id
         ):
