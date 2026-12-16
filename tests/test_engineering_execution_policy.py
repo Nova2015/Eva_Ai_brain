@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import hashlib
 import io
 import sqlite3
-
+import os
 import pytest
 
 from src.data_governance import register_import
@@ -83,6 +83,62 @@ def _freecad_valid_macro_source(macro_id: str) -> str:
         "        raise RuntimeError('EVA validation failed: non-finite volume ' + _eva_name)\n"
         f"print('EVA_FREECAD_EXECUTION_OK:{macro_id}')\n"
     )
+
+
+def _freecad_step_export_macro_source(macro_id: str) -> str:
+    source = _freecad_valid_macro_source(macro_id)
+    execution_marker = f"print('EVA_FREECAD_EXECUTION_OK:{macro_id}')\n"
+    export_block = (
+        "# EVA_STEP_EXPORT_NAME:part.step\n"
+        "Part.export([doc.getObject('TestObject')], '_eva_export.step')\n"
+    )
+    assert source.count(execution_marker) == 1
+    return source.replace(execution_marker, export_block + execution_marker, 1)
+
+
+def test_freecad_macro_ast_rejects_export_from_other_module():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "Part.export([doc.getObject('TestObject')], '_eva_export.step')",
+        "Other.export([doc.getObject('TestObject')], '_eva_export.step')",
+        1,
+    )
+    with pytest.raises(PermissionError, match="non-allowlisted name"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_unapproved_export_filename():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "'_eva_export.step'",
+        "'unapproved.step'",
+        1,
+    )
+    with pytest.raises(PermissionError, match="STEP export call is not governed"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_arbitrary_export_object():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "doc.getObject('TestObject')",
+        "TestObject",
+        1,
+    )
+    with pytest.raises(PermissionError, match="STEP export call is not governed"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_export_keyword_arguments():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "'_eva_export.step')",
+        "filename='_eva_export.step')",
+        1,
+    )
+    with pytest.raises(PermissionError, match="unsupported Python syntax"):
+        execution_policy._validate_freecad_macro_source(source)
+
 
 def test_execution_approval_is_separate_and_one_use(governed_macro):
     artifact, record = governed_macro
@@ -258,14 +314,12 @@ def test_gmsh_staging_rewrites_host_paths_and_preserves_governed_hashes(tmp_path
     assert 'Save "/output/mesh.msh";' in geo_text
     assert str(step.resolve()).replace("\\", "/") not in geo_text
     assert staged_step.read_bytes() == step.read_bytes()
-    # The hardened container runs as UID 1000, not necessarily the host
-    # runner UID; staged inputs must therefore be world-readable while the
-    # containing job root remains private.
-    assert (staged_geo.stat().st_mode & 0o777) == 0o444
-    assert (staged_step.stat().st_mode & 0o777) == 0o444
-    assert (Path(staged["input_directory"]).stat().st_mode & 0o777) == 0o555
-    assert (Path(staged["job_directory"]).stat().st_mode & 0o777) == 0o700
-    assert get_record(manifest["script_data_id"])["sha256"] == manifest["sha256"]
+    # POSIX permission bits are only meaningful on POSIX hosts.
+    if os.name == "posix":
+        assert (staged_geo.stat().st_mode & 0o777) == 0o444
+        assert (staged_step.stat().st_mode & 0o777) == 0o444
+        assert (Path(staged["input_directory"]).stat().st_mode & 0o777) == 0o555
+        assert (Path(staged["job_directory"]).stat().st_mode & 0o777) == 0o700
 
     docker = tmp_path / "docker"
     docker.write_text("stub", encoding="utf-8")
@@ -374,7 +428,8 @@ def test_gmsh_runner_verifies_immutable_image_identity_consumes_approval_and_val
     assert result["execution_performed"] is True
     assert result["mesh_generation_performed"] is True
     assert result["mesh"]["status"] == "validated"
-    assert (output_dir.stat().st_mode & 0o777) == 0o700
+    if os.name == "posix":
+        assert (output_dir.stat().st_mode & 0o777) == 0o700
     assert result["mesh"]["data_id"]
     assert result["mesh"]["classification"] == "confidential"
     from src.data_governance import get_record

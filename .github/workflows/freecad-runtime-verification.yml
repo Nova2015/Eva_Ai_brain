@@ -1,0 +1,76 @@
+name: EVA FreeCAD Runtime Verification
+
+on:
+  push:
+    branches:
+      - feat/freecad-runtime-execution
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/freecad-runtime-verification.yml"
+      - "src/engineering/**"
+      - "src/data_governance/**"
+      - "tests/test_engineering_execution_policy.py"
+      - "tests/test_engineering_freecad_adapter.py"
+      - "tests/test_engineering_freecad_runtime.py"
+      - "tests/test_engineering_tool_registry.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engineering-unit-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install focused engineering test dependencies
+        run: python -m pip install --upgrade pip pytest numpy scipy fastapi pydantic httpx 'python-jose[cryptography]'
+      - name: Compile FreeCAD execution modules
+        run: >-
+          python -m compileall -q
+          src/engineering/execution_policy.py
+          src/engineering/freecad_adapter.py
+          src/engineering/tool_registry.py
+          src/data_governance
+      - name: Test governed FreeCAD execution policy
+        run: python -m pytest -q -rs tests/test_engineering_execution_policy.py
+      - name: Test FreeCAD macro generation and adapter
+        run: python -m pytest -q -rs tests/test_engineering_freecad_adapter.py
+
+  freecad-real-runtime-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install focused runtime test dependencies
+        run: python -m pip install --upgrade pip pytest numpy scipy fastapi pydantic httpx 'python-jose[cryptography]'
+      - name: Download and verify official FreeCAD 26.3 AppImage
+        run: |
+          curl --fail --location --retry 3 \
+            https://github.com/FreeCAD/FreeCAD/releases/download/26.3/FreeCAD_26.3-Linux-x86_64.AppImage \
+            --output FreeCAD.AppImage
+          echo "e2028091b1e4168ce75f62f49e9a6694932f7865911a712efed1368ee96c39b2  FreeCAD.AppImage" | sha256sum --check
+          chmod +x FreeCAD.AppImage
+      - name: Extract FreeCAD headless runtime
+        run: |
+          ./FreeCAD.AppImage --appimage-extract
+          test -x squashfs-root/AppRun
+          cat > "$RUNNER_TEMP/freecadcmd" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec "$GITHUB_WORKSPACE/squashfs-root/AppRun" freecadcmd "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/freecadcmd"
+          echo "EVA_FREECADCMD=$RUNNER_TEMP/freecadcmd" >> "$GITHUB_ENV"
+      - name: Execute approved macro through governed FreeCAD CLI runner
+        run: python -m pytest -q -rs tests/test_engineering_freecad_runtime.py
