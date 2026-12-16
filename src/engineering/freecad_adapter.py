@@ -10,18 +10,22 @@ import json
 import math
 import os
 import re
+import stat
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from ..data_governance import record_governance_event, register_import
+from .domain_validation import validate_step_file
+from .unit_system import from_mm, length_unit_metadata, normalize_length_unit, to_mm, vector_to_mm
 
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_EXPORT_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp)$", re.IGNORECASE)
 _ALLOWED_OPERATIONS = {
     "create_box", "create_cylinder", "create_sphere", "create_cone",
-    "boolean_cut", "boolean_fuse", "boolean_common",
+    "boolean_cut", "boolean_fuse", "boolean_common", "export_step",
 }
 
 
@@ -43,6 +47,60 @@ def _positive_number(value: Any, field: str) -> float:
     return number
 
 
+def _length_mm(operation: dict[str, Any], legacy_key: str, input_key: str,
+               unit: str, field: str, *, positive: bool = True) -> float:
+    """Read a canonical *_mm field or convert a user-unit field into mm."""
+    has_legacy, has_input = legacy_key in operation, input_key in operation
+    if has_legacy and has_input:
+        raise ValueError(f"{field} must use either {legacy_key} or {input_key}, not both")
+    if has_legacy:
+        value = operation[legacy_key]
+        if positive:
+            return _positive_number(value, f"{field}.{legacy_key}")
+        if isinstance(value, bool):
+            raise ValueError(f"{field}.{legacy_key} must be numeric")
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{field}.{legacy_key} must be numeric") from exc
+        if not math.isfinite(number) or number < 0:
+            raise ValueError(f"{field}.{legacy_key} must be finite and non-negative")
+        return number
+    if not has_input:
+        if not positive and legacy_key == "radius2_mm":
+            return 0.0
+        raise ValueError(f"{field}.{legacy_key} or {field}.{input_key} is required")
+    number = to_mm(operation[input_key], unit, field=f"{field}.{input_key}")
+    if (positive and number <= 0) or (not positive and number < 0):
+        qualifier = "positive" if positive else "non-negative"
+        raise ValueError(f"{field}.{input_key} must be finite and {qualifier}")
+    return number
+
+
+def _coordinates_mm(operation: dict[str, Any], legacy_key: str, input_key: str,
+                    unit: str, field: str) -> list[float]:
+    has_legacy, has_input = legacy_key in operation, input_key in operation
+    if has_legacy and has_input:
+        raise ValueError(f"{field} must use either {legacy_key} or {input_key}, not both")
+    if has_input:
+        return vector_to_mm(operation[input_key], unit, field=f"{field}.{input_key}")
+    values = operation.get(legacy_key, [0, 0, 0])
+    if not isinstance(values, (list, tuple)) or len(values) != 3:
+        raise ValueError(f"{field}.{legacy_key} must contain three coordinates")
+    coordinates = []
+    for axis, value in zip("xyz", values):
+        if isinstance(value, bool):
+            raise ValueError(f"{field}.{legacy_key}.{axis} must be numeric")
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{field}.{legacy_key}.{axis} must be numeric") from exc
+        if not math.isfinite(number):
+            raise ValueError(f"{field}.{legacy_key}.{axis} must be finite")
+        coordinates.append(number)
+    return coordinates
+
+
 def _output_root() -> Path:
     configured = os.getenv("EVA_ENGINEERING_OUTPUT_DIR")
     root = Path(configured).expanduser() if configured else (
@@ -54,16 +112,18 @@ def _output_root() -> Path:
 
 
 @contextmanager
-def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list[Any]]]:
+def _locked_output_directory(root: Path, directory_name: str) -> Iterator[tuple[Path, int | None, list[Any]]]:
     """Hold every output-path directory against replacement while writing.
 
     Windows opens the volume root and then each path component in order, keeping
     handles that omit FILE_SHARE_DELETE. Each component is checked through its
     handle with FILE_FLAG_OPEN_REPARSE_POINT before the next component is used.
-    POSIX uses directory-relative O_NOFOLLOW opens for the output root and macros.
+    POSIX uses directory-relative O_NOFOLLOW opens for the output root and selected directory.
     """
     root = Path(os.path.abspath(root))
-    macro_dir = root / "macros"
+    if directory_name not in {"macros", "exports"}:
+        raise ValueError("Unsupported secure FreeCAD output directory")
+    output_dir = root / directory_name
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -149,11 +209,11 @@ def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list
                 current = child
 
             try:
-                os.mkdir(macro_dir)
+                os.mkdir(output_dir)
             except FileExistsError:
                 pass
-            handles.append(open_directory(macro_dir))
-            yield macro_dir, None, handles
+            handles.append(open_directory(output_dir))
+            yield output_dir, None, handles
         finally:
             for handle in reversed(handles):
                 close_handle(handle)
@@ -164,26 +224,33 @@ def _locked_macro_directory(root: Path) -> Iterator[tuple[Path, int | None, list
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             try:
-                os.mkdir("macros", mode=0o700, dir_fd=root_fd)
+                os.mkdir(directory_name, mode=0o700, dir_fd=root_fd)
             except FileExistsError:
                 pass
-            macro_fd = os.open(
-                "macros", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            output_fd = os.open(
+                directory_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
                 dir_fd=root_fd,
             )
             try:
-                yield macro_dir, macro_fd, [root_fd, macro_fd]
+                yield output_dir, output_fd, [root_fd, output_fd]
             finally:
-                os.close(macro_fd)
+                os.close(output_fd)
         finally:
             os.close(root_fd)
 
 
+
+@contextmanager
+def _locked_macro_directory(root: Path):
+    """Backward-compatible secure lock for the generated macro directory."""
+    with _locked_output_directory(root, "macros") as locked:
+        yield locked
+
 def _write_exclusive(
-    directory: Path, directory_fd: int | None, filename: str, content: str,
+    directory: Path, directory_fd: int | None, filename: str, content: str | bytes,
     held_handles: list[Any],
 ) -> None:
-    encoded = content.encode("utf-8")
+    encoded = content if isinstance(content, bytes) else content.encode("utf-8")
     if directory_fd is not None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = os.open(filename, flags, 0o600, dir_fd=directory_fd)
@@ -215,7 +282,10 @@ def _write_exclusive(
         None, 1, 0x00000080, None,
     )
     if handle == invalid:
-        raise OSError(ctypes.get_last_error(), f"Cannot exclusively create output file: {filename}")
+        error = ctypes.get_last_error()
+        if error in {80, 183}:  # ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
+            raise FileExistsError(error, f"Output file already exists: {filename}", str(directory / filename))
+        raise OSError(error, f"Cannot exclusively create output file: {filename}")
     held_handles.append(handle)
     buffer = ctypes.create_string_buffer(encoded)
     written = wintypes.DWORD()
@@ -223,6 +293,153 @@ def _write_exclusive(
         raise OSError(ctypes.get_last_error(), f"Cannot write output file: {filename}")
     if written.value != len(encoded):
         raise OSError(f"Short write while creating output file: {filename}")
+
+
+
+def publish_freecad_step_export(
+    staged_step_path: str | os.PathLike[str],
+    filename: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+    object_names: list[str] | None = None,
+    source_macro_data_id: str | None = None,
+    source_macro_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Validate a private FreeCAD STEP output, then publish it by exclusive creation.
+
+    This is separate from macro execution: callers invoke it only after the
+    approved FreeCAD process completes successfully.
+    """
+    if not isinstance(actor_id, str) or not actor_id.strip():
+        raise ValueError("actor_id is required")
+    if not isinstance(owner_id, str) or not owner_id.strip() or actor_id != owner_id:
+        raise PermissionError("Only the authenticated owner may publish a FreeCAD STEP export")
+    if not isinstance(workspace_id, str) or not workspace_id.strip():
+        raise ValueError("workspace_id is required")
+    if (source_macro_data_id is None) != (source_macro_sha256 is None):
+        raise ValueError("Source macro data ID and SHA-256 must be supplied together")
+    if source_macro_data_id is not None and (
+        not isinstance(source_macro_data_id, str) or not source_macro_data_id.strip()
+        or not isinstance(source_macro_sha256, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", source_macro_sha256)
+    ):
+        raise ValueError("Source macro provenance is invalid")
+    if object_names is not None and (
+        not isinstance(object_names, list) or not object_names
+        or any(not isinstance(name, str) or not _IDENTIFIER.fullmatch(name) for name in object_names)
+        or len(object_names) != len(set(object_names))
+    ):
+        raise ValueError("STEP export object_names must be a non-empty unique identifier list")
+    if not isinstance(filename, str) or not _EXPORT_FILENAME.fullmatch(filename):
+        raise ValueError("STEP export filename must be a safe .step or .stp basename")
+
+    staged = Path(staged_step_path)
+    if staged.name != "_eva_export.step":
+        raise PermissionError("FreeCAD STEP output must use the private staging filename")
+    if staged.is_symlink():
+        raise PermissionError("FreeCAD STEP output may not be a symlink or reparse point")
+    if not staged.exists():
+        raise RuntimeError("FreeCAD did not create the requested STEP output")
+    if not staged.is_file():
+        raise PermissionError("FreeCAD STEP output must be a regular file")
+    staged = staged.absolute()
+
+    max_export_bytes = 100 * 1024 * 1024
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(staged, flags)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise PermissionError("FreeCAD STEP output must be a regular file")
+        if info.st_size <= 0 or info.st_size > max_export_bytes:
+            raise ValueError("FreeCAD STEP output is empty or exceeds the 100 MiB limit")
+        payload = handle.read(max_export_bytes + 1)
+        after = os.fstat(handle.fileno())
+        if (
+            len(payload) != info.st_size
+            or len(payload) > max_export_bytes
+            or after.st_size != info.st_size
+            or after.st_mtime_ns != info.st_mtime_ns
+            or after.st_ino != info.st_ino
+        ):
+            raise ValueError("FreeCAD STEP output changed while being read")
+
+    snapshot = staged.parent / (".eva-step-validation-" + uuid.uuid4().hex + ".step")
+    try:
+        with snapshot.open("xb") as snapshot_handle:
+            snapshot_handle.write(payload)
+            snapshot_handle.flush()
+            os.fsync(snapshot_handle.fileno())
+        validation = validate_step_file(snapshot)
+        if not validation.get("ok"):
+            raise ValueError(
+                "FreeCAD STEP validation failed: "
+                + "; ".join(validation.get("issues", []))
+            )
+    finally:
+        snapshot.unlink(missing_ok=True)
+
+    digest = hashlib.sha256(payload).hexdigest()
+    root = _output_root()
+    destination = root / "exports" / filename
+    with _locked_output_directory(root, "exports") as (export_dir, directory_fd, handles):
+        _write_exclusive(export_dir, directory_fd, filename, payload, handles)
+        try:
+            record = register_import(
+                destination, source="engineering_generated:freecad_step_export",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                classification="confidential",
+            )
+        except BaseException:
+            if directory_fd is not None:
+                os.unlink(filename, dir_fd=directory_fd)
+            else:
+                # The Windows CREATE_NEW handle intentionally denies delete
+                # sharing while registration reads the file. Close only that
+                # file handle before removing the just-created destination.
+                import ctypes
+
+                output_handle = handles.pop()
+                if not ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(
+                    output_handle
+                ):
+                    raise OSError(
+                        ctypes.get_last_error(),
+                        "Could not close failed STEP export before cleanup",
+                    )
+                destination.unlink(missing_ok=True)
+            raise
+        if record.get("sha256") != digest:
+            raise ValueError("Registered STEP export SHA-256 does not match the validated bytes")
+        record_governance_event(
+            record["data_id"], "freecad_step_export_published",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "filename": filename, "sha256": digest,
+                "object_names": object_names or [],
+                "source_macro_data_id": source_macro_data_id,
+                "source_macro_sha256": source_macro_sha256,
+                "file_size_bytes": len(payload),
+                "validator": validation.get("validator"),
+                "validation_status": validation.get("status"),
+            },
+        )
+
+    return {
+        "status": "published",
+        "data_id": record["data_id"],
+        "path": str(destination),
+        "filename": filename,
+        "object_names": object_names or [],
+        "source_macro_data_id": source_macro_data_id,
+        "source_macro_sha256": source_macro_sha256,
+        "sha256": digest,
+        "file_size_bytes": len(payload),
+        "validation": validation,
+    }
+
 
 
 def build_freecad_macro(
@@ -233,6 +450,8 @@ def build_freecad_macro(
     workspace_id: str,
     actor_id: str,
     approved: bool,
+    input_unit: str = "mm",
+    display_unit: str = "mm",
 ) -> dict[str, Any]:
     """Generate a reviewed FreeCAD macro from safe structured operations."""
     if not isinstance(actor_id, str) or not actor_id.strip():
@@ -244,6 +463,8 @@ def build_freecad_macro(
     if approved is not True:
         raise PermissionError("Explicit approval is required to generate a FreeCAD macro")
     document_name = _identifier(document_name, "document_name")
+    input_unit = normalize_length_unit(input_unit)
+    unit_metadata = length_unit_metadata(input_unit, display_unit)
     if not isinstance(operations, list) or not operations:
         raise ValueError("At least one CAD operation is required")
     if len(operations) > 100:
@@ -258,6 +479,7 @@ def build_freecad_macro(
         "import Part",
         f"doc = App.newDocument({json.dumps(document_name)})",
     ]
+    export_spec: dict[str, Any] | None = None
     known_objects: set[str] = set()
     manifest_operations = []
     box_count = 0
@@ -268,11 +490,8 @@ def build_freecad_macro(
         op = operation.get("op")
         if not isinstance(op, str):
             raise ValueError(f"Operation {index} is not allowlisted: {op!r}")
-        if op in {"export_step", "save_document"}:
-            raise ValueError(
-                f"{op} is temporarily disabled until FreeCAD export writes can be protected "
-                "against directory replacement"
-            )
+        if op == "save_document":
+            raise ValueError("save_document remains disabled; only governed STEP export is supported")
         if op not in _ALLOWED_OPERATIONS:
             raise ValueError(f"Operation {index} is not allowlisted: {op!r}")
 
@@ -280,23 +499,10 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            length = _positive_number(operation.get("length_mm"), f"{name}.length_mm")
-            width = _positive_number(operation.get("width_mm"), f"{name}.width_mm")
-            height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
-            position = operation.get("position_mm", [0, 0, 0])
-            if not isinstance(position, (list, tuple)) or len(position) != 3:
-                raise ValueError(f"{name}.position_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", position):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.position_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            length = _length_mm(operation, "length_mm", "length", input_unit, name)
+            width = _length_mm(operation, "width_mm", "width", input_unit, name)
+            height = _length_mm(operation, "height_mm", "height", input_unit, name)
+            coordinates = _coordinates_mm(operation, "position_mm", "position", input_unit, name)
 
             suffix = "" if box_count == 0 else f"_{box_count}"
             expected_var = f"_eva_expected_volume{suffix}"
@@ -346,22 +552,9 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            radius = _positive_number(operation.get("radius_mm"), f"{name}.radius_mm")
-            height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
-            position = operation.get("position_mm", [0, 0, 0])
-            if not isinstance(position, (list, tuple)) or len(position) != 3:
-                raise ValueError(f"{name}.position_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", position):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.position_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            radius = _length_mm(operation, "radius_mm", "radius", input_unit, name)
+            height = _length_mm(operation, "height_mm", "height", input_unit, name)
+            coordinates = _coordinates_mm(operation, "position_mm", "position", input_unit, name)
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
                 f"{name}.Shape = Part.makeCylinder({radius!r}, {height!r}, App.Vector({coordinates[0]!r}, {coordinates[1]!r}, {coordinates[2]!r}))",
@@ -377,21 +570,8 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            radius = _positive_number(operation.get("radius_mm"), f"{name}.radius_mm")
-            center = operation.get("center_mm", [0, 0, 0])
-            if not isinstance(center, (list, tuple)) or len(center) != 3:
-                raise ValueError(f"{name}.center_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", center):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.center_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.center_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.center_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            radius = _length_mm(operation, "radius_mm", "radius", input_unit, name)
+            coordinates = _coordinates_mm(operation, "center_mm", "center", input_unit, name)
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
                 f"{name}.Shape = Part.makeSphere({radius!r}, App.Vector({coordinates[0]!r}, {coordinates[1]!r}, {coordinates[2]!r}))",
@@ -406,31 +586,12 @@ def build_freecad_macro(
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             if name in known_objects:
                 raise ValueError(f"Duplicate CAD object name: {name}")
-            radius1 = _positive_number(operation.get("radius1_mm"), f"{name}.radius1_mm")
-            radius2_value = operation.get("radius2_mm", 0)
-            if isinstance(radius2_value, bool):
-                raise ValueError(f"{name}.radius2_mm must be numeric")
-            try:
-                radius2 = float(radius2_value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"{name}.radius2_mm must be numeric") from exc
-            if not math.isfinite(radius2) or radius2 < 0:
-                raise ValueError(f"{name}.radius2_mm must be finite and non-negative")
-            height = _positive_number(operation.get("height_mm"), f"{name}.height_mm")
-            position = operation.get("position_mm", [0, 0, 0])
-            if not isinstance(position, (list, tuple)) or len(position) != 3:
-                raise ValueError(f"{name}.position_mm must contain three coordinates")
-            coordinates = []
-            for axis, value in zip("xyz", position):
-                if isinstance(value, bool):
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric")
-                try:
-                    coordinate = float(value)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{name}.position_mm.{axis} must be numeric") from exc
-                if not math.isfinite(coordinate):
-                    raise ValueError(f"{name}.position_mm.{axis} must be finite")
-                coordinates.append(coordinate)
+            radius1 = _length_mm(operation, "radius1_mm", "radius1", input_unit, name)
+            radius2 = _length_mm(
+                operation, "radius2_mm", "radius2", input_unit, name, positive=False
+            )
+            height = _length_mm(operation, "height_mm", "height", input_unit, name)
+            coordinates = _coordinates_mm(operation, "position_mm", "position", input_unit, name)
             lines.extend([
                 f"{name} = doc.addObject('Part::Feature', {json.dumps(name)})",
                 f"{name}.Shape = Part.makeCone({radius1!r}, {radius2!r}, {height!r}, App.Vector({coordinates[0]!r}, {coordinates[1]!r}, {coordinates[2]!r}))",
@@ -461,6 +622,28 @@ def build_freecad_macro(
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
 
+        elif op == "export_step":
+            if index != len(operations):
+                raise ValueError("export_step must be the final CAD operation")
+            filename = operation.get("filename")
+            if not isinstance(filename, str) or not _EXPORT_FILENAME.fullmatch(filename):
+                raise ValueError("export_step filename must be a safe .step or .stp basename")
+            objects = operation.get("objects")
+            if not isinstance(objects, list) or not objects:
+                raise ValueError("export_step.objects must be a non-empty list")
+            selected = []
+            for object_name in objects:
+                safe_name = _identifier(object_name, "export_step.objects")
+                if safe_name not in known_objects:
+                    raise ValueError("STEP export may reference only previously created CAD objects")
+                if safe_name in selected:
+                    raise ValueError("STEP export object names must be unique")
+                selected.append(safe_name)
+            export_spec = {"filename": filename, "objects": selected}
+            manifest_operations.append({
+                "op": "export_step", "filename": filename, "objects": selected,
+            })
+
         elif op in {"boolean_fuse", "boolean_common"}:
             name = _identifier(operation.get("name"), f"operation_{index}.name")
             base = _identifier(operation.get("base"), f"{name}.base")
@@ -481,6 +664,26 @@ def build_freecad_macro(
             known_objects.add(name)
             manifest_operations.append({"op": op, "name": name, "base": base, "tool": tool})
 
+    # Keep canonical mm values for geometry while exposing requested display values.
+    for manifest_operation in manifest_operations:
+        display_values: dict[str, Any] = {}
+        for key, value in manifest_operation.items():
+            if not key.endswith("_mm"):
+                continue
+            display_key = key[:-3]
+            if isinstance(value, list):
+                display_values[display_key] = [
+                    from_mm(item, display_unit, field=f"{manifest_operation.get('name', 'operation')}.{display_key}")
+                    for item in value
+                ]
+            else:
+                display_values[display_key] = from_mm(
+                    value, display_unit,
+                    field=f"{manifest_operation.get('name', 'operation')}.{display_key}",
+                )
+        if display_values:
+            manifest_operation["display_values"] = display_values
+
     lines.extend([
         "doc.recompute()",
         f"_eva_expected_objects = {sorted(known_objects)!r}",
@@ -494,11 +697,20 @@ def build_freecad_macro(
         "    _eva_volume = float(_eva_shape.Volume)",
         "    if not math.isfinite(_eva_volume):",
         "        raise RuntimeError('EVA validation failed: non-finite volume ' + _eva_name)",
+    ])
+    if export_spec is not None:
+        export_args = ", ".join(
+            f"doc.getObject({json.dumps(name)})" for name in export_spec["objects"]
+        )
+        lines.append(f'Part.export([{export_args}], "_eva_export.step")')
+    lines.extend([
         f"print({json.dumps('EVA_FREECAD_EXECUTION_OK:' + macro_id)})",
         "# End of generated macro. No machine or controller commands are present.",
     ])
     # `math` is imported by the generated macro only for finite-volume validation.
     lines.insert(3, "import math")
+    if export_spec is not None:
+        lines.insert(1, "# EVA_STEP_EXPORT_NAME:" + export_spec["filename"])
     macro_text = "\n".join(lines) + "\n"
     macro_path = root / "macros" / f"{macro_id}.FCMacro"
     manifest_path = root / "macros" / f"{macro_id}.json"
@@ -523,6 +735,7 @@ def build_freecad_macro(
             "macro_path": str(macro_path),
             "sha256": digest,
             "document_name": document_name,
+            "units": unit_metadata,
             "created_by": actor_id,
             "approved_by": actor_id,
             "operations": manifest_operations,

@@ -147,6 +147,8 @@ class FreeCADMacroRequest(BaseModel):
     operations: list[dict[str, Any]]
     workspace_id: str
     document_name: str = "EVA_Engineering_Model"
+    input_unit: str = "mm"
+    display_unit: str = "mm"
     approved: StrictBool
 
 
@@ -764,6 +766,8 @@ def engineering_build_freecad_macro(
             workspace_id=req.workspace_id,
             actor_id=actor_id,
             approved=req.approved,
+            input_unit=req.input_unit,
+            display_unit=req.display_unit,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))

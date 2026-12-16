@@ -194,6 +194,41 @@ def test_freecad_boolean_cut_requires_existing_objects_and_limits_operation_coun
         )
 
 
+
+def test_auth_dependency_rejects_missing_and_invalid_bearer_credentials(monkeypatch):
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+    from src import auth_dependency
+
+    with pytest.raises(HTTPException) as missing:
+        auth_dependency.get_user_id(None)
+    assert missing.value.status_code == 401
+
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials="invalid"
+    )
+    with pytest.raises(HTTPException) as invalid:
+        auth_dependency.get_user_id(credentials)
+    assert invalid.value.status_code == 401
+
+
+def test_auth_dependency_returns_jwt_user_identity(monkeypatch):
+    from jose import jwt
+    from src import auth_dependency
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    token = jwt.encode(
+        {"user_id": "owner-1"}, "test-secret", algorithm="HS256"
+    )
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials=token
+    )
+    assert auth_dependency.get_user_id(credentials) == "owner-1"
+
+
+
 def test_freecad_macro_api_requires_authentication_and_approval(tmp_path, monkeypatch):
     from fastapi import HTTPException
     from src.engineering import routes
@@ -303,22 +338,27 @@ def test_freecad_cylinder_rejects_boolean_position_coordinates(tmp_path, monkeyp
         )
 
 
-@pytest.mark.parametrize(
-    "operation",
-    [
-        {"op": "export_step", "objects": ["Box"], "filename": "part.step"},
-        {"op": "save_document", "filename": "part.FCStd"},
-    ],
-)
-def test_freecad_macro_temporarily_disables_path_based_exports(
-    tmp_path, monkeypatch, operation
+def test_freecad_macro_allows_governed_step_export_but_keeps_document_save_disabled(
+    tmp_path, monkeypatch
 ):
     monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
-    with pytest.raises(ValueError, match="temporarily disabled"):
+    with pytest.raises(ValueError, match="save_document remains disabled"):
         freecad_adapter.build_freecad_macro(
-            [operation], owner_id="owner-1", workspace_id="cad",
-            actor_id="owner-1", approved=True,
+            [{"op": "save_document", "filename": "part.FCStd"}],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
         )
+
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_box", "name": "Box", "length_mm": 10,
+             "width_mm": 10, "height_mm": 2},
+            {"op": "export_step", "objects": ["Box"], "filename": "part.step"},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    macro = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+    assert "# EVA_STEP_EXPORT_NAME:part.step" in macro
+    assert 'Part.export([doc.getObject("Box")], "_eva_export.step")' in macro
 
 
 @pytest.mark.skipif(__import__("os").name != "nt", reason="Windows reparse-point protection")
@@ -423,3 +463,236 @@ def test_freecad_macro_file_is_readable_but_not_writable_while_handle_is_held(tm
     finally:
         for handle in reversed(held_handles):
             close_handle(wintypes.HANDLE(handle))
+
+
+def test_freecad_exports_directory_uses_secure_lock_and_exclusive_writer(tmp_path):
+    root = tmp_path / "engineering"
+    with freecad_adapter._locked_output_directory(root, "exports") as (
+        export_dir, directory_fd, held_handles,
+    ):
+        assert export_dir == root / "exports"
+        assert export_dir.is_dir()
+        freecad_adapter._write_exclusive(
+            export_dir, directory_fd, "part.step", "ISO-10303-21;\\nEND-ISO-10303-21;\n",
+            held_handles,
+        )
+        assert (export_dir / "part.step").read_text(encoding="utf-8").startswith(
+            "ISO-10303-21;"
+        )
+        with pytest.raises((FileExistsError, OSError)):
+            freecad_adapter._write_exclusive(
+                export_dir, directory_fd, "part.step", "overwrite",
+                held_handles,
+            )
+
+
+def test_freecad_secure_output_directory_rejects_unknown_directory(tmp_path):
+    with pytest.raises(ValueError, match="Unsupported secure FreeCAD output directory"):
+        with freecad_adapter._locked_output_directory(tmp_path / "engineering", "other"):
+            pass
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="POSIX no-follow directory semantics")
+def test_freecad_exports_directory_rejects_symlink(tmp_path):
+    root = tmp_path / "engineering"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    try:
+        (root / "exports").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Creating Windows symlinks requires elevated privilege or Developer Mode")
+        raise
+    with pytest.raises(OSError):
+        with freecad_adapter._locked_output_directory(root, "exports"):
+            pass
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows directory handle semantics")
+def test_freecad_exports_directory_cannot_be_renamed_while_locked(tmp_path):
+    root = tmp_path / "engineering"
+    export_dir = root / "exports"
+    export_dir.mkdir(parents=True)
+    with freecad_adapter._locked_output_directory(root, "exports"):
+        with pytest.raises(OSError):
+            export_dir.rename(root / "exports_moved")
+    assert export_dir.is_dir()
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows reparse-point protection")
+def test_freecad_exports_directory_rejects_junction(tmp_path):
+    import subprocess
+
+    root = tmp_path / "engineering"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    junction = root / "exports"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"Could not create Windows junction: {result.stderr}")
+    with pytest.raises(ValueError, match="Reparse-point"):
+        with freecad_adapter._locked_output_directory(root, "exports"):
+            pass
+
+
+def _minimal_valid_step_text():
+    return (
+        "ISO-10303-21;\n"
+        "HEADER;\n"
+        "FILE_DESCRIPTION(('EVA test'),'2;1');\n"
+        "ENDSEC;\n"
+        "DATA;\n"
+        "#1=(SI_UNIT(.MILLI.,.METRE.));\n"
+        "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+        "ENDSEC;\n"
+        "END-ISO-10303-21;\n"
+    )
+
+
+def test_freecad_step_export_is_validated_governed_and_exclusively_published(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+
+    result = freecad_adapter.publish_freecad_step_export(
+        staged, "DoorTrim.step", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1",
+    )
+
+    published = Path(result["path"])
+    assert result["status"] == "published"
+    assert result["validation"]["ok"] is True
+    assert result["filename"] == "DoorTrim.step"
+    assert hashlib.sha256(published.read_bytes()).hexdigest() == result["sha256"]
+    record = get_record(result["data_id"])
+    assert record["owner_id"] == "owner-1"
+    assert record["workspace_id"] == "cad"
+    assert record["classification"] == "confidential"
+    assert list_audit_events(result["data_id"])[-1]["action"] == "freecad_step_export_published"
+
+
+@pytest.mark.parametrize("filename", ["../escape.step", "subdir/part.step", "C:\\\\temp\\\\part.step", ".hidden.step", "part.FCStd", "bad name.step"])
+def test_freecad_step_export_rejects_unsafe_filenames(tmp_path, monkeypatch, filename):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+    with pytest.raises(ValueError, match="safe .step or .stp basename"):
+        freecad_adapter.publish_freecad_step_export(
+            staged, filename, owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+
+
+def test_freecad_step_export_rejects_invalid_step_without_publishing(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text("not a STEP file", encoding="ascii")
+    with pytest.raises(ValueError, match="STEP validation failed"):
+        freecad_adapter.publish_freecad_step_export(
+            staged, "invalid.step", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+    assert not (tmp_path / "engineering" / "exports" / "invalid.step").exists()
+
+
+def test_freecad_step_export_never_overwrites_existing_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+    exports = tmp_path / "engineering" / "exports"
+    exports.mkdir(parents=True)
+    existing = exports / "existing.step"
+    existing.write_text("keep this file", encoding="ascii")
+    with pytest.raises(FileExistsError):
+        freecad_adapter.publish_freecad_step_export(
+            staged, "existing.step", owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+    assert existing.read_text(encoding="ascii") == "keep this file"
+
+
+def test_freecad_step_export_requires_authenticated_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    staged_dir = tmp_path / "private-run"
+    staged_dir.mkdir()
+    staged = staged_dir / "_eva_export.step"
+    staged.write_text(_minimal_valid_step_text(), encoding="ascii")
+    with pytest.raises(PermissionError, match="authenticated owner"):
+        freecad_adapter.publish_freecad_step_export(
+            staged, "part.step", owner_id="owner-1",
+            workspace_id="cad", actor_id="other-user",
+        )
+
+
+def test_freecad_step_export_macro_is_final_and_ast_allowlisted(tmp_path, monkeypatch):
+    from src.engineering.execution_policy import _validate_freecad_macro_source
+
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_box", "name": "Base", "length_mm": 10,
+             "width_mm": 20, "height_mm": 2},
+            {"op": "export_step", "filename": "DoorTrim.step", "objects": ["Base"]},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    source = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+    assert "# EVA_STEP_EXPORT_NAME:DoorTrim.step" in source
+    assert 'Part.export([doc.getObject("Base")], "_eva_export.step")' in source
+    assert source.index("EVA validation failed: invalid CAD shape") < source.index("Part.export")
+    _validate_freecad_macro_source(source)
+
+
+def test_freecad_step_export_macro_rejects_tampered_path_and_unknown_object(
+    tmp_path, monkeypatch
+):
+    from src.engineering.execution_policy import _validate_freecad_macro_source
+
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    manifest = freecad_adapter.build_freecad_macro(
+        [
+            {"op": "create_box", "name": "Base", "length_mm": 10,
+             "width_mm": 20, "height_mm": 2},
+            {"op": "export_step", "filename": "DoorTrim.step", "objects": ["Base"]},
+        ],
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+    )
+    source = Path(manifest["macro_path"]).read_text(encoding="utf-8")
+    with pytest.raises(PermissionError):
+        _validate_freecad_macro_source(
+            source.replace('"_eva_export.step"', '"../outside.step"')
+        )
+    with pytest.raises(PermissionError):
+        _validate_freecad_macro_source(
+            source.replace('doc.getObject("Base")', 'doc.getObject("Unknown")')
+        )
+
+
+def test_freecad_step_export_must_be_last_operation(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering"))
+    with pytest.raises(ValueError, match="final CAD operation"):
+        freecad_adapter.build_freecad_macro(
+            [
+                {"op": "create_box", "name": "Base", "length_mm": 10,
+                 "width_mm": 20, "height_mm": 2},
+                {"op": "export_step", "filename": "DoorTrim.step", "objects": ["Base"]},
+                {"op": "create_box", "name": "Later", "length_mm": 1,
+                 "width_mm": 1, "height_mm": 1},
+            ],
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1", approved=True,
+        )

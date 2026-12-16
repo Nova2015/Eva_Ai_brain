@@ -678,7 +678,7 @@ _FREECAD_FORBIDDEN_MACRO_TOKENS = (
     "import os", "import subprocess", "import socket", "import sys",
     "import shutil", "import pathlib", "import urllib", "import requests",
     "exec(", "eval(", "__import__(", "os.system", "subprocess.",
-    "doc.saveas", "doc.save(", "import.export", "part.export",
+    "doc.saveas", "doc.save(", "import.export",
     "open(", "sendto(", "connect(",
 )
 
@@ -778,10 +778,24 @@ def _validate_freecad_macro_source(source: str) -> None:
         "BoundBox", "XLength", "YLength", "ZLength",
         "XMin", "YMin", "ZMin",
     }
-    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Attribute)):
-        if node.attr not in allowed_attributes:
-            raise PermissionError(f"FreeCAD macro uses a non-allowlisted attribute: {node.attr}")
+    attribute_parents = {
+        child: parent
+        for parent in ast.walk(tree)
+        for child in ast.iter_child_nodes(parent)
+    }
 
+    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Attribute)):
+        governed_export = (
+            node.attr == "export"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "Part"
+            and isinstance(attribute_parents.get(node), ast.Call)
+            and attribute_parents[node].func is node
+        )
+        if node.attr not in allowed_attributes and not governed_export:
+            raise PermissionError(
+                f"FreeCAD macro uses a non-allowlisted attribute: {node.attr}"
+            )
     allowed_name_calls = {
         "print", "float", "RuntimeError", "abs", "max", "repr",
     }
@@ -805,8 +819,36 @@ def _validate_freecad_macro_source(source: str) -> None:
                 print_calls.append(node)
         elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
             call_key = (node.func.value.id, node.func.attr)
-            if call_key not in allowed_attribute_calls:
-                raise PermissionError("FreeCAD macro calls a non-allowlisted method")
+            if call_key == ("Part", "export"):
+                valid_step_export = (
+                    len(node.args) == 2
+                    and isinstance(node.args[0], ast.List)
+                    and bool(node.args[0].elts)
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "_eva_export.step"
+                    and not node.keywords
+                    and all(
+                        isinstance(item, ast.Call)
+                        and isinstance(item.func, ast.Attribute)
+                        and isinstance(item.func.value, ast.Name)
+                        and item.func.value.id == "doc"
+                        and item.func.attr == "getObject"
+                        and len(item.args) == 1
+                        and isinstance(item.args[0], ast.Constant)
+                        and isinstance(item.args[0].value, str)
+                        and bool(item.args[0].value.strip())
+                        and not item.keywords
+                        for item in node.args[0].elts
+                    )
+                )
+                if not valid_step_export:
+                    raise PermissionError(
+                        "FreeCAD STEP export call is not governed"
+                    )
+            elif call_key not in allowed_attribute_calls:
+                raise PermissionError(
+                    "FreeCAD macro calls a non-allowlisted method"
+                )
             if call_key == ("doc", "addObject"):
                 if (len(node.args) != 2
                         or not isinstance(node.args[0], ast.Constant)
@@ -1218,6 +1260,7 @@ def _validate_freecad_macro_source(source: str) -> None:
         "doc", "_eva_expected_objects", "_eva_obj",
         "_eva_shape", "_eva_volume",
     } | created_names | volume_targets | expected_bbox_names
+
     def _is_doc_get_object_call(value, *, require_known_name=True):
         return (
             isinstance(value, ast.Call)
@@ -1234,6 +1277,51 @@ def _validate_freecad_macro_source(source: str) -> None:
                 or value.args[0].value in expected_names
             )
         )
+
+    export_calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "Part"
+        and node.func.attr == "export"
+    ]
+    export_markers = re.findall(
+        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp))$",
+        source, flags=re.IGNORECASE,
+    )
+    if len(export_calls) > 1 or len(export_markers) > 1:
+        raise PermissionError("FreeCAD macro may contain only one governed STEP export")
+    if bool(export_calls) != bool(export_markers):
+        raise PermissionError("FreeCAD STEP export metadata does not match the export call")
+    if export_calls:
+        export_call = export_calls[0]
+        if (
+            len(tree.body) < 2
+            or not isinstance(tree.body[-2], ast.Expr)
+            or tree.body[-2].value is not export_call
+            or not isinstance(tree.body[-1], ast.Expr)
+            or not isinstance(tree.body[-1].value, ast.Call)
+            or not isinstance(tree.body[-1].value.func, ast.Name)
+            or tree.body[-1].value.func.id != "print"
+            or len(export_call.args) != 2
+            or not isinstance(export_call.args[0], ast.List)
+            or not export_call.args[0].elts
+            or not isinstance(export_call.args[1], ast.Constant)
+            or export_call.args[1].value != "_eva_export.step"
+            or export_call.keywords
+        ):
+            raise PermissionError("FreeCAD STEP export must be the final validated staging operation")
+        selected_export_names = []
+        for value in export_call.args[0].elts:
+            if not _is_doc_get_object_call(value):
+                raise PermissionError("STEP export may reference only known document objects")
+            selected_export_names.append(value.args[0].value)
+        if (
+            not selected_export_names
+            or len(selected_export_names) != len(set(selected_export_names))
+        ):
+            raise PermissionError("STEP export object list must be non-empty and unique")
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
@@ -1444,12 +1532,38 @@ def run_freecad_macro(
         macro_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
     )
     macro = _validate_freecad_macro_file(record)
+    macro_source = macro.read_text(encoding="utf-8")
+    export_match = re.findall(
+        r"(?m)^# EVA_STEP_EXPORT_NAME:([A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:step|stp))$",
+        macro_source, flags=re.IGNORECASE,
+    )
+    if len(export_match) > 1:
+        raise PermissionError("FreeCAD macro contains ambiguous STEP export metadata")
+    export_filename = export_match[0] if export_match else None
+    export_object_names = []
+    if export_filename is not None:
+        export_tree = ast.parse(macro_source, mode="exec")
+        for node in ast.walk(export_tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "Part"
+                and node.func.attr == "export"
+            ):
+                export_object_names = [
+                    value.args[0].value for value in node.args[0].elts
+                ]
+    staged_export_path = None
     executable, _tool = _resolve_freecad_cli()
     execution_identity = build_freecad_execution_identity(
         macro_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
     )
 
     log_root = Path(tempfile.mkdtemp(prefix="eva-freecad-run-"))
+    staged_export_path = (
+        log_root / "_eva_export.step" if export_filename is not None else None
+    )
     try:
         execution_macro = _stage_freecad_macro_copy(macro, record, log_root)
         # Consume the one-use approval only after the exact execution copy is staged.
@@ -1555,6 +1669,19 @@ def run_freecad_macro(
         if sentinel is None:
             raise RuntimeError("FreeCAD macro did not emit the required successful geometry-validation marker")
 
+        export_result = None
+        if export_filename is not None:
+            from .freecad_adapter import publish_freecad_step_export
+
+            export_result = publish_freecad_step_export(
+                staged_export_path, export_filename,
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                object_names=export_object_names,
+                source_macro_data_id=macro_data_id,
+                source_macro_sha256=record["sha256"],
+            )
+            staged_export_path.unlink(missing_ok=True)
+
         result = {
             "status": "completed",
             "macro_data_id": macro_data_id,
@@ -1562,7 +1689,8 @@ def run_freecad_macro(
             "macro_id": sentinel.group(1),
             "execution_performed": True,
             "machine_started": False,
-            "export_performed": False,
+            "export_performed": export_result is not None,
+            "step_export": export_result,
             "return_code": return_code,
             "stdout_log": str(stdout_path),
             "stderr_log": str(stderr_path),
@@ -1573,10 +1701,17 @@ def run_freecad_macro(
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"macro_id": result["macro_id"], "return_code": return_code,
                      "stdout_sha256": sha256_file(stdout_path),
-                     "stderr_sha256": sha256_file(stderr_path)},
+                     "stderr_sha256": sha256_file(stderr_path),
+                     "step_export_data_id": export_result["data_id"] if export_result else None,
+                     "step_export_sha256": export_result["sha256"] if export_result else None},
         )
         return result
     except BaseException as exc:
+        if staged_export_path is not None:
+            try:
+                staged_export_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         if process is not None and process.poll() is None:
             try:
                 process.kill()
