@@ -197,35 +197,36 @@ def test_freecad_boolean_cut_requires_existing_objects_and_limits_operation_coun
 
 def test_auth_dependency_rejects_missing_and_invalid_bearer_credentials(monkeypatch):
     from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
     from src import auth_dependency
 
     with pytest.raises(HTTPException) as missing:
         auth_dependency.get_user_id(None)
     assert missing.value.status_code == 401
 
-    class InvalidGuard:
-        def verify_token(self, token):
-            return {"valid": False}
-
-    monkeypatch.setattr(auth_dependency, "_jwt_guard", InvalidGuard())
-    from fastapi.security import HTTPAuthorizationCredentials
-    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="invalid")
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials="invalid"
+    )
     with pytest.raises(HTTPException) as invalid:
         auth_dependency.get_user_id(credentials)
     assert invalid.value.status_code == 401
 
 
 def test_auth_dependency_returns_jwt_user_identity(monkeypatch):
+    from jose import jwt
     from src import auth_dependency
     from fastapi.security import HTTPAuthorizationCredentials
 
-    class ValidGuard:
-        def verify_token(self, token):
-            return {"valid": True, "data": {"user_id": "owner-1"}}
-
-    monkeypatch.setattr(auth_dependency, "_jwt_guard", ValidGuard())
-    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="signed-token")
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    token = jwt.encode(
+        {"user_id": "owner-1"}, "test-secret", algorithm="HS256"
+    )
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials=token
+    )
     assert auth_dependency.get_user_id(credentials) == "owner-1"
+
 
 
 def test_freecad_macro_api_requires_authentication_and_approval(tmp_path, monkeypatch):

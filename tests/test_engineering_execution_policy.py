@@ -83,6 +83,62 @@ def _freecad_valid_macro_source(macro_id: str) -> str:
         f"print('EVA_FREECAD_EXECUTION_OK:{macro_id}')\n"
     )
 
+
+def _freecad_step_export_macro_source(macro_id: str) -> str:
+    source = _freecad_valid_macro_source(macro_id)
+    execution_marker = f"print('EVA_FREECAD_EXECUTION_OK:{macro_id}')\n"
+    export_block = (
+        "# EVA_STEP_EXPORT_NAME:part.step\n"
+        "Part.export([doc.getObject('TestObject')], '_eva_export.step')\n"
+    )
+    assert source.count(execution_marker) == 1
+    return source.replace(execution_marker, export_block + execution_marker, 1)
+
+
+def test_freecad_macro_ast_rejects_export_from_other_module():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "Part.export([doc.getObject('TestObject')], '_eva_export.step')",
+        "Other.export([doc.getObject('TestObject')], '_eva_export.step')",
+        1,
+    )
+    with pytest.raises(PermissionError, match="non-allowlisted name"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_unapproved_export_filename():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "'_eva_export.step'",
+        "'unapproved.step'",
+        1,
+    )
+    with pytest.raises(PermissionError, match="STEP export call is not governed"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_arbitrary_export_object():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "doc.getObject('TestObject')",
+        "TestObject",
+        1,
+    )
+    with pytest.raises(PermissionError, match="STEP export call is not governed"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
+def test_freecad_macro_ast_rejects_export_keyword_arguments():
+    macro_id = "EVA-FCAD-" + "A" * 32
+    source = _freecad_step_export_macro_source(macro_id).replace(
+        "'_eva_export.step')",
+        "filename='_eva_export.step')",
+        1,
+    )
+    with pytest.raises(PermissionError, match="unsupported Python syntax"):
+        execution_policy._validate_freecad_macro_source(source)
+
+
 def test_execution_approval_is_separate_and_one_use(governed_macro):
     artifact, record = governed_macro
     with pytest.raises(PermissionError, match="Separate explicit approval"):

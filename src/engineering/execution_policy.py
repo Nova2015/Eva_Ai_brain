@@ -776,19 +776,33 @@ def _validate_freecad_macro_source(source: str) -> None:
         "Vector", "addObject", "recompute", "getObject", "Shape",
         "isNull", "isValid", "isfinite", "Volume", "Visibility",
         "BoundBox", "XLength", "YLength", "ZLength",
-        "XMin", "YMin", "ZMin", "export",
+        "XMin", "YMin", "ZMin",
     }
-    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Attribute)):
-        if node.attr not in allowed_attributes:
-            raise PermissionError(f"FreeCAD macro uses a non-allowlisted attribute: {node.attr}")
+    attribute_parents = {
+        child: parent
+        for parent in ast.walk(tree)
+        for child in ast.iter_child_nodes(parent)
+    }
 
+    for node in (item for item in ast.walk(tree) if isinstance(item, ast.Attribute)):
+        governed_export = (
+            node.attr == "export"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "Part"
+            and isinstance(attribute_parents.get(node), ast.Call)
+            and attribute_parents[node].func is node
+        )
+        if node.attr not in allowed_attributes and not governed_export:
+            raise PermissionError(
+                f"FreeCAD macro uses a non-allowlisted attribute: {node.attr}"
+            )
     allowed_name_calls = {
         "print", "float", "RuntimeError", "abs", "max", "repr",
     }
     allowed_attribute_calls = {
         ("App", "newDocument"), ("App", "Vector"),
         ("Part", "makeBox"), ("Part", "makeCylinder"),
-        ("Part", "makeSphere"), ("Part", "makeCone"), ("Part", "export"),
+        ("Part", "makeSphere"), ("Part", "makeCone"),
         ("doc", "addObject"), ("doc", "recompute"), ("doc", "getObject"),
         ("_eva_shape", "isNull"), ("_eva_shape", "isValid"),
         ("math", "isfinite"),
@@ -805,8 +819,36 @@ def _validate_freecad_macro_source(source: str) -> None:
                 print_calls.append(node)
         elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
             call_key = (node.func.value.id, node.func.attr)
-            if call_key not in allowed_attribute_calls:
-                raise PermissionError("FreeCAD macro calls a non-allowlisted method")
+            if call_key == ("Part", "export"):
+                valid_step_export = (
+                    len(node.args) == 2
+                    and isinstance(node.args[0], ast.List)
+                    and bool(node.args[0].elts)
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "_eva_export.step"
+                    and not node.keywords
+                    and all(
+                        isinstance(item, ast.Call)
+                        and isinstance(item.func, ast.Attribute)
+                        and isinstance(item.func.value, ast.Name)
+                        and item.func.value.id == "doc"
+                        and item.func.attr == "getObject"
+                        and len(item.args) == 1
+                        and isinstance(item.args[0], ast.Constant)
+                        and isinstance(item.args[0].value, str)
+                        and bool(item.args[0].value.strip())
+                        and not item.keywords
+                        for item in node.args[0].elts
+                    )
+                )
+                if not valid_step_export:
+                    raise PermissionError(
+                        "FreeCAD STEP export call is not governed"
+                    )
+            elif call_key not in allowed_attribute_calls:
+                raise PermissionError(
+                    "FreeCAD macro calls a non-allowlisted method"
+                )
             if call_key == ("doc", "addObject"):
                 if (len(node.args) != 2
                         or not isinstance(node.args[0], ast.Constant)
