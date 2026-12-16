@@ -174,3 +174,76 @@ def test_mesh_export_api_rejects_missing_authentication():
             "density_threshold": 0.5, "approved": True,
         })
     assert response.status_code == 401
+
+def test_mesh_export_fails_closed_when_grant_audit_fails_and_recovery_revokes(
+    tmp_path, monkeypatch
+):
+    from src import data_governance
+    from src.engineering import topology_optimization_3d as topology3d
+    from src.engineering import execution_policy
+
+    _isolate(tmp_path, monkeypatch)
+    _, source = _source_result(tmp_path)
+    original_record_event = data_governance.record_governance_event
+    def fail_grant_audit(*args, **kwargs):
+        raise RuntimeError("simulated governance audit outage")
+
+    monkeypatch.setattr(data_governance, "record_governance_event", fail_grant_audit)
+    with pytest.raises(RuntimeError, match="audit outage"):
+        _approve(source)
+    approval_id = None
+    with execution_policy._connect() as conn:
+        rows = conn.execute(
+            "SELECT approval_id FROM topology_3d_mesh_export_approvals"
+        ).fetchall()
+        assert len(rows) == 1
+        approval_id = rows[0]["approval_id"]
+
+    with pytest.raises(PermissionError, match="audit is not recorded"):
+        run_governed_topology_optimization_3d_mesh_export(
+            source["data_id"], approval_id, density_threshold=0.5,
+            owner_id="owner-3d", workspace_id="engineering-3d", actor_id="owner-3d",
+        )
+
+    monkeypatch.setattr(data_governance, "record_governance_event", original_record_event)
+    recovered = topology3d.recover_topology_optimization_3d_mesh_export_approval_audit(
+        approval_id, owner_id="owner-3d", workspace_id="engineering-3d",
+        actor_id="owner-3d",
+    )
+    assert recovered["status"] == "revoked_after_audit_recovery"
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            "SELECT governance_audit_status, revoked_at FROM topology_3d_mesh_export_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+    assert row["governance_audit_status"] == "recorded"
+    assert row["revoked_at"] is not None
+    with pytest.raises(PermissionError, match="revoked"):
+        run_governed_topology_optimization_3d_mesh_export(
+            source["data_id"], approval_id, density_threshold=0.5,
+            owner_id="owner-3d", workspace_id="engineering-3d", actor_id="owner-3d",
+        )
+
+
+def test_mesh_export_grant_audit_uses_stable_idempotency_key(tmp_path, monkeypatch):
+    from src import data_governance
+    from src.engineering import execution_policy
+
+    _isolate(tmp_path, monkeypatch)
+    _, source = _source_result(tmp_path)
+    original_record_event = data_governance.record_governance_event
+    calls = []
+
+    def capture_event(*args, **kwargs):
+        calls.append(kwargs.get("idempotency_key"))
+        return original_record_event(*args, **kwargs)
+
+    monkeypatch.setattr(data_governance, "record_governance_event", capture_event)
+    approval = _approve(source)
+    assert calls == [f"{approval['approval_id']}:grant"]
+    with execution_policy._connect() as conn:
+        row = conn.execute(
+            "SELECT governance_audit_status FROM topology_3d_mesh_export_approvals WHERE approval_id=?",
+            (approval["approval_id"],),
+        ).fetchone()
+    assert row["governance_audit_status"] == "recorded"

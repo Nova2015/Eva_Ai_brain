@@ -164,6 +164,10 @@ class TopologyOptimization3DMeshExportRequest(BaseModel):
     approval_id: str
 
 
+class TopologyOptimization3DMeshExportApprovalRecoveryRequest(BaseModel):
+    workspace_id: str
+
+
 @router.post("/3d/mesh-export/approve")
 def engineering_approve_topology_optimization_3d_mesh_export(
     req: TopologyOptimization3DMeshExportApprovalRequest,
@@ -187,6 +191,29 @@ def engineering_approve_topology_optimization_3d_mesh_export(
         "mesh_export_performed": False, "execution_performed": False,
         "solver_execution_performed": False, "machine_started": False,
     }
+
+
+@router.post("/3d/mesh-export/approvals/{approval_id}/recover")
+def engineering_recover_topology_optimization_3d_mesh_export_approval_audit(
+    approval_id: str,
+    req: TopologyOptimization3DMeshExportApprovalRecoveryRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        recovery = topology_optimization_3d.recover_topology_optimization_3d_mesh_export_approval_audit(
+            approval_id, owner_id=actor_id, workspace_id=req.workspace_id,
+            actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Mesh export approval not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "recovery": recovery, "mesh_export_performed": False}
 
 
 @router.post("/3d/mesh-export")

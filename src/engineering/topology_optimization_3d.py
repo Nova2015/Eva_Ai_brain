@@ -843,6 +843,38 @@ def build_topology_optimization_3d_mesh_export_identity(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _ensure_topology_3d_mesh_export_approvals_table(conn) -> None:
+    """Create or safely migrate the one-use mesh-export approval table."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS topology_3d_mesh_export_approvals (
+            approval_id TEXT PRIMARY KEY,
+            result_data_id TEXT NOT NULL,
+            result_sha256 TEXT NOT NULL,
+            density_threshold REAL NOT NULL,
+            execution_identity TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            approved_by TEXT NOT NULL,
+            approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            consumed_at TEXT,
+            revoked_at TEXT,
+            governance_audit_status TEXT NOT NULL DEFAULT 'pending'
+        )"""
+    )
+    columns = {
+        row[1] for row in conn.execute(
+            "PRAGMA table_info(topology_3d_mesh_export_approvals)"
+        ).fetchall()
+    }
+    if "governance_audit_status" not in columns:
+        # Existing approvals are deliberately pending: older rows cannot prove
+        # that their grant audit was durably recorded.
+        conn.execute(
+            """ALTER TABLE topology_3d_mesh_export_approvals
+               ADD COLUMN governance_audit_status TEXT NOT NULL DEFAULT 'pending'"""
+        )
+
+
 def approve_topology_optimization_3d_mesh_export(
     result_data_id: str, *, density_threshold: float,
     owner_id: str, workspace_id: str, actor_id: str, approved: bool,
@@ -864,21 +896,7 @@ def approve_topology_optimization_3d_mesh_export(
     )
     approval_id = "EVA-MESH-EXPORT-" + uuid.uuid4().hex.upper()
     with execution_policy._connect() as conn:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS topology_3d_mesh_export_approvals (
-                approval_id TEXT PRIMARY KEY,
-                result_data_id TEXT NOT NULL,
-                result_sha256 TEXT NOT NULL,
-                density_threshold REAL NOT NULL,
-                execution_identity TEXT NOT NULL,
-                owner_id TEXT NOT NULL,
-                workspace_id TEXT NOT NULL,
-                approved_by TEXT NOT NULL,
-                approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                consumed_at TEXT,
-                revoked_at TEXT
-            )"""
-        )
+        _ensure_topology_3d_mesh_export_approvals_table(conn)
         conn.execute(
             """INSERT INTO topology_3d_mesh_export_approvals
                (approval_id, result_data_id, result_sha256, density_threshold,
@@ -894,13 +912,102 @@ def approve_topology_optimization_3d_mesh_export(
         details={"approval_id": approval_id, "result_sha256": record["sha256"],
                  "density_threshold": float(density_threshold),
                  "execution_identity": identity},
+        idempotency_key=f"{approval_id}:grant",
     )
+    with execution_policy._connect() as conn:
+        _ensure_topology_3d_mesh_export_approvals_table(conn)
+        changed = conn.execute(
+            """UPDATE topology_3d_mesh_export_approvals
+               SET governance_audit_status='recorded'
+               WHERE approval_id=? AND revoked_at IS NULL
+                 AND governance_audit_status='pending'""",
+            (approval_id,),
+        ).rowcount
+        if changed != 1:
+            raise RuntimeError("Mesh export approval audit could not be finalized")
+        conn.commit()
     return {
         "approval_id": approval_id, "result_data_id": result_data_id,
         "result_sha256": record["sha256"],
         "density_threshold": format(float(density_threshold), ".17g"),
         "status": "approved_once",
     }
+
+
+def recover_topology_optimization_3d_mesh_export_approval_audit(
+    approval_id: str, *, owner_id: str, workspace_id: str, actor_id: str,
+) -> dict[str, str]:
+    """Fail closed and revoke a pending approval while repairing its audit trail.
+
+    Recovery never makes a previously failed approval executable. It writes the
+    idempotent grant event (if it was not committed) and a revoke event, then
+    marks the local audit state recorded. The approval remains revoked.
+    """
+    from . import execution_policy
+    from ..data_governance import record_governance_event
+
+    if not all(isinstance(value, str) and value.strip() for value in
+               (approval_id, owner_id, workspace_id, actor_id)):
+        raise ValueError("approval_id, owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may recover mesh export approval audit")
+
+    with execution_policy._connect() as conn:
+        _ensure_topology_3d_mesh_export_approvals_table(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM topology_3d_mesh_export_approvals WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError("Mesh export approval was not found")
+        if row["owner_id"] != owner_id or row["workspace_id"] != workspace_id \
+                or row["approved_by"] != actor_id:
+            raise PermissionError("Mesh export approval is outside the requested owner/workspace scope")
+        if row["consumed_at"] is not None:
+            raise PermissionError("Consumed mesh export approval cannot be recovered")
+        if row["governance_audit_status"] == "recorded":
+            if row["revoked_at"] is not None:
+                return {"approval_id": approval_id, "status": "already_revoked"}
+            raise ValueError("Mesh export approval audit is already recorded")
+        conn.execute(
+            """UPDATE topology_3d_mesh_export_approvals
+               SET revoked_at=COALESCE(revoked_at, CURRENT_TIMESTAMP)
+               WHERE approval_id=? AND consumed_at IS NULL""",
+            (approval_id,),
+        )
+        conn.commit()
+
+    grant_details = {
+        "approval_id": approval_id,
+        "result_sha256": row["result_sha256"],
+        "density_threshold": float(row["density_threshold"]),
+        "execution_identity": row["execution_identity"],
+    }
+    record_governance_event(
+        row["result_data_id"], "topology_optimization_3d_mesh_export_approval_granted",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details=grant_details, idempotency_key=f"{approval_id}:grant",
+    )
+    record_governance_event(
+        row["result_data_id"], "topology_optimization_3d_mesh_export_approval_revoked",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"approval_id": approval_id, "reason": "audit_recovery"},
+        idempotency_key=f"{approval_id}:revoke",
+    )
+    with execution_policy._connect() as conn:
+        _ensure_topology_3d_mesh_export_approvals_table(conn)
+        changed = conn.execute(
+            """UPDATE topology_3d_mesh_export_approvals
+               SET governance_audit_status='recorded'
+               WHERE approval_id=? AND revoked_at IS NOT NULL
+                 AND consumed_at IS NULL""",
+            (approval_id,),
+        ).rowcount
+        if changed != 1:
+            raise RuntimeError("Mesh export approval audit recovery could not be finalized")
+        conn.commit()
+    return {"approval_id": approval_id, "status": "revoked_after_audit_recovery"}
 
 
 def run_governed_topology_optimization_3d_mesh_export(
@@ -934,21 +1041,7 @@ def run_governed_topology_optimization_3d_mesh_export(
         raise ValueError("Governed topology result SHA-256 changed")
 
     with execution_policy._connect() as conn:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS topology_3d_mesh_export_approvals (
-                approval_id TEXT PRIMARY KEY,
-                result_data_id TEXT NOT NULL,
-                result_sha256 TEXT NOT NULL,
-                density_threshold REAL NOT NULL,
-                execution_identity TEXT NOT NULL,
-                owner_id TEXT NOT NULL,
-                workspace_id TEXT NOT NULL,
-                approved_by TEXT NOT NULL,
-                approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                consumed_at TEXT,
-                revoked_at TEXT
-            )"""
-        )
+        _ensure_topology_3d_mesh_export_approvals_table(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             """SELECT * FROM topology_3d_mesh_export_approvals
@@ -960,6 +1053,8 @@ def run_governed_topology_optimization_3d_mesh_export(
             raise PermissionError("Mesh export approval was revoked")
         if row["consumed_at"] is not None:
             raise PermissionError("Mesh export approval was already consumed")
+        if row["governance_audit_status"] != "recorded":
+            raise PermissionError("Mesh export approval governance audit is not recorded")
         if (
             row["result_data_id"] != result_data_id
             or row["result_sha256"] != record["sha256"]
