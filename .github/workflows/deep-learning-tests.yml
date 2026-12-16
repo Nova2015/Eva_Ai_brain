@@ -148,7 +148,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - name: Install engineering foundation test dependencies
-        run: python -m pip install --upgrade pip pytest numpy openpyxl fastapi python-multipart python-jose[cryptography] xgboost scikit-learn
+        run: python -m pip install --upgrade pip pytest numpy openpyxl fastapi httpx httpx2 python-multipart python-jose[cryptography] xgboost scikit-learn
       - name: Run shared authentication dependency tests
         run: python -m pytest -q tests/test_auth_dependency.py
       - name: Run engineering regression tests

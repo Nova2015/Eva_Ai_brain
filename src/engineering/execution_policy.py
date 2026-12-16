@@ -1,8 +1,7 @@
-"""Fail-closed CAD execution approvals, local FreeCAD CLI runtime, and Docker sandbox runtime.
+"""Fail-closed engineering execution approvals, local FreeCAD CLI runtime, and restricted Docker runtimes.
 
-FreeCAD is owner-approved local CLI execution (not container-sandboxed). Gmsh is limited to a staged,
-digest-pinned, offline Docker job with one-use governance approval.
-"""
+FreeCAD uses owner-approved local CLI execution. Gmsh and CalculiX use staged, digest-pinned,
+offline Docker jobs with one-use governance approval. Physical machine start is prohibited."""
 from __future__ import annotations
 
 import ast
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..data_governance import (
-    authorize_data_action, get_record, record_governance_event, sha256_file,
+    authorize_data_action, get_record, record_governance_event, register_import, sha256_file,
 )
 from . import tool_registry
 from .domain_validation import validate_step_file
@@ -78,10 +77,28 @@ def _init(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE engineering_execution_approvals ADD COLUMN execution_identity TEXT"
         )
+    if "revoked_at" not in columns:
+        conn.execute(
+            "ALTER TABLE engineering_execution_approvals ADD COLUMN revoked_at TEXT"
+        )
     conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_execution_approval_scope
            ON engineering_execution_approvals
            (artifact_data_id, owner_id, workspace_id, tool_id)"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS engineering_execution_approval_audit (
+            approval_id TEXT PRIMARY KEY,
+            artifact_data_id TEXT NOT NULL,
+            tool_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            event_action TEXT NOT NULL,
+            governance_audit_status TEXT NOT NULL,
+            audit_error TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"""
     )
     conn.commit()
 
@@ -121,17 +138,18 @@ def approve_execution(
     approved: bool,
     execution_identity: str | None = None,
 ) -> dict[str, str]:
-    """Create a one-use approval bound to artifact, tool and optional runtime identity."""
+    """Create a one-use approval only when its grant audit is durable."""
     if approved is not True:
         raise PermissionError("Separate explicit approval is required for CAD execution")
-    if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight"}:
-        raise ValueError("Only the FreeCAD and Gmsh execution adapters are supported")
+    if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight", "topology_optimization_2d", "topology_optimization_3d_hex8", "calculix"}:
+        raise ValueError("Unsupported governed engineering execution tool")
     record = _validate_artifact_scope(
         artifact_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
     )
     approval_id = "EVA-EXEC-" + uuid.uuid4().hex.upper()
     with _connect() as conn:
         _init(conn)
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """INSERT INTO engineering_execution_approvals
                (approval_id, artifact_data_id, artifact_sha256, tool_id,
@@ -140,14 +158,66 @@ def approve_execution(
             (approval_id, artifact_data_id, record["sha256"], tool_id,
              owner_id, workspace_id, actor_id, execution_identity),
         )
+        conn.execute(
+            """INSERT INTO engineering_execution_approval_audit
+               (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                actor_id, event_action, governance_audit_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+            (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+             actor_id, "cad_execution_approval_granted"),
+        )
         conn.commit()
-    record_governance_event(
-        artifact_data_id, "cad_execution_approval_granted",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"approval_id": approval_id, "tool_id": tool_id,
-                 "artifact_sha256": record["sha256"],
-                 "execution_identity": execution_identity},
-    )
+    try:
+        record_governance_event(
+            artifact_data_id, "cad_execution_approval_granted",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"approval_id": approval_id, "tool_id": tool_id,
+                     "artifact_sha256": record["sha256"],
+                     "execution_identity": execution_identity},
+            idempotency_key=f"{approval_id}:grant",
+        )
+    except Exception as audit_error:
+        try:
+            with _connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """UPDATE engineering_execution_approvals
+                       SET revoked_at=CURRENT_TIMESTAMP
+                       WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+                    (approval_id,),
+                )
+                conn.execute(
+                    """UPDATE engineering_execution_approval_audit
+                       SET governance_audit_status='failed', audit_error=?
+                       WHERE approval_id=? AND event_action='cad_execution_approval_granted'
+                         AND governance_audit_status='pending'""",
+                    (f"{type(audit_error).__name__}: {audit_error}", approval_id),
+                )
+                conn.commit()
+        except Exception as status_error:
+            if hasattr(audit_error, "add_note"):
+                audit_error.add_note(
+                    "Approval grant audit failed. The approval may remain present; "
+                    "manual reconciliation is required before any execution: "
+                    f"{type(status_error).__name__}: {status_error}"
+                )
+        raise
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND event_action='cad_execution_approval_granted'
+                 AND governance_audit_status='pending'""",
+            (approval_id,),
+        )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            raise RuntimeError(
+                "Execution approval grant audit changed during finalization; "
+                "inspect lifecycle state before retrying"
+            )
+        conn.commit()
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
@@ -155,6 +225,153 @@ def approve_execution(
         "tool_id": tool_id,
         "approved_by": actor_id,
         "status": "approved_once",
+    }
+
+
+
+def revoke_execution_approval(
+    approval_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> dict[str, str]:
+    """Revoke an unused approval permanently, retaining fail-closed audit state."""
+    if not isinstance(approval_id, str) or not approval_id.startswith("EVA-EXEC-"):
+        raise ValueError("A valid execution approval ID is required")
+    if any(not isinstance(value, str) or not value.strip()
+           for value in (owner_id, workspace_id, actor_id)):
+        raise ValueError("owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may revoke execution approval")
+
+    with _connect() as conn:
+        _init(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT * FROM engineering_execution_approvals
+               WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+            (approval_id, owner_id, workspace_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            raise KeyError("Execution approval was not found in this owner/workspace scope")
+        if row["approved_by"] != actor_id:
+            conn.rollback()
+            raise PermissionError("Execution approval belongs to a different actor")
+        if row["consumed_at"] is not None:
+            conn.rollback()
+            raise PermissionError("Consumed execution approval cannot be revoked")
+        if row["revoked_at"] is not None:
+            conn.rollback()
+            raise PermissionError("Execution approval is already revoked")
+        grant_audit = conn.execute(
+            """SELECT artifact_data_id, tool_id, owner_id, workspace_id, actor_id,
+                      event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval_id,),
+        ).fetchone()
+        if grant_audit is None or (
+            grant_audit["artifact_data_id"] != row["artifact_data_id"]
+            or grant_audit["tool_id"] != row["tool_id"]
+            or grant_audit["owner_id"] != row["owner_id"]
+            or grant_audit["workspace_id"] != row["workspace_id"]
+            or grant_audit["actor_id"] != row["approved_by"]
+        ):
+            conn.rollback()
+            raise PermissionError("Execution approval grant audit is missing or mismatched")
+        if (
+            grant_audit["event_action"] != "cad_execution_approval_granted"
+            or grant_audit["governance_audit_status"] != "recorded"
+        ):
+            conn.rollback()
+            raise PermissionError(
+                "Execution approval grant audit is not durably recorded; recover audit before revoking"
+            )
+        cursor = conn.execute(
+            """UPDATE engineering_execution_approvals SET revoked_at=CURRENT_TIMESTAMP
+               WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+            (approval_id,),
+        )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            raise PermissionError("Execution approval could not be revoked atomically")
+        conn.execute(
+            """INSERT INTO engineering_execution_approval_audit
+               (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                actor_id, event_action, governance_audit_status, audit_error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL)
+               ON CONFLICT(approval_id) DO UPDATE SET
+                 actor_id=excluded.actor_id,
+                 event_action=excluded.event_action,
+                 governance_audit_status='pending',
+                 audit_error=NULL""",
+            (approval_id, row["artifact_data_id"], row["tool_id"], owner_id,
+             workspace_id, actor_id, "cad_execution_approval_revoked"),
+        )
+        conn.commit()
+
+    try:
+        record_governance_event(
+            row["artifact_data_id"], "cad_execution_approval_revoked",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"approval_id": approval_id, "tool_id": row["tool_id"]},
+            idempotency_key=f"{approval_id}:revoke",
+        )
+    except Exception as audit_error:
+        try:
+            with _connect() as conn:
+                conn.execute(
+                    """UPDATE engineering_execution_approval_audit
+                       SET governance_audit_status='failed', audit_error=?
+                       WHERE approval_id=? AND event_action='cad_execution_approval_revoked'
+                         AND governance_audit_status='pending'""",
+                    (f"{type(audit_error).__name__}: {audit_error}", approval_id),
+                )
+        except Exception as status_error:
+            if hasattr(audit_error, "add_note"):
+                audit_error.add_note(
+                    "Approval remains revoked. Local revoke-audit status update failed; "
+                    "manual reconciliation is required: "
+                    f"{type(status_error).__name__}: {status_error}"
+                )
+        if hasattr(audit_error, "add_note"):
+            audit_error.add_note(
+                "Approval remains revoked and cannot be consumed, despite the governance "
+                "audit failure. Repair audit storage before issuing a new approval."
+            )
+        raise
+
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND event_action='cad_execution_approval_revoked'
+                 AND governance_audit_status='pending'""",
+            (approval_id,),
+        )
+        if cursor.rowcount != 1:
+            current = conn.execute(
+                """SELECT event_action, governance_audit_status
+                   FROM engineering_execution_approval_audit WHERE approval_id=?""",
+                (approval_id,),
+            ).fetchone()
+            if (
+                current is None
+                or current["event_action"] != "cad_execution_approval_revoked"
+                or current["governance_audit_status"] != "recorded"
+            ):
+                conn.rollback()
+                raise RuntimeError(
+                    "Execution approval revoke audit changed during finalization; inspect lifecycle state"
+                )
+        conn.commit()
+    return {
+        "approval_id": approval_id,
+        "artifact_data_id": row["artifact_data_id"],
+        "tool_id": row["tool_id"],
+        "status": "revoked",
     }
 
 
@@ -192,6 +409,29 @@ def consume_execution_approval(
         if row["revoked_at"] is not None or row["consumed_at"] is not None:
             conn.rollback()
             raise PermissionError("Execution approval is revoked or already consumed")
+        grant_audit = conn.execute(
+            """SELECT artifact_data_id, tool_id, owner_id, workspace_id, actor_id,
+                      event_action, governance_audit_status
+               FROM engineering_execution_approval_audit WHERE approval_id=?""",
+            (approval_id,),
+        ).fetchone()
+        if grant_audit is None or (
+            grant_audit["artifact_data_id"] != row["artifact_data_id"]
+            or grant_audit["tool_id"] != row["tool_id"]
+            or grant_audit["owner_id"] != row["owner_id"]
+            or grant_audit["workspace_id"] != row["workspace_id"]
+            or grant_audit["actor_id"] != row["approved_by"]
+        ):
+            conn.rollback()
+            raise PermissionError("Execution approval grant audit is missing or mismatched")
+        if (
+            grant_audit["event_action"] != "cad_execution_approval_granted"
+            or grant_audit["governance_audit_status"] != "recorded"
+        ):
+            conn.rollback()
+            raise PermissionError(
+                "Execution approval grant audit is missing or not durably recorded"
+            )
         if row["artifact_sha256"] != record["sha256"]:
             conn.rollback()
             raise PermissionError("Artifact changed after approval; a new approval is required")
@@ -206,14 +446,76 @@ def consume_execution_approval(
         if cursor.rowcount != 1:
             conn.rollback()
             raise PermissionError("Execution approval was concurrently consumed")
+        conn.execute(
+            """INSERT INTO engineering_execution_approval_audit
+               (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                actor_id, event_action, governance_audit_status, audit_error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL)
+               ON CONFLICT(approval_id) DO UPDATE SET
+                 event_action=excluded.event_action,
+                 governance_audit_status='pending',
+                 audit_error=NULL""",
+            (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+             actor_id, "cad_execution_approval_consumed"),
+        )
         conn.commit()
-    record_governance_event(
-        artifact_data_id, "cad_execution_approval_consumed",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"approval_id": approval_id, "tool_id": tool_id,
-                 "artifact_sha256": record["sha256"],
-                 "execution_identity": execution_identity},
-    )
+    try:
+        record_governance_event(
+            artifact_data_id, "cad_execution_approval_consumed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"approval_id": approval_id, "tool_id": tool_id,
+                     "artifact_sha256": record["sha256"],
+                     "execution_identity": execution_identity},
+            idempotency_key=f"{approval_id}:consume",
+        )
+    except Exception as audit_error:
+        try:
+            with _connect() as conn:
+                conn.execute(
+                    """UPDATE engineering_execution_approval_audit
+                       SET governance_audit_status='failed', audit_error=?
+                       WHERE approval_id=? AND event_action='cad_execution_approval_consumed'
+                         AND governance_audit_status='pending'""",
+                    (f"{type(audit_error).__name__}: {audit_error}", approval_id),
+                )
+        except Exception as status_error:
+            if hasattr(audit_error, "add_note"):
+                audit_error.add_note(
+                    "Approval was consumed and its local audit row was committed; "
+                    "recording the governance-audit failure status also failed: "
+                    f"{type(status_error).__name__}: {status_error}"
+                )
+        if hasattr(audit_error, "add_note"):
+            audit_error.add_note(
+                "Execution approval remains consumed. The solver/CAD process must not "
+                "start; obtain a new explicit approval only after audit storage is repaired."
+            )
+        raise
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND event_action='cad_execution_approval_consumed'
+                 AND governance_audit_status='pending'""",
+            (approval_id,),
+        )
+        if cursor.rowcount != 1:
+            current = conn.execute(
+                """SELECT event_action, governance_audit_status
+                   FROM engineering_execution_approval_audit WHERE approval_id=?""",
+                (approval_id,),
+            ).fetchone()
+            if (
+                current is None
+                or current["event_action"] != "cad_execution_approval_consumed"
+                or current["governance_audit_status"] != "recorded"
+            ):
+                conn.rollback()
+                raise RuntimeError(
+                    "Execution approval consume audit changed during finalization; inspect lifecycle state"
+                )
+        conn.commit()
     return {
         "approval_id": approval_id,
         "artifact_data_id": artifact_data_id,
@@ -509,9 +811,12 @@ def stage_gmsh_job(
         with staged_geo.open("x", encoding="utf-8", newline="\n") as handle:
             handle.write(safe_geo)
         try:
-            staged_step.chmod(0o400)
-            staged_geo.chmod(0o400)
-            input_dir.chmod(0o500)
+            # Docker runs as UID 1000, which may differ from the host CI
+            # runner. The private job root protects the mount; make only the
+            # read-only input mount traversable/readable by the container user.
+            staged_step.chmod(0o444)
+            staged_geo.chmod(0o444)
+            input_dir.chmod(0o555)
             output_dir.chmod(0o700)
             job_root.chmod(0o700)
         except OSError:
@@ -1578,14 +1883,14 @@ def run_freecad_macro(
 
     stdout_path = log_root / "stdout.log"
     stderr_path = log_root / "stderr.log"
-    record_governance_event(
-        macro_data_id, "freecad_execution_started",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"executable_sha256": sha256_file(executable),
-                 "macro_sha256": record["sha256"], "log_directory": str(log_root)},
-    )
     process = None
     try:
+        record_governance_event(
+            macro_data_id, "freecad_execution_started",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"executable_sha256": sha256_file(executable),
+                     "macro_sha256": record["sha256"], "log_directory": str(log_root)},
+        )
         with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
             if sha256_file(execution_macro) != record["sha256"]:
                 raise PermissionError("Staged FreeCAD macro changed immediately before launch")
@@ -1721,11 +2026,18 @@ def run_freecad_macro(
                 process.wait(timeout=5)
             except (subprocess.TimeoutExpired, OSError):
                 pass
-        record_governance_event(
-            macro_data_id, "freecad_execution_failed",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={"error_type": type(exc).__name__, "log_directory": str(log_root)},
-        )
+        try:
+            record_governance_event(
+                macro_data_id, "freecad_execution_failed",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={"error_type": type(exc).__name__, "log_directory": str(log_root)},
+            )
+        except Exception as audit_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(
+                    "FreeCAD execution failure audit could not be recorded: "
+                    f"{type(audit_error).__name__}: {audit_error}"
+                )
         raise
 
 
@@ -1898,49 +2210,161 @@ def run_gmsh_job(
     # Add a host-side container ID file so timeout cleanup can target only this job.
     argv[3:3] = ["--cidfile=" + str(cid_file), "--label=eva.gmsh.job=" + staged_job["job_id"]]
 
+    source_record = get_record(staged_job["source_data_id"])
+    if (
+        source_record is None
+        or source_record.get("owner_id") != owner_id
+        or source_record.get("workspace_id") != workspace_id
+        or source_record.get("sha256") != staged_job["staged_step_sha256"]
+    ):
+        raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+    source_path = Path(source_record["file_path"])
+    if (
+        source_path.is_symlink() or not source_path.is_file()
+        or sha256_file(source_path) != source_record["sha256"]
+    ):
+        raise PermissionError("Governed Gmsh source STEP changed after registration")
+    if not authorize_data_action(
+        staged_job["source_data_id"], actor_id=actor_id,
+        workspace_id=workspace_id, action="execute",
+    ):
+        raise PermissionError("Execute permission is required for the governed Gmsh source STEP")
+
     # Consume approval only after all non-mutating preflight checks have passed.
     consume_execution_approval(
         approval_id, script_data_id, tool_id="gmsh",
         owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
         execution_identity=build_gmsh_execution_identity(staged_job, image_digest),
     )
-    record_governance_event(
-        script_data_id, "gmsh_execution_started",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={"job_id": staged_job["job_id"], "image_digest": image_digest,
-                 "timeout_seconds": timeout_seconds},
-    )
 
     process = None
     try:
-        process = subprocess.Popen(
-            argv, shell=False, cwd=str(job_root),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        record_governance_event(
+            script_data_id, "gmsh_execution_started",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "image_digest": image_digest,
+                     "timeout_seconds": timeout_seconds},
         )
-        try:
-            return_code = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-            if cid_file.is_file() and not cid_file.is_symlink():
-                container_id = cid_file.read_text(encoding="ascii").strip()
-                if re.fullmatch(r"[0-9a-f]{64}", container_id):
-                    cleanup = subprocess.run(
-                        [str(docker), "rm", "--force", container_id],
-                        shell=False, check=False, stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
-                    )
-                    if cleanup.returncode != 0:
-                        raise RuntimeError("Gmsh timed out and Docker container cleanup failed")
+        # The hardened Gmsh container runs as UID/GID 1000. Keep the job
+        # private and grant write access only to its output bind mount.
+        output_dir.chmod(0o777)
+        stdout_path = job_root / "gmsh.stdout.log"
+        stderr_path = job_root / "gmsh.stderr.log"
+        output_limit_hit = threading.Event()
+        capture_errors: list[BaseException] = []
+        with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
+            process = subprocess.Popen(
+                argv, shell=False, cwd=str(job_root),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+            readers = [
+                threading.Thread(
+                    target=_pump_limited_stream,
+                    args=(stream, handle, _MAX_GMSH_GEOMETRY_LOG_BYTES,
+                          output_limit_hit, capture_errors),
+                    daemon=True,
+                )
+                for stream, handle in (
+                    (process.stdout, stdout_handle),
+                    (process.stderr, stderr_handle),
+                )
+            ]
+            for reader in readers:
+                reader.start()
+
+            timed_out = False
+            deadline = time.monotonic() + timeout_seconds
+            while process.poll() is None:
+                if output_limit_hit.is_set() or capture_errors:
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                output_limit_hit.wait(_GMSH_POLL_SECONDS)
+
+            if timed_out or output_limit_hit.is_set() or capture_errors:
+                _stop_runner_process(process)
+
+            join_deadline = time.monotonic() + _GMSH_STREAM_JOIN_SECONDS
+            for reader in readers:
+                reader.join(timeout=max(0.0, join_deadline - time.monotonic()))
+
+            streams_open = any(reader.is_alive() for reader in readers)
+            if timed_out or output_limit_hit.is_set() or capture_errors or streams_open:
+                _stop_runner_process(process)
+                if cid_file.is_file() and not cid_file.is_symlink():
+                    container_id = cid_file.read_text(encoding="ascii").strip()
+                    if re.fullmatch(r"[0-9a-f]{64}", container_id):
+                        cleanup = subprocess.run(
+                            [str(docker), "rm", "--force", container_id],
+                            shell=False, check=False, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
+                        )
+                        if cleanup.returncode != 0:
+                            raise RuntimeError("Gmsh runner stopped and Docker container cleanup failed")
+                    else:
+                        raise RuntimeError("Gmsh runner stopped; Docker returned an invalid container ID")
                 else:
-                    raise RuntimeError("Gmsh timed out; Docker returned an invalid container ID")
-            else:
-                raise RuntimeError("Gmsh timed out before a container ID was recorded; cleanup requires review")
-            raise TimeoutError(f"Gmsh execution exceeded {timeout_seconds} seconds")
+                    raise RuntimeError("Gmsh runner stopped before a container ID was recorded; cleanup requires review")
+                if timed_out:
+                    raise TimeoutError(f"Gmsh execution exceeded {timeout_seconds} seconds")
+                if output_limit_hit.is_set():
+                    raise RuntimeError("Gmsh stdout or stderr exceeded the 10 MiB log limit")
+                if capture_errors:
+                    raise RuntimeError("Gmsh stdout/stderr capture failed") from capture_errors[0]
+                raise RuntimeError("Gmsh stdout/stderr streams did not close after runner exit")
+
+            return_code = process.returncode
+
         if return_code != 0:
-            raise RuntimeError(f"Gmsh Docker runner exited with code {return_code}")
+            stderr_tail = stderr_path.read_bytes()[-4096:].decode("utf-8", errors="replace").strip()
+            diagnostic = f"; stderr tail: {stderr_tail}" if stderr_tail else ""
+            raise RuntimeError(
+                f"Gmsh Docker runner exited with code {return_code}{diagnostic}"
+            )
         validated = validate_gmsh_output(output_dir, staged_job["output_filename"])
+        source_record = get_record(staged_job["source_data_id"])
+        if (
+            source_record is None
+            or source_record.get("owner_id") != owner_id
+            or source_record.get("workspace_id") != workspace_id
+            or source_record.get("sha256") != staged_job["staged_step_sha256"]
+        ):
+            raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+        source_path = Path(source_record["file_path"])
+        if (
+            source_path.is_symlink() or not source_path.is_file()
+            or sha256_file(source_path) != source_record["sha256"]
+        ):
+            raise PermissionError("Governed Gmsh source STEP changed after registration")
+        if not authorize_data_action(
+            staged_job["source_data_id"], actor_id=actor_id,
+            workspace_id=workspace_id, action="execute",
+        ):
+            raise PermissionError("Execute permission is required for the governed Gmsh source STEP")
+        mesh_path = Path(validated["path"])
+        if (
+            mesh_path.is_symlink() or not mesh_path.is_file()
+            or mesh_path.resolve(strict=True).parent != output_dir
+            or sha256_file(mesh_path) != validated["sha256"]
+        ):
+            raise PermissionError("Validated Gmsh mesh changed or escaped its trusted output directory")
+        mesh_record = register_import(
+            mesh_path,
+            source=f"engineering_generated:gmsh_mesh:{staged_job['job_id']}",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            classification=source_record["classification"],
+            project_id=source_record.get("project_id"),
+            component_id=source_record.get("component_id"),
+            content_sha256=validated["sha256"],
+            content_size_bytes=validated["size_bytes"],
+        )
+        if sha256_file(mesh_path) != validated["sha256"]:
+            raise PermissionError("Gmsh mesh changed during Data Governance registration")
+        validated["data_id"] = mesh_record["data_id"]
+        validated["classification"] = source_record["classification"]
         result = {
             "job_id": staged_job["job_id"],
             "status": "completed",
@@ -1953,18 +2377,34 @@ def run_gmsh_job(
             script_data_id, "gmsh_execution_completed",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"job_id": staged_job["job_id"], "mesh_sha256": validated["sha256"],
+                     "mesh_data_id": validated["data_id"],
                      "node_count": validated["node_count"],
                      "element_count": validated["element_count"]},
         )
+        record_governance_event(
+            staged_job["source_data_id"], "gmsh_mesh_registered",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "mesh_data_id": validated["data_id"],
+                     "mesh_sha256": validated["sha256"]},
+        )
         return result
     except Exception as exc:
-        record_governance_event(
-            script_data_id, "gmsh_execution_failed",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
-        )
+        try:
+            record_governance_event(
+                script_data_id, "gmsh_execution_failed",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
+            )
+        except Exception as audit_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(
+                    "Gmsh execution failure audit could not be recorded: "
+                    f"{type(audit_error).__name__}: {audit_error}"
+                )
         raise
-
+    finally:
+        # Re-lock the output bind mount after success or any failure.
+        output_dir.chmod(0o700)
 
 
 _MAX_GMSH_GEOMETRY_LOG_BYTES = 10 * 1024 * 1024
@@ -2185,18 +2625,17 @@ def run_gmsh_geometry_preflight(
         execution_identity=identity,
     )
 
-    record_governance_event(
-        staged_job["source_data_id"], "gmsh_geometry_preflight_started",
-        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-        details={
-            "job_id": staged_job["job_id"],
-            "image_digest": image_digest,
-            "timeout_seconds": timeout_seconds,
-            "container_name": container_name,
-        },
-    )
-
     try:
+        record_governance_event(
+            staged_job["source_data_id"], "gmsh_geometry_preflight_started",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={
+                "job_id": staged_job["job_id"],
+                "image_digest": image_digest,
+                "timeout_seconds": timeout_seconds,
+                "container_name": container_name,
+            },
+        )
         # Re-verify the staged inputs immediately before launch to keep the
         # check-to-use window as small as possible.
         _verify_staged_geometry_inputs(staged_step, staged_geo, staged_job)
@@ -2312,14 +2751,21 @@ def run_gmsh_geometry_preflight(
         )
         return result
     except Exception as exc:
-        record_governance_event(
-            staged_job["source_data_id"], "gmsh_geometry_preflight_failed",
-            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
-            details={
-                "job_id": staged_job["job_id"],
-                "error_type": type(exc).__name__,
-            },
-        )
+        try:
+            record_governance_event(
+                staged_job["source_data_id"], "gmsh_geometry_preflight_failed",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                details={
+                    "job_id": staged_job["job_id"],
+                    "error_type": type(exc).__name__,
+                },
+            )
+        except Exception as audit_error:
+            if hasattr(exc, "add_note"):
+                exc.add_note(
+                    "Gmsh geometry-preflight failure audit could not be recorded: "
+                    f"{type(audit_error).__name__}: {audit_error}"
+                )
         raise
 
 _MAX_GMSH_OUTPUT_BYTES = 512 * 1024 * 1024
@@ -2570,4 +3016,304 @@ def validate_gmsh_output(
         "tetra_quality_below_0_1": sum(value < 0.1 for value in tetra_qualities),
         "quality_assessment": "report_only",
         "status": "validated",
+    }
+
+
+def list_pending_execution_approval_audits(
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> list[dict[str, Any]]:
+    """List unresolved approval audit rows for the authenticated data owner."""
+    if any(not isinstance(value, str) or not value.strip()
+           for value in (owner_id, workspace_id, actor_id)):
+        raise ValueError("owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may inspect execution approval audits")
+    with _connect() as conn:
+        _init(conn)
+        rows = conn.execute(
+            """SELECT p.approval_id, p.artifact_data_id, p.tool_id, p.approved_by AS actor_id,
+                      a.event_action,
+                      CASE WHEN a.approval_id IS NULL THEN 'missing'
+                           WHEN a.artifact_data_id != p.artifact_data_id
+                             OR a.tool_id != p.tool_id
+                             OR a.owner_id != p.owner_id
+                             OR a.workspace_id != p.workspace_id
+                             OR a.actor_id != p.approved_by
+                             THEN 'scope_mismatch'
+                           WHEN (p.consumed_at IS NOT NULL AND p.revoked_at IS NULL
+                                 AND a.event_action != 'cad_execution_approval_consumed')
+                             OR (p.revoked_at IS NOT NULL AND p.consumed_at IS NULL
+                                 AND a.event_action != 'cad_execution_approval_revoked')
+                             OR (p.consumed_at IS NULL AND p.revoked_at IS NULL
+                                 AND a.event_action != 'cad_execution_approval_granted')
+                             OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NOT NULL)
+                             THEN 'lifecycle_mismatch'
+                           WHEN a.governance_audit_status NOT IN ('pending', 'failed', 'recorded')
+                             THEN 'invalid_status'
+                           ELSE a.governance_audit_status END AS governance_audit_status,
+                      a.audit_error, COALESCE(a.created_at, p.approved_at) AS created_at,
+                      p.consumed_at, p.revoked_at
+               FROM engineering_execution_approvals AS p
+               LEFT JOIN engineering_execution_approval_audit AS a
+                 ON a.approval_id = p.approval_id
+               WHERE p.owner_id=? AND p.workspace_id=?
+                 AND (a.approval_id IS NULL
+                      OR a.artifact_data_id != p.artifact_data_id
+                      OR a.tool_id != p.tool_id
+                      OR a.owner_id != p.owner_id
+                      OR a.workspace_id != p.workspace_id
+                      OR a.actor_id != p.approved_by
+                      OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NULL
+                          AND a.event_action != 'cad_execution_approval_consumed')
+                      OR (p.revoked_at IS NOT NULL AND p.consumed_at IS NULL
+                          AND a.event_action != 'cad_execution_approval_revoked')
+                      OR (p.consumed_at IS NULL AND p.revoked_at IS NULL
+                          AND a.event_action != 'cad_execution_approval_granted')
+                      OR (p.consumed_at IS NOT NULL AND p.revoked_at IS NOT NULL)
+                      OR a.governance_audit_status IN ('pending', 'failed')
+                      OR a.governance_audit_status NOT IN ('pending', 'failed', 'recorded'))
+               ORDER BY COALESCE(a.created_at, p.approved_at), p.approval_id""",
+            (owner_id, workspace_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+
+def recover_execution_approval_audit(
+    approval_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> dict[str, str]:
+    """Repair an unresolved lifecycle audit without making a grant usable again."""
+    if not isinstance(approval_id, str) or not approval_id.startswith("EVA-EXEC-"):
+        raise ValueError("A valid execution approval ID is required")
+    if any(not isinstance(value, str) or not value.strip()
+           for value in (owner_id, workspace_id, actor_id)):
+        raise ValueError("owner_id, workspace_id and actor_id are required")
+    if actor_id != owner_id:
+        raise PermissionError("Only the governed data owner may recover execution approval audits")
+
+    with _connect() as conn:
+        _init(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT p.*, a.actor_id AS audit_actor_id, a.event_action,
+                      a.governance_audit_status, a.approval_id AS audit_row_id,
+                      a.artifact_data_id AS audit_artifact_data_id,
+                      a.tool_id AS audit_tool_id, a.owner_id AS audit_owner_id,
+                      a.workspace_id AS audit_workspace_id
+               FROM engineering_execution_approvals AS p
+               LEFT JOIN engineering_execution_approval_audit AS a
+                 ON a.approval_id=p.approval_id
+               WHERE p.approval_id=? AND p.owner_id=? AND p.workspace_id=?""",
+            (approval_id, owner_id, workspace_id),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            raise KeyError("Execution approval audit was not found in this owner/workspace scope")
+        if row["audit_row_id"] is not None and (
+            row["audit_artifact_data_id"] != row["artifact_data_id"]
+            or row["audit_tool_id"] != row["tool_id"]
+            or row["audit_owner_id"] != owner_id
+            or row["audit_workspace_id"] != workspace_id
+            or row["audit_actor_id"] != actor_id
+        ):
+            conn.rollback()
+            raise PermissionError("Execution approval audit scope does not match its approval")
+        if row["approved_by"] != actor_id or (
+            row["audit_actor_id"] is not None and row["audit_actor_id"] != actor_id
+        ):
+            conn.rollback()
+            raise PermissionError("Execution approval audit belongs to a different actor")
+        if row["audit_row_id"] is None:
+            if row["consumed_at"] is not None and row["revoked_at"] is None:
+                missing_action = "cad_execution_approval_consumed"
+            elif row["revoked_at"] is not None and row["consumed_at"] is None:
+                missing_action = "cad_execution_approval_revoked"
+            elif row["consumed_at"] is None and row["revoked_at"] is None:
+                missing_action = "cad_execution_approval_granted"
+            else:
+                conn.rollback()
+                raise PermissionError("Approval has conflicting consumed and revoked lifecycle state")
+            conn.execute(
+                """INSERT INTO engineering_execution_approval_audit
+                   (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                    actor_id, event_action, governance_audit_status, audit_error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'local audit row was missing')""",
+                (approval_id, row["artifact_data_id"], row["tool_id"], owner_id,
+                 workspace_id, actor_id, missing_action),
+            )
+            row = conn.execute(
+                """SELECT p.*, a.actor_id AS audit_actor_id, a.event_action,
+                          a.governance_audit_status, a.approval_id AS audit_row_id
+                   FROM engineering_execution_approvals AS p
+                   JOIN engineering_execution_approval_audit AS a
+                     ON a.approval_id=p.approval_id
+                   WHERE p.approval_id=? AND p.owner_id=? AND p.workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
+        if row["governance_audit_status"] == "recorded":
+            expected_action = (
+                "cad_execution_approval_consumed"
+                if row["consumed_at"] is not None and row["revoked_at"] is None
+                else "cad_execution_approval_revoked"
+                if row["revoked_at"] is not None and row["consumed_at"] is None
+                else "cad_execution_approval_granted"
+                if row["consumed_at"] is None and row["revoked_at"] is None
+                else None
+            )
+            if row["event_action"] != expected_action:
+                conn.rollback()
+                raise PermissionError(
+                    "Recorded approval audit does not match its lifecycle state"
+                )
+            result = {
+                "approval_id": approval_id,
+                "artifact_data_id": row["artifact_data_id"],
+                "tool_id": row["tool_id"],
+                "event_action": row["event_action"],
+                "status": "recorded",
+            }
+            conn.commit()
+            return result
+        if row["governance_audit_status"] not in {"pending", "failed"}:
+            conn.rollback()
+            raise ValueError("Execution approval audit is not pending or failed")
+        action = row["event_action"]
+        if action == "cad_execution_approval_granted":
+            if row["consumed_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Consumed approval cannot have an unresolved grant audit")
+            details = {
+                "approval_id": approval_id,
+                "tool_id": row["tool_id"],
+                "artifact_sha256": row["artifact_sha256"],
+                "execution_identity": row["execution_identity"],
+            }
+            idempotency_key = f"{approval_id}:grant"
+        elif action == "cad_execution_approval_consumed":
+            if row["consumed_at"] is None or row["revoked_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Consumed audit does not match the approval lifecycle state")
+            details = {
+                "approval_id": approval_id,
+                "tool_id": row["tool_id"],
+                "artifact_sha256": row["artifact_sha256"],
+                "execution_identity": row["execution_identity"],
+            }
+            idempotency_key = f"{approval_id}:consume"
+        elif action == "cad_execution_approval_revoked":
+            if row["revoked_at"] is None or row["consumed_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Revoked audit does not match the approval lifecycle state")
+            details = {"approval_id": approval_id, "tool_id": row["tool_id"]}
+            idempotency_key = f"{approval_id}:revoke"
+        else:
+            conn.rollback()
+            raise ValueError("Unsupported execution approval audit action")
+        artifact_data_id = row["artifact_data_id"]
+        tool_id = row["tool_id"]
+        recover_grant = action == "cad_execution_approval_granted"
+        conn.commit()
+
+    # Stable keys make retries safe if a prior event write succeeded but local
+    # finalization failed. A recovered grant is always revoked before it can be
+    # consumed: the original approval call did not complete successfully.
+    record_governance_event(
+        artifact_data_id, action, owner_id=owner_id,
+        workspace_id=workspace_id, actor_id=actor_id,
+        details=details, idempotency_key=idempotency_key,
+    )
+
+    if recover_grant:
+        with _connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute(
+                """SELECT consumed_at, revoked_at FROM engineering_execution_approvals
+                   WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
+            if current is None or current["consumed_at"] is not None:
+                conn.rollback()
+                raise PermissionError("Approval lifecycle changed; grant recovery cannot revoke safely")
+            if current["revoked_at"] is None:
+                revoke_cursor = conn.execute(
+                    """UPDATE engineering_execution_approvals
+                       SET revoked_at=CURRENT_TIMESTAMP
+                       WHERE approval_id=? AND consumed_at IS NULL AND revoked_at IS NULL""",
+                    (approval_id,),
+                )
+                if revoke_cursor.rowcount != 1:
+                    conn.rollback()
+                    raise RuntimeError(
+                        "Approval could not be revoked during grant-audit recovery"
+                    )
+            verified = conn.execute(
+                """SELECT consumed_at, revoked_at
+                   FROM engineering_execution_approvals
+                   WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
+            if (
+                verified is None
+                or verified["consumed_at"] is not None
+                or verified["revoked_at"] is None
+            ):
+                conn.rollback()
+                raise RuntimeError(
+                    "Grant-audit recovery could not verify the approval is revoked"
+                )
+            conn.execute(
+                """INSERT INTO engineering_execution_approval_audit
+                   (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                    actor_id, event_action, governance_audit_status, audit_error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL)
+                   ON CONFLICT(approval_id) DO UPDATE SET
+                     event_action=excluded.event_action,
+                     governance_audit_status='pending',
+                     audit_error=NULL""",
+                (approval_id, artifact_data_id, tool_id, owner_id, workspace_id,
+                 actor_id, "cad_execution_approval_revoked"),
+            )
+            conn.commit()
+        action = "cad_execution_approval_revoked"
+        details = {"approval_id": approval_id, "tool_id": tool_id}
+        idempotency_key = f"{approval_id}:revoke"
+        record_governance_event(
+            artifact_data_id, action, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+            details=details, idempotency_key=idempotency_key,
+        )
+
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """UPDATE engineering_execution_approval_audit
+               SET governance_audit_status='recorded', audit_error=NULL
+               WHERE approval_id=? AND owner_id=? AND workspace_id=?
+                 AND event_action=? AND governance_audit_status IN ('pending', 'failed')""",
+            (approval_id, owner_id, workspace_id, action),
+        )
+        if cursor.rowcount != 1:
+            current = conn.execute(
+                """SELECT governance_audit_status, event_action
+                   FROM engineering_execution_approval_audit
+                   WHERE approval_id=? AND owner_id=? AND workspace_id=?""",
+                (approval_id, owner_id, workspace_id),
+            ).fetchone()
+            if current is None or current["event_action"] != action or current["governance_audit_status"] != "recorded":
+                conn.rollback()
+                raise RuntimeError("Approval audit changed during recovery; inspect pending audit state")
+        conn.commit()
+    return {
+        "approval_id": approval_id,
+        "artifact_data_id": artifact_data_id,
+        "tool_id": tool_id,
+        "event_action": action,
+        "status": "recorded",
     }

@@ -124,9 +124,20 @@ def _initialize(conn: sqlite3.Connection) -> None:
             action TEXT NOT NULL,
             actor_id TEXT NOT NULL,
             details_json TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            idempotency_key TEXT
         );
         """
+    )
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(data_item_audit)").fetchall()
+    }
+    if "idempotency_key" not in columns:
+        conn.execute("ALTER TABLE data_item_audit ADD COLUMN idempotency_key TEXT")
+    conn.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_data_item_audit_idempotency
+           ON data_item_audit(idempotency_key)
+           WHERE idempotency_key IS NOT NULL"""
     )
 
 
@@ -167,9 +178,11 @@ def register_import(
     content_sha256: Optional[str] = None,
     content_size_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Register a local file, optionally using bytes already verified by the caller."""
+    """Register a local file after verifying any caller-supplied content metadata."""
     path = Path(file_path).expanduser()
-    if content_sha256 is None or content_size_bytes is None:
+    if (content_sha256 is None) != (content_size_bytes is None):
+        raise ValueError("content_sha256 and content_size_bytes must be provided together")
+    if content_sha256 is None and content_size_bytes is None:
         path = path.resolve(strict=True)
         if not path.is_file():
             raise ValueError("file_path must point to a regular file")
@@ -195,8 +208,30 @@ def register_import(
             or content_size_bytes < 0
         ):
             raise ValueError("content_size_bytes must be a non-negative integer")
-        digest = content_sha256.lower()
-        size = content_size_bytes
+        expected_digest = content_sha256.lower()
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(str(path), flags)
+        except OSError as exc:
+            raise ValueError("file_path must point to an existing regular non-symlink file") from exc
+        try:
+            opened_info = os.fstat(descriptor)
+            if not stat.S_ISREG(opened_info.st_mode):
+                raise ValueError("file_path must point to a regular file, not a link")
+            actual_digest = hashlib.sha256()
+            actual_size = 0
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    actual_digest.update(chunk)
+                    actual_size += len(chunk)
+            if actual_digest.hexdigest() != expected_digest or actual_size != content_size_bytes:
+                raise ValueError(
+                    "Supplied content SHA-256 or size does not match the current file bytes"
+                )
+            digest = actual_digest.hexdigest()
+            size = actual_size
+        finally:
+            os.close(descriptor)
 
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported classification: {classification}")
@@ -560,11 +595,19 @@ def record_governance_event(
     workspace_id: str,
     actor_id: str,
     details: Optional[dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
 ) -> None:
-    """Append an audit event only when the Data ID belongs to the caller scope."""
+    """Append a scoped audit event, optionally enforcing an idempotent event key."""
     if not all(isinstance(value, str) and value.strip() for value in
                (data_id, action, owner_id, workspace_id, actor_id)):
         raise ValueError("data_id, action, owner_id, workspace_id and actor_id are required")
+    if idempotency_key is not None and (
+        not isinstance(idempotency_key, str) or not idempotency_key.strip()
+        or len(idempotency_key) > 255
+    ):
+        raise ValueError("idempotency_key must contain 1 to 255 non-whitespace characters")
+    event_details = details or {}
+    details_json = json.dumps(event_details, sort_keys=True)
     with _connect() as conn:
         exists = conn.execute(
             """SELECT 1 FROM data_items
@@ -573,7 +616,29 @@ def record_governance_event(
         ).fetchone()
         if exists is None:
             raise KeyError(f"Unknown governed Data ID: {data_id}")
-        _audit(conn, data_id, action, actor_id, details or {})
+        if idempotency_key is None:
+            _audit(conn, data_id, action, actor_id, event_details)
+            return
+        conn.execute(
+            """INSERT INTO data_item_audit
+               (data_id, action, actor_id, details_json, created_at, idempotency_key)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL
+               DO NOTHING""",
+            (data_id, action, actor_id, details_json, _now(), idempotency_key),
+        )
+        existing = conn.execute(
+            """SELECT data_id, action, actor_id, details_json
+               FROM data_item_audit WHERE idempotency_key=?""",
+            (idempotency_key,),
+        ).fetchone()
+        if existing is None or (
+            existing["data_id"] != data_id
+            or existing["action"] != action
+            or existing["actor_id"] != actor_id
+            or existing["details_json"] != details_json
+        ):
+            raise ValueError("idempotency_key is already bound to a different governance event")
 
 
 def record_reconciliation_event(

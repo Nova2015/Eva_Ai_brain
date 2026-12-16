@@ -1,0 +1,11 @@
+[submodule "diagram-design"]
+	path = diagram-design
+	url = https://github.com/cathrynlavery/diagram-design.git
+
+[submodule "VoxCPM"]
+	path = external/VoxCPM
+	url = https://github.com/OpenBMB/VoxCPM.git
+
+[submodule "llama.cpp-omni"]
+	path = external/llama.cpp-omni
+	url = https://github.com/tc-mb/llama.cpp-omni.git

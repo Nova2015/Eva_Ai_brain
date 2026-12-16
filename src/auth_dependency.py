@@ -15,6 +15,7 @@ from jose import JWTError, jwt
 
 ALGORITHM = "HS256"
 bearer_scheme = HTTPBearer(auto_error=False)
+AUTH_CHALLENGE_HEADERS = {"WWW-Authenticate": "Bearer"}
 
 
 def _require_secret() -> str:
@@ -40,13 +41,13 @@ def get_user_id(
 ) -> str:
     """Return the verified JWT subject or reject the request with HTTP 401."""
     if credentials is None:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+        raise HTTPException(status_code=401, detail="Not authenticated", headers=AUTH_CHALLENGE_HEADERS,)
 
     token = credentials.credentials
     if token.startswith(("offline_", "apple_demo_", "google_", "demo_")):
         if _demo_auth_enabled():
             return "demo_user"
-        raise HTTPException(status_code=401, detail="Demo authentication disabled")
+        raise HTTPException(status_code=401, detail="Demo authentication disabled", headers=AUTH_CHALLENGE_HEADERS,)
 
     try:
         payload = jwt.decode(token, _require_secret(), algorithms=[ALGORITHM])
@@ -54,14 +55,19 @@ def get_user_id(
         raise
     except JWTError as exc:
         raise HTTPException(
-            status_code=401, detail="Invalid or expired token"
+            status_code=401, detail="Invalid or expired token", headers=AUTH_CHALLENGE_HEADERS,
         ) from exc
 
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=401, detail="Invalid token payload")
+        raise HTTPException(status_code=401, detail="Invalid token payload", headers=AUTH_CHALLENGE_HEADERS,)
+
     # JWTGuard.generate_token() historically issues the user_id claim;
     # accept it alongside the standard JWT subject claim.
     user_id = payload.get("user_id") or payload.get("sub")
     if not isinstance(user_id, str) or not user_id.strip():
-        raise HTTPException(status_code=401, detail="Invalid token payload")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid token payload",
+            headers=AUTH_CHALLENGE_HEADERS,
+        )
     return user_id

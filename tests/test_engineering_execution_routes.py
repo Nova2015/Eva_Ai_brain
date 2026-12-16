@@ -138,3 +138,62 @@ def test_gmsh_execute_route_resolves_manifest_and_calls_governed_runner(monkeypa
     assert result["machine_started"] is False
     assert calls["approval_id"] == "EVA-EXEC-ONE"
     assert calls["timeout_seconds"] == 120
+
+
+
+def test_execution_approval_revoke_route_requires_authentication_and_revokes(
+    monkeypatch,
+):
+    calls = {}
+
+    def revoke(approval_id, **kwargs):
+        calls["approval_id"] = approval_id
+        calls.update(kwargs)
+        return {"approval_id": approval_id, "status": "revoked"}
+
+    monkeypatch.setattr(routes.execution_policy, "revoke_execution_approval", revoke)
+    request = routes.ExecutionApprovalRevokeRequest(workspace_id="cad")
+
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_revoke_execution_approval(
+            "EVA-EXEC-ONE", request, user_id="anonymous"
+        )
+    assert error.value.status_code == 401
+    assert calls == {}
+
+    result = routes.engineering_revoke_execution_approval(
+        "EVA-EXEC-ONE", request, user_id="owner-1"
+    )
+    assert result == {
+        "ok": True,
+        "approval": {"approval_id": "EVA-EXEC-ONE", "status": "revoked"},
+    }
+    assert calls == {
+        "approval_id": "EVA-EXEC-ONE",
+        "owner_id": "owner-1",
+        "workspace_id": "cad",
+        "actor_id": "owner-1",
+    }
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_status"),
+    [
+        (KeyError("missing"), 404),
+        (PermissionError("forbidden"), 403),
+        (ValueError("invalid"), 400),
+    ],
+)
+def test_execution_approval_revoke_route_maps_policy_errors(
+    monkeypatch, failure, expected_status
+):
+    def revoke(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(routes.execution_policy, "revoke_execution_approval", revoke)
+    request = routes.ExecutionApprovalRevokeRequest(workspace_id="cad")
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_revoke_execution_approval(
+            "EVA-EXEC-ONE", request, user_id="owner-1"
+        )
+    assert error.value.status_code == expected_status

@@ -51,6 +51,7 @@ def _require_actor(actor_id: str) -> None:
 _SAFE_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _JOB_ID = re.compile(r"^EVA-JOB-[A-F0-9]{32}$")
+_WORKFLOW_RUN_ID = re.compile(r"^EVA-WORKFLOW-[A-F0-9]{32}$")
 _MAX_MANIFEST_BYTES = 64 * 1024
 
 
@@ -285,7 +286,13 @@ def create_job(
     except (TypeError, ValueError) as exc:
         raise ValueError("input_manifest must be JSON serializable") from exc
 
-    tool = tool_registry.resolve_tool(tool_id)
+    # CalculiX is executed inside its pinned Docker image; the host does not
+    # need a separately installed ccx binary.
+    runtime_tool_id = (
+        "docker" if tool_id == "calculix" and job_type in {"fea_solve", "analysis"}
+        else tool_id
+    )
+    tool = tool_registry.resolve_tool(runtime_tool_id)
     if tool["machine_start_allowed"]:
         raise PermissionError("Tool is not permitted to start a machine")
     material_id = input_manifest.get("material_id")
@@ -435,18 +442,10 @@ def fail_job(
     return get_job(job_id, owner_id=owner_id, workspace_id=workspace_id)  # type: ignore[return-value]
 
 
-def resolve_job_artifact_dir(
-    job_id: str, *, owner_id: str, workspace_id: str
-) -> Path:
-    """Resolve the trusted runner output folder for an owned job.
-
-    Layout: EVA_ENGINEERING_ARTIFACT_ROOT/<job_id>. The root is configured by
-    the server operator; clients cannot submit filesystem paths.
-    """
+def _resolve_configured_artifact_dir(job_id: str) -> Path:
+    """Resolve a job folder under the server-configured artifact root without DB access."""
     if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
         raise ValueError("invalid engineering job ID")
-    if get_job(job_id, owner_id=owner_id, workspace_id=workspace_id) is None:
-        raise KeyError(f"Engineering job not found: {job_id}")
     configured_root = os.getenv("EVA_ENGINEERING_ARTIFACT_ROOT", "").strip()
     if not configured_root:
         raise ValueError("EVA_ENGINEERING_ARTIFACT_ROOT is not configured")
@@ -466,6 +465,21 @@ def resolve_job_artifact_dir(
     if resolved.parent != root:
         raise PermissionError("Job artifact directory escapes the configured root")
     return resolved
+
+
+def resolve_job_artifact_dir(
+    job_id: str, *, owner_id: str, workspace_id: str
+) -> Path:
+    """Resolve the trusted runner output folder for an owned job.
+
+    Layout: EVA_ENGINEERING_ARTIFACT_ROOT/<job_id>. The root is configured by
+    the server operator; clients cannot submit filesystem paths.
+    """
+    if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
+        raise ValueError("invalid engineering job ID")
+    if get_job(job_id, owner_id=owner_id, workspace_id=workspace_id) is None:
+        raise KeyError(f"Engineering job not found: {job_id}")
+    return _resolve_configured_artifact_dir(job_id)
 
 
 def get_job(
@@ -498,6 +512,26 @@ def list_jobs(
                    ORDER BY created_at DESC""",
                 (owner_id, workspace_id),
             ).fetchall()
+    return [_job_dict(row) for row in rows]  # type: ignore[list-item]
+
+
+def list_workflow_jobs(
+    workflow_run_id: str, *, owner_id: str, workspace_id: str
+) -> list[dict[str, Any]]:
+    """List only jobs belonging to one workflow run in the authenticated scope."""
+    if not isinstance(workflow_run_id, str) or not _WORKFLOW_RUN_ID.fullmatch(workflow_run_id):
+        raise ValueError("invalid workflow run ID")
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("owner_id is required")
+    if not isinstance(workspace_id, str) or not workspace_id.strip():
+        raise ValueError("workspace_id is required")
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT * FROM engineering_jobs
+               WHERE workflow_id=? AND owner_id=? AND workspace_id=?
+               ORDER BY created_at, step_id""",
+            (workflow_run_id, owner_id, workspace_id),
+        ).fetchall()
     return [_job_dict(row) for row in rows]  # type: ignore[list-item]
 
 

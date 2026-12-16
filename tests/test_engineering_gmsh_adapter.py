@@ -108,6 +108,124 @@ def test_gmsh_mesh_script_api_is_authenticated_and_never_runs_gmsh(tmp_path, mon
 
 
 
+
+def test_gmsh_http_api_stages_approves_executes_and_rejects_replay(
+    tmp_path, monkeypatch,
+):
+    import io
+    import json
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.engineering import execution_policy, routes, tool_registry
+
+    _, record = _register_step(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_ENGINEERING_OUTPUT_DIR", str(tmp_path / "engineering-output"))
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[routes.get_user_id] = lambda: "owner-1"
+    client = TestClient(app)
+
+    script_response = client.post(
+        "/engineering/mesh/gmsh/script",
+        json={
+            "data_id": record["data_id"], "workspace_id": "cad",
+            "mesh_size_min_mm": 0.5, "mesh_size_max_mm": 2.0,
+            "approved": True,
+        },
+    )
+    assert script_response.status_code == 200, script_response.text
+    script = script_response.json()["mesh_script"]
+    assert script_response.json()["mesh_generation_performed"] is False
+
+    stage_response = client.post(
+        "/engineering/mesh/gmsh/stage",
+        json={
+            "script_data_id": script["script_data_id"],
+            "source_data_id": record["data_id"], "workspace_id": "cad",
+        },
+    )
+    assert stage_response.status_code == 200, stage_response.text
+    staged = stage_response.json()["staged_job"]
+    assert stage_response.json()["execution_performed"] is False
+
+    image = "registry.example/eva-gmsh@sha256:" + "d" * 64
+    approval_response = client.post(
+        "/engineering/mesh/gmsh/approve",
+        json={
+            "job_id": staged["job_id"],
+            "script_data_id": script["script_data_id"],
+            "source_data_id": record["data_id"],
+            "workspace_id": "cad", "image_digest": image, "approved": True,
+        },
+    )
+    assert approval_response.status_code == 200, approval_response.text
+    approval = approval_response.json()["approval"]
+    assert approval_response.json()["execution_performed"] is False
+
+    docker = tmp_path / "docker"
+    docker.write_text("docker cli placeholder", encoding="utf-8")
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id, **kwargs: {"tool_id": tool_id, "executable_path": str(docker.resolve())},
+    )
+    monkeypatch.setattr(
+        execution_policy.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=(image if args[0][-1] == "{{.Id}}" else json.dumps([image])),
+            stderr="",
+        ),
+    )
+    mesh_text = (
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n"
+        "$Nodes\n4\n1 0 0 0\n2 1 0 0\n3 0 1 0\n4 0 0 1\n$EndNodes\n"
+        "$Elements\n1\n1 4 2 0 1 1 2 3 4\n$EndElements\n"
+    )
+    launches = []
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            launches.append(argv)
+            self.stdout = io.BytesIO(b"gmsh stdout")
+            self.stderr = io.BytesIO(b"")
+            self.returncode = 0
+            cid = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
+            cid.write_text("e" * 64, encoding="ascii")
+            output_dir = Path(staged["output_directory"])
+            (output_dir / "mesh.msh").write_text(mesh_text, encoding="ascii")
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr(execution_policy.subprocess, "Popen", FakeProcess)
+    payload = {
+        "job_id": staged["job_id"],
+        "script_data_id": script["script_data_id"],
+        "source_data_id": record["data_id"],
+        "workspace_id": "cad", "image_digest": image,
+        "approval_id": approval["approval_id"], "timeout_seconds": 30,
+    }
+    first = client.post("/engineering/mesh/gmsh/execute", json=payload)
+    assert first.status_code == 200, first.text
+    assert first.json()["result"]["status"] == "completed"
+    assert first.json()["result"]["mesh_generation_performed"] is True
+    assert first.json()["machine_started"] is False
+    assert len(launches) == 1
+
+    import shutil
+    shutil.rmtree(staged["output_directory"])
+    Path(staged["output_directory"]).mkdir(mode=0o700)
+    (Path(staged["job_directory"]) / "container.cid").unlink(missing_ok=True)
+
+    replay = client.post("/engineering/mesh/gmsh/execute", json=payload)
+    assert replay.status_code == 403, replay.text
+    assert len(launches) == 1
+
 def test_gmsh_api_rejects_boolean_mesh_sizes_and_coerced_approval_values():
     from pydantic import ValidationError
     from src.engineering import routes
