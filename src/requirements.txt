@@ -8,6 +8,7 @@ python-dotenv
 httpx
 pandas
 numpy
+scipy
 xgboost>=2.0
 Pillow
 gtts
@@ -41,3 +42,7 @@ sentence-transformers
 PyMuPDF
 pytesseract
 scikit-learn
+
+# OpenHands agent runtime (Python 3.12+ only; skipped on Python 3.11)
+openhands-sdk==1.72.0; python_version >= "3.12"
+openhands-tools==1.72.0; python_version >= "3.12"
