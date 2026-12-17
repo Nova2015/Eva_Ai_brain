@@ -457,6 +457,7 @@ def test_real_calculix_docker_execution_end_to_end(governed_deck):
     assert calculix_execution.execution_policy._IMAGE_ID.fullmatch(image_id)
     docker_path = shutil.which("docker")
     assert docker_path, "Docker CLI must be available for the real CalculiX E2E test"
+    docker_path = os.path.realpath(docker_path)
 
     tool_registry.list_tools()
     tool_registry.validate_tool_installation(

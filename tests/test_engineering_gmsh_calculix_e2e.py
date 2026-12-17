@@ -31,6 +31,7 @@ def test_real_governed_step_to_gmsh_to_calculix_end_to_end(tmp_path, monkeypatch
 
     docker_path = shutil.which("docker")
     assert docker_path, "Docker CLI must be available for the real engineering E2E test"
+    docker_path = os.path.realpath(docker_path)
 
     monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
     monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
