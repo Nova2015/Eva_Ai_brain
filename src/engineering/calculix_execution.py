@@ -702,23 +702,43 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
     }
 
 
-def _validate_calculix_solver_log(log_path: Path) -> dict[str, Any]:
+def _validate_calculix_solver_log(log_path: Path, *, return_code: int = 0) -> dict[str, Any]:
+    """Validate solver termination and expose non-fatal diagnostics."""
     if log_path.is_symlink() or not log_path.is_file():
         raise PermissionError("CalculiX solver log must be a regular non-symlink file")
     size = log_path.stat().st_size
     if size <= 0 or size > _MAX_SOLVER_LOG_BYTES:
         raise ValueError("CalculiX solver log is empty or exceeds the 10 MiB limit")
+    if isinstance(return_code, bool) or not isinstance(return_code, int) or return_code != 0:
+        raise ValueError("CalculiX solver process did not exit successfully")
     content = log_path.read_text(encoding="utf-8", errors="replace")
-    if "job finished" not in content.casefold():
+    folded = content.casefold()
+    if "job finished" not in folded:
         raise ValueError("CalculiX stdout does not contain the successful Job finished marker")
-    if re.search(r"\*+\s*(?:error|fatal)", content, re.IGNORECASE):
+    if re.search(r"\*+\s*(?:error|fatal)|\b(?:fatal error|solver error)\b", content, re.IGNORECASE):
         raise ValueError("CalculiX stdout contains a fatal solver error")
+    incomplete_markers = (
+        "analysis has not been completed", "analysis was not completed",
+        "too many increments", "no convergence", "nonconvergence", "failed to converge",
+    )
+    if any(marker in folded for marker in incomplete_markers):
+        raise ValueError("CalculiX solver log reports an incomplete or unconverged analysis")
     if _NONFINITE_OUTPUT.search(content):
         raise ValueError("CalculiX stdout contains non-finite numerical values")
+    warning_lines = [
+        line.strip()[:500] for line in content.splitlines()
+        if re.search(r"\bwarning\b", line, re.IGNORECASE)
+    ]
     return {
         "name": "solver.log", "path": str(log_path.resolve(strict=True)),
         "size_bytes": size, "sha256": sha256_file(log_path),
         "completion_marker": "Job finished",
+        "process_return_code": return_code,
+        "solver_status": "completed_with_warnings" if warning_lines else "completed",
+        "warning_count": len(warning_lines),
+        "warnings": warning_lines[:50],
+        "warnings_truncated": len(warning_lines) > 50,
+        "convergence_claim": "not_established_by_stdout",
     }
 
 
@@ -916,7 +936,7 @@ def run_calculix_job(
         output_dir.chmod(0o700)
         if return_code != 0:
             raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
-        solver_log = _validate_calculix_solver_log(log_path)
+        solver_log = _validate_calculix_solver_log(log_path, return_code=return_code)
         validated = _validate_calculix_outputs(output_dir, record["sha256"])
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
