@@ -1533,11 +1533,11 @@ def test_calculix_api_execute_consumes_approval_and_rejects_replay(
 
 def _write_modal_outputs(output_dir):
     (output_dir / "model.dat").write_text(
-        " CalculiX modal report\\n"
-        " E I G E N V A L U E O U T P U T\\n"
-        " header 1\\nheader 2\\nheader 3\\nheader 4\\nheader 5\\n"
-        " 1 1.0E+04 1.0E+02 1.5915E+01 0.0E+00\\n"
-        " 2 4.0E+04 2.0E+02 3.1831E+01 0.0E+00\\n\\n",
+        " CalculiX modal report\n"
+        " E I G E N V A L U E O U T P U T\n"
+        " header 1\nheader 2\nheader 3\nheader 4\nheader 5\n"
+        " 1 1.0E+04 1.0E+02 1.5915E+01 0.0E+00\n"
+        " 2 4.0E+04 2.0E+02 3.1831E+01 0.0E+00\n\n",
         encoding="ascii",
     )
     def block(scale):
@@ -1548,9 +1548,9 @@ def _write_modal_outputs(output_dir):
                 f" -1{node_id:10d}{0.0:12.5E}{scale * node_id:12.5E}{0.0:12.5E}"
             )
         lines.append(" -3")
-        return "\\n".join(lines) + "\\n"
+        return "\n".join(lines) + "\n"
     (output_dir / "model.frd").write_text(
-        "    1C\\n" + block(0.01) + block(0.02) + "9999\\n", encoding="ascii"
+        "    1C\n" + block(0.01) + block(0.02) + "9999\n", encoding="ascii"
     )
     (output_dir / "model.eig").write_bytes(b"CalculiX binary eigenmode storage")
 
@@ -1558,7 +1558,7 @@ def _write_modal_outputs(output_dir):
 def test_calculix_modal_output_validator_parses_dat_frd_and_eig_without_sta(tmp_path):
     output = tmp_path / "modal-output"
     output.mkdir()
-    deck_text = "*HEADING\\nmodal fixture\\n"
+    deck_text = "*HEADING\nmodal fixture\n"
     (output / "model.inp").write_text(deck_text, encoding="ascii")
     digest = hashlib.sha256(deck_text.encode("ascii")).hexdigest()
     _write_modal_outputs(output)
@@ -1579,7 +1579,7 @@ def test_calculix_modal_output_validator_parses_dat_frd_and_eig_without_sta(tmp_
 def test_calculix_modal_output_validator_requires_eig_storage_file(tmp_path):
     output = tmp_path / "modal-output"
     output.mkdir()
-    deck_text = "*HEADING\\nmodal fixture\\n"
+    deck_text = "*HEADING\nmodal fixture\n"
     (output / "model.inp").write_text(deck_text, encoding="ascii")
     digest = hashlib.sha256(deck_text.encode("ascii")).hexdigest()
     _write_modal_outputs(output)
