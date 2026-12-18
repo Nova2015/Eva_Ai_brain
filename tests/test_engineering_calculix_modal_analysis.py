@@ -169,3 +169,80 @@ def test_parse_calculix_modal_shapes_rejects_duplicate_node_ids(tmp_path):
 def test_parse_calculix_modal_shapes_rejects_missing_or_symlink_file(tmp_path):
     with pytest.raises(ValueError, match="missing or not a regular file"):
         modal.parse_calculix_modal_shapes(tmp_path / "missing.frd", requested_modes=1)
+
+
+def _modal_result_fixtures():
+    frequencies = {
+        "status": "parsed",
+        "modes": [
+            {
+                "mode_number": 1, "eigenvalue": 0.0,
+                "angular_frequency_rad_per_time": 0.0,
+                "frequency_cycles_per_time": 0.0,
+                "imaginary_frequency_rad_per_time": 0.0,
+            },
+            {
+                "mode_number": 2, "eigenvalue": 40000.0,
+                "angular_frequency_rad_per_time": 200.0,
+                "frequency_cycles_per_time": 200.0 / (2.0 * 3.141592653589793),
+                "imaginary_frequency_rad_per_time": 0.0,
+            },
+        ],
+    }
+    shapes = {
+        "status": "parsed",
+        "modes": [
+            {
+                "mode_number": 1, "node_count": 2,
+                "maximum_displacement_magnitude": 1.0,
+                "maximum_displacement_node_id": 2,
+                "nodal_displacements": [
+                    {"node_id": 1, "d1": 0.0, "d2": 0.0, "d3": 0.0},
+                    {"node_id": 2, "d1": 1.0, "d2": 0.0, "d3": 0.0},
+                ],
+            },
+            {
+                "mode_number": 2, "node_count": 2,
+                "maximum_displacement_magnitude": 2.0,
+                "maximum_displacement_node_id": 1,
+                "nodal_displacements": [
+                    {"node_id": 1, "d1": 0.0, "d2": 2.0, "d3": 0.0},
+                    {"node_id": 2, "d1": 0.0, "d2": 1.0, "d3": 0.0},
+                ],
+            },
+        ],
+    }
+    return frequencies, shapes
+
+
+def test_modal_result_validator_checks_frequency_shape_consistency_and_expected_rigid_modes():
+    frequencies, shapes = _modal_result_fixtures()
+    result = modal.validate_calculix_modal_results(
+        frequencies, shapes, expected_rigid_body_modes=1, expected_node_count=2,
+    )
+    assert result["status"] == "validated_screening"
+    assert result["rigid_body_modes"] == [1]
+    assert result["mode_count"] == result["mode_shape_count"] == 2
+    assert result["issues"] == []
+    assert result["engineering_result_validation"] == "screening_not_certified"
+
+
+def test_modal_result_validator_flags_rigid_body_count_and_frequency_consistency():
+    frequencies, shapes = _modal_result_fixtures()
+    frequencies["modes"][1]["frequency_cycles_per_time"] *= 1.2
+    result = modal.validate_calculix_modal_results(
+        frequencies, shapes, expected_rigid_body_modes=0,
+    )
+    assert result["status"] == "validation_failed"
+    assert "rigid_body_mode_count_mismatch" in result["issues"]
+    assert "angular_frequency_consistency_failed:2" in result["issues"]
+
+
+def test_modal_result_validator_flags_mode_shape_magnitude_and_mode_count_mismatch():
+    frequencies, shapes = _modal_result_fixtures()
+    shapes["modes"][1]["maximum_displacement_magnitude"] = 99.0
+    shapes["modes"].pop()
+    result = modal.validate_calculix_modal_results(frequencies, shapes)
+    assert result["status"] == "validation_failed"
+    assert "frequency_and_mode_shape_counts_do_not_match" in result["issues"]
+    assert "mode_shape_maximum_magnitude_mismatch:1" not in result["issues"]
