@@ -63,7 +63,7 @@ def test_modal_deck_uses_approved_density_and_frequency_step(tmp_path, monkeypat
     assert manifest["engineering_approval"] == "not_granted"
     assert manifest["density_tonne_per_mm3"] == pytest.approx(7.85e-9)
     assert "*DENSITY\n7.85e-09" in deck
-    assert "*FREQUENCY\n6" in deck
+    assert "*FREQUENCY, STORAGE=YES\n6" in deck
     assert "*BOUNDARY" in deck
     assert "*NODE FILE\nU" in deck
     assert "*STATIC" not in deck
