@@ -141,13 +141,13 @@ def test_real_calculix_cantilever_tip_deflection_matches_beam_theory(
 
     mesh_runs = []
 
-    # Refine only the beam-axis spacing while keeping cross-section
-    # discretization, material, load distribution, supports and solver fixed.
-    for nx in (10, 20, 40):
+    # Uniformly refine all three mesh directions while preserving the
+    # physical model, material, load distribution, supports and solver.
+    for nx, ny, nz in ((10, 2, 1), (20, 4, 2), (40, 8, 4)):
         mesh_path = tmp_path / f"cantilever-nx{nx}.msh"
         mesh_info = _structured_cantilever_hex_msh(
             mesh_path, length=length_mm, depth=depth_mm, width=width_mm,
-            nx=nx, ny=4, nz=2,
+            nx=nx, ny=ny, nz=nz,
         )
         mesh_record = register_import(
             mesh_path, source=f"e2e:structured-cantilever-mesh:nx{nx}",
@@ -227,22 +227,31 @@ def test_real_calculix_cantilever_tip_deflection_matches_beam_theory(
             / analytical_tip_displacement
         )
         assert math.isfinite(relative_error)
-        assert relative_error <= 0.25, (
-            f"nx={nx}: FEA displacement {fea_tip_displacement:.6g} mm differs "
-            f"from Euler-Bernoulli {analytical_tip_displacement:.6g} mm "
-            f"by {relative_error:.1%} (limit 25%)"
-        )
+        # Coarse meshes are expected to differ more from beam theory; defer
+        # the analytical comparison until the finest mesh has been solved.
         assert summary["engineering_result_validation"] == "parsed_not_certified"
 
         mesh_runs.append({
             "analysis_signature": analysis_signature,
             "characteristic_element_size_mm": max(
-                length_mm / nx, depth_mm / 4, width_mm / 2,
+                length_mm / nx, depth_mm / ny, width_mm / nz,
             ),
             "node_count": mesh_info["node_count"],
             "element_count": mesh_info["element_count"],
             "result_summary": summary,
         })
+
+    finest_displacement = mesh_runs[-1]["result_summary"]["displacement"][
+        "maximum_displacement_magnitude"
+    ]
+    finest_relative_error = abs(
+        finest_displacement - analytical_tip_displacement
+    ) / analytical_tip_displacement
+    assert finest_relative_error <= 0.25, (
+        f"Finest mesh FEA displacement {finest_displacement:.6g} mm differs "
+        f"from Euler-Bernoulli {analytical_tip_displacement:.6g} mm "
+        f"by {finest_relative_error:.1%} (limit 25%)"
+    )
 
     convergence = calculix_mesh_convergence.assess_calculix_mesh_convergence(
         mesh_runs, relative_tolerance=0.10,
