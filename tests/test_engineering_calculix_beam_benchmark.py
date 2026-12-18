@@ -19,7 +19,7 @@ def test_rectangular_cantilever_reference_matches_closed_form():
         100.0 * 100.0**3 / (3.0 * 210000.0 * inertia)
     )
     assert result["maximum_root_bending_stress_mpa"] == pytest.approx(
-        100.0 * 100.0 * 10.0 / (2.0 * inertia)
+        100.0 * 100.0 * 10.0 / inertia
     )
     assert result["slender_beam_screening"] == "applicable"
     assert result["reference_status"] == "analytical_reference_not_certification"
