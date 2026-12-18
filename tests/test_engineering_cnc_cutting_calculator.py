@@ -42,6 +42,7 @@ def test_drilling_calculates_feed_and_removed_volume():
         "feed_per_rev_mm_rev": 0.2,
         "specific_cutting_force_n_mm2": 1500,
         "cutting_data_source": "supplier-catalog:drill",
+        "machine_efficiency": 0.8,
     })
     rpm = 1000 * 60 / (math.pi * 10)
     assert result["results"]["spindle_speed_rpm"] == pytest.approx(rpm)
@@ -60,6 +61,7 @@ def test_turning_calculates_feed_and_mrr():
         "depth_of_cut_mm": 1.5,
         "specific_cutting_force_n_mm2": 1900,
         "cutting_data_source": "approved-process-sheet:turning",
+        "machine_efficiency": 0.8,
     })
     rpm = 1000 * 120 / (math.pi * 40)
     assert result["results"]["feed_rate_mm_min"] == pytest.approx(rpm * 0.25)
@@ -98,3 +100,8 @@ def test_cutting_data_source_is_mandatory():
 def test_unsupported_operation_is_rejected():
     with pytest.raises(ValueError, match="operation"):
         calculate_cnc_cutting_parameters(_milling_inputs(operation="grinding"))
+
+
+def test_machine_efficiency_is_required_and_must_be_physical():
+    with pytest.raises(ValueError, match="machine_efficiency"):
+        calculate_cnc_cutting_parameters(_milling_inputs(machine_efficiency=None))
