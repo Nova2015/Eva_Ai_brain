@@ -295,3 +295,181 @@ def parse_calculix_modal_shapes(
         "modes": modes,
         "engineering_result_validation": "parsed_not_certified",
     }
+
+def validate_calculix_modal_results(
+    frequency_result: dict[str, Any],
+    mode_shape_result: dict[str, Any],
+    *,
+    expected_rigid_body_modes: int | None = None,
+    zero_frequency_tolerance: float = 1e-6,
+    relative_consistency_tolerance: float = 1e-4,
+    expected_node_count: int | None = None,
+) -> dict[str, Any]:
+    """Cross-check parsed modal frequencies and FRD mode shapes.
+
+    Rigid-body modes are counted using the caller-supplied frequency tolerance.
+    The expected count is optional because it depends on model constraints;
+    this function never assumes every model has six rigid-body modes.
+    Results are screening checks, not engineering certification.
+    """
+    issues: list[str] = []
+    if not isinstance(frequency_result, dict) or frequency_result.get("status") != "parsed":
+        raise ValueError("frequency_result must be a parsed modal frequency result")
+    if not isinstance(mode_shape_result, dict) or mode_shape_result.get("status") != "parsed":
+        raise ValueError("mode_shape_result must be a parsed modal shape result")
+    zero_tol = _finite_number(zero_frequency_tolerance, "zero_frequency_tolerance")
+    rel_tol = _finite_number(relative_consistency_tolerance, "relative_consistency_tolerance")
+    if zero_tol <= 0:
+        raise ValueError("zero_frequency_tolerance must be positive")
+    if not 0 < rel_tol < 1:
+        raise ValueError("relative_consistency_tolerance must be between 0 and 1")
+    if expected_rigid_body_modes is not None:
+        if (isinstance(expected_rigid_body_modes, bool)
+                or not isinstance(expected_rigid_body_modes, int)
+                or expected_rigid_body_modes < 0):
+            raise ValueError("expected_rigid_body_modes must be a non-negative integer")
+    if expected_node_count is not None:
+        if isinstance(expected_node_count, bool) or not isinstance(expected_node_count, int) or expected_node_count <= 0:
+            raise ValueError("expected_node_count must be a positive integer")
+
+    frequencies = frequency_result.get("modes")
+    shapes = mode_shape_result.get("modes")
+    if not isinstance(frequencies, list) or not frequencies:
+        raise ValueError("frequency_result contains no modal rows")
+    if not isinstance(shapes, list) or not shapes:
+        raise ValueError("mode_shape_result contains no mode shapes")
+    if len(frequencies) != len(shapes):
+        issues.append("frequency_and_mode_shape_counts_do_not_match")
+
+    rigid_modes: list[int] = []
+    frequency_checks: list[dict[str, Any]] = []
+    previous_frequency = -math.inf
+    for index, mode in enumerate(frequencies, start=1):
+        if not isinstance(mode, dict) or mode.get("mode_number") != index:
+            issues.append(f"frequency_mode_sequence_invalid:{index}")
+            continue
+        try:
+            eigenvalue = _finite_number(mode.get("eigenvalue"), f"mode_{index}_eigenvalue")
+            angular = _finite_number(
+                mode.get("angular_frequency_rad_per_time"),
+                f"mode_{index}_angular_frequency",
+            )
+            cycles = _finite_number(
+                mode.get("frequency_cycles_per_time"),
+                f"mode_{index}_frequency",
+            )
+            imaginary = _finite_number(
+                mode.get("imaginary_frequency_rad_per_time"),
+                f"mode_{index}_imaginary_frequency",
+            )
+        except ValueError:
+            issues.append(f"frequency_values_invalid:{index}")
+            continue
+
+        near_zero = abs(cycles) <= zero_tol and abs(angular) <= zero_tol
+        if near_zero:
+            rigid_modes.append(index)
+        if cycles < -zero_tol or angular < -zero_tol or eigenvalue < -(zero_tol ** 2):
+            issues.append(f"negative_eigenvalue_or_frequency:{index}")
+        imaginary_limit = max(zero_tol, abs(angular) * rel_tol)
+        if abs(imaginary) > imaginary_limit:
+            issues.append(f"complex_frequency_component:{index}")
+        angular_expected = 2.0 * math.pi * cycles
+        if abs(angular - angular_expected) > max(zero_tol, abs(angular_expected) * rel_tol):
+            issues.append(f"angular_frequency_consistency_failed:{index}")
+        eigenvalue_expected = angular * angular
+        if abs(eigenvalue - eigenvalue_expected) > max(zero_tol ** 2, abs(eigenvalue_expected) * rel_tol):
+            issues.append(f"eigenvalue_consistency_failed:{index}")
+        if cycles + zero_tol < previous_frequency:
+            issues.append(f"frequency_order_not_ascending:{index}")
+        previous_frequency = cycles
+        frequency_checks.append({
+            "mode_number": index,
+            "near_zero_frequency": near_zero,
+            "angular_frequency_consistent": abs(angular - angular_expected)
+                <= max(zero_tol, abs(angular_expected) * rel_tol),
+            "eigenvalue_consistent": abs(eigenvalue - eigenvalue_expected)
+                <= max(zero_tol ** 2, abs(eigenvalue_expected) * rel_tol),
+            "real_frequency": abs(imaginary) <= imaginary_limit,
+        })
+
+    if expected_rigid_body_modes is not None and len(rigid_modes) != expected_rigid_body_modes:
+        issues.append("rigid_body_mode_count_mismatch")
+
+    shape_node_counts: list[int] = []
+    shape_checks: list[dict[str, Any]] = []
+    for index, shape in enumerate(shapes, start=1):
+        if not isinstance(shape, dict) or shape.get("mode_number") != index:
+            issues.append(f"mode_shape_sequence_invalid:{index}")
+            continue
+        vectors = shape.get("nodal_displacements")
+        if not isinstance(vectors, list) or not vectors:
+            issues.append(f"mode_shape_nodal_vectors_missing:{index}")
+            continue
+        node_ids: set[int] = set()
+        magnitudes: list[tuple[int, float]] = []
+        valid_vectors = True
+        for vector in vectors:
+            if not isinstance(vector, dict):
+                valid_vectors = False
+                break
+            node_id = vector.get("node_id")
+            if isinstance(node_id, bool) or not isinstance(node_id, int) or node_id <= 0 or node_id in node_ids:
+                valid_vectors = False
+                break
+            node_ids.add(node_id)
+            try:
+                d1 = _finite_number(vector.get("d1"), f"mode_{index}_d1")
+                d2 = _finite_number(vector.get("d2"), f"mode_{index}_d2")
+                d3 = _finite_number(vector.get("d3"), f"mode_{index}_d3")
+            except ValueError:
+                valid_vectors = False
+                break
+            magnitudes.append((node_id, math.sqrt(d1*d1 + d2*d2 + d3*d3)))
+        if not valid_vectors:
+            issues.append(f"mode_shape_nodal_vectors_invalid:{index}")
+            continue
+        node_count = len(node_ids)
+        shape_node_counts.append(node_count)
+        max_node, max_magnitude = max(magnitudes, key=lambda item: item[1])
+        try:
+            reported_max = _finite_number(
+                shape.get("maximum_displacement_magnitude"),
+                f"mode_{index}_maximum_displacement",
+            )
+            reported_node = shape.get("maximum_displacement_node_id")
+        except ValueError:
+            reported_max = math.nan
+            reported_node = None
+        magnitude_ok = math.isfinite(reported_max) and abs(reported_max - max_magnitude) <= max(
+            zero_tol, abs(max_magnitude) * rel_tol
+        )
+        node_ok = reported_node == max_node
+        if not magnitude_ok:
+            issues.append(f"mode_shape_maximum_magnitude_mismatch:{index}")
+        if not node_ok:
+            issues.append(f"mode_shape_maximum_node_mismatch:{index}")
+        if expected_node_count is not None and node_count != expected_node_count:
+            issues.append(f"mode_shape_node_count_mismatch:{index}")
+        shape_checks.append({
+            "mode_number": index,
+            "nodal_vector_count": node_count,
+            "maximum_magnitude_consistent": magnitude_ok,
+            "maximum_node_consistent": node_ok,
+        })
+
+    if shape_node_counts and len(set(shape_node_counts)) != 1:
+        issues.append("mode_shape_node_counts_are_inconsistent")
+
+    return {
+        "status": "validated_screening" if not issues else "validation_failed",
+        "mode_count": len(frequencies),
+        "mode_shape_count": len(shapes),
+        "rigid_body_modes": rigid_modes,
+        "rigid_body_mode_count": len(rigid_modes),
+        "expected_rigid_body_modes": expected_rigid_body_modes,
+        "frequency_checks": frequency_checks,
+        "mode_shape_checks": shape_checks,
+        "issues": issues,
+        "engineering_result_validation": "screening_not_certified",
+    }
