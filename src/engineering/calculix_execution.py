@@ -438,7 +438,7 @@ def _parse_calculix_frd_displacements(frd_path: Path) -> dict[str, Any]:
                 elif active and record == "-3":
                     block_closed = True
                     active = False
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise ValueError("CalculiX .frd displacement results could not be read") from exc
 
     if not block_closed or components[:3] != ["D1", "D2", "D3"] or not displacements:
