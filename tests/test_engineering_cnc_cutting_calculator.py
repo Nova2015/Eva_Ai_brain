@@ -100,6 +100,8 @@ def test_cutting_data_source_is_mandatory():
 def test_unsupported_operation_is_rejected():
     with pytest.raises(ValueError, match="operation"):
         calculate_cnc_cutting_parameters(_milling_inputs(operation="grinding"))
+    with pytest.raises(ValueError, match="operation"):
+        calculate_cnc_cutting_parameters(_milling_inputs(operation=[]))
 
 
 def test_machine_efficiency_is_required_and_must_be_physical():
