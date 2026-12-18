@@ -1,6 +1,6 @@
 """Approval-gated, offline Docker execution for governed CalculiX input decks.
 
-Only EVA-generated, validated linear-static and modal-frequency decks are accepted. The solver runs in a
+Only EVA-generated, validated linear-static, modal-frequency and linear-buckling decks are accepted. The solver runs in a
 digest-pinned container with no network, a read-only root filesystem, bounded resources,
 and a single writable output mount. This module never starts a physical machine.
 """
@@ -69,7 +69,7 @@ def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor
     if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
         raise PermissionError("CalculiX deck is outside the requested owner/workspace scope")
     source = record.get("source")
-    if source not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck"}:
+    if source not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck", "engineering_generated:calculix_buckling_deck"}:
         raise PermissionError("Only EVA-generated CalculiX input decks may be executed")
     permissions = record.get("permissions")
     execute_principals = permissions.get("execute", []) if isinstance(permissions, dict) else None
@@ -113,6 +113,33 @@ def _read_modal_requested_modes(deck_path: Path) -> int:
         raise ValueError("CalculiX modal deck could not be read for its requested mode count") from exc
     raise ValueError("CalculiX modal deck is missing its *FREQUENCY mode count")
 
+def _read_buckling_requested_factors(deck_path: Path) -> int:
+    """Read the bounded factor count from an EVA-generated *BUCKLE deck."""
+    in_buckle = False
+    try:
+        with deck_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                stripped = line.strip()
+                upper = stripped.upper()
+                if upper.startswith("*BUCKLE"):
+                    in_buckle = True
+                    continue
+                if in_buckle and upper.startswith("*"):
+                    break
+                if in_buckle and stripped and not stripped.startswith("**"):
+                    try:
+                        value = int(stripped.split(",", 1)[0].strip())
+                    except ValueError as exc:
+                        raise ValueError("CalculiX buckling deck has an invalid requested factor count") from exc
+                    if not 1 <= value <= 50:
+                        raise ValueError("CalculiX buckling deck factor count is outside 1..50")
+                    return value
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX buckling deck could not be read for its requested factor count") from exc
+    raise ValueError("CalculiX buckling deck is missing its *BUCKLE factor count")
+
+
+
 
 def stage_calculix_job(
     deck_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str,
@@ -148,8 +175,13 @@ def stage_calculix_job(
             "deck_sha256": digest,
             "node_count": validation.get("node_count"),
             "element_count": validation.get("element_count"),
-            "analysis_type": "modal_frequency" if record.get("source") == "engineering_generated:calculix_modal_deck" else "linear_static",
+            "analysis_type": (
+                "modal_frequency" if record.get("source") == "engineering_generated:calculix_modal_deck"
+                else "linear_buckling" if record.get("source") == "engineering_generated:calculix_buckling_deck"
+                else "linear_static"
+            ),
             "requested_modes": _read_modal_requested_modes(source_path) if record.get("source") == "engineering_generated:calculix_modal_deck" else None,
+            "requested_factors": _read_buckling_requested_factors(source_path) if record.get("source") == "engineering_generated:calculix_buckling_deck" else None,
             "status": "staged_not_executed",
         }
         manifest_path = job_root / "staged_job.json"
@@ -218,7 +250,7 @@ def _validate_deck_for_execution_permission(
     if record is None:
         raise KeyError("Governed CalculiX input deck was not found")
     if (
-        record.get("source") not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck"}
+        record.get("source") not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck", "engineering_generated:calculix_buckling_deck"}
         or record.get("owner_id") != owner_id
         or record.get("workspace_id") != workspace_id
     ):
@@ -631,7 +663,7 @@ def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL")
 
 def _validate_calculix_outputs(
     output_dir: Path, expected_input_sha256: str, *, analysis_type: str = "linear_static",
-    requested_modes: int = 1,
+    requested_modes: int = 1, requested_factors: int = 1,
 ) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
@@ -683,6 +715,39 @@ def _validate_calculix_outputs(
             "size_bytes": size, "sha256": sha256_file(path),
         })
     by_suffix = {Path(a["name"]).suffix.lower(): a for a in artifacts}
+    if analysis_type == "linear_buckling":
+        if not {".dat", ".frd"}.issubset(by_suffix):
+            raise ValueError("CalculiX buckling analysis must produce non-empty .dat and .frd files")
+        dat_path = output_dir / "model.dat"
+        frd_path = output_dir / "model.frd"
+        try:
+            with dat_path.open("r", encoding="ascii", errors="strict") as stream:
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX buckling .dat contains oversized or non-finite output")
+                    if re.search(r"\\*+\\s*(?:error|fatal)", line, re.IGNORECASE):
+                        raise ValueError("CalculiX buckling .dat contains a fatal solver error")
+            with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+                if not stream.readline(1024).lstrip().startswith("1C"):
+                    raise ValueError("CalculiX buckling .frd result has an invalid header")
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX buckling .frd contains oversized or non-finite output")
+            from .calculix_buckling_analysis import parse_calculix_buckling_factors
+            factor_summary = parse_calculix_buckling_factors(
+                dat_path, requested_factors=requested_factors,
+            )
+            return {
+                "status": "validated", "artifact_count": len(artifacts),
+                "total_size_bytes": total_bytes,
+                "result_summary": {
+                    "buckling_factors": factor_summary,
+                    "engineering_result_validation": "parsed_not_certified",
+                },
+                "artifacts": artifacts,
+            }
+        except OSError as exc:
+            raise ValueError("CalculiX buckling result files could not be read") from exc
     if analysis_type == "modal_frequency":
         # CalculiX documents .dat and .frd for frequency results and .eig
         # when STORAGE=YES; a .sta file is not a required modal deliverable.
@@ -1022,6 +1087,7 @@ def run_calculix_job(
             output_dir, record["sha256"],
             analysis_type=staged_job.get("analysis_type", "linear_static"),
             requested_modes=staged_job.get("requested_modes") or 1,
+            requested_factors=staged_job.get("requested_factors") or 1,
         )
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
