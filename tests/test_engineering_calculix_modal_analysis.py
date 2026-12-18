@@ -112,3 +112,60 @@ def test_parse_native_calculix_eigenvalue_output_section(tmp_path):
     result = modal.parse_calculix_modal_frequencies(path, requested_modes=2)
     assert result["mode_count"] == 2
     assert result["modes"][1]["frequency_cycles_per_time"] == pytest.approx(31.830989)
+
+
+
+def _frd_disp_block(nodes):
+    lines = [" -4  DISP", " -5  D1      ", " -5  D2      ", " -5  D3      "]
+    for node_id, values in nodes:
+        lines.append(
+            f" -1{node_id:10d}{values[0]:12.5E}{values[1]:12.5E}{values[2]:12.5E}"
+        )
+    lines.append(" -3")
+    return "\\n".join(lines) + "\\n"
+
+
+def test_parse_calculix_modal_shapes_preserves_each_mode_and_nodal_vectors(tmp_path):
+    path = tmp_path / "modal.frd"
+    path.write_text(
+        "    1C\n"
+        + _frd_disp_block([(1, (0.0, 0.1, 0.0)), (2, (0.0, 0.2, 0.0))])
+        + _frd_disp_block([(1, (0.0, 0.3, 0.0)), (2, (0.0, 0.4, 0.0))])
+        + " 9999\n",
+        encoding="ascii",
+    )
+    result = modal.parse_calculix_modal_shapes(path, requested_modes=3)
+    assert result["status"] == "parsed"
+    assert result["mode_count"] == 2
+    assert result["requested_mode_count_satisfied"] is False
+    assert result["dataset_identity"] == "ordered_ASCII_FRD_DISP_blocks"
+    assert result["modes"][0]["maximum_displacement_node_id"] == 2
+    assert result["modes"][0]["nodal_displacements"][1]["d2"] == pytest.approx(0.2)
+    assert result["modes"][1]["maximum_displacement_magnitude"] == pytest.approx(0.4)
+    assert result["engineering_result_validation"] == "parsed_not_certified"
+
+
+def test_parse_calculix_modal_shapes_rejects_incomplete_dataset(tmp_path):
+    path = tmp_path / "modal.frd"
+    path.write_text(
+        " -4  DISP\n -5  D1      \n -5  D2      \n -5  D3      \n"
+        " -1         1 0.00000E+00 0.00000E+00 0.00000E+00\n",
+        encoding="ascii",
+    )
+    with pytest.raises(ValueError, match="incomplete DISP block"):
+        modal.parse_calculix_modal_shapes(path, requested_modes=1)
+
+
+def test_parse_calculix_modal_shapes_rejects_duplicate_node_ids(tmp_path):
+    path = tmp_path / "modal.frd"
+    path.write_text(
+        _frd_disp_block([(1, (0.0, 0.1, 0.0)), (1, (0.0, 0.2, 0.0))]),
+        encoding="ascii",
+    )
+    with pytest.raises(ValueError, match="duplicate node ID"):
+        modal.parse_calculix_modal_shapes(path, requested_modes=1)
+
+
+def test_parse_calculix_modal_shapes_rejects_missing_or_symlink_file(tmp_path):
+    with pytest.raises(ValueError, match="missing or not a regular file"):
+        modal.parse_calculix_modal_shapes(tmp_path / "missing.frd", requested_modes=1)
