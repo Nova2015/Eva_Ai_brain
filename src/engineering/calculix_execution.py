@@ -725,7 +725,7 @@ def _validate_calculix_outputs(
                 for line in stream:
                     if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
                         raise ValueError("CalculiX buckling .dat contains oversized or non-finite output")
-                    if re.search(r"\\*+\\s*(?:error|fatal)", line, re.IGNORECASE):
+                    if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
                         raise ValueError("CalculiX buckling .dat contains a fatal solver error")
             with frd_path.open("r", encoding="ascii", errors="strict") as stream:
                 if not stream.readline(1024).lstrip().startswith("1C"):
