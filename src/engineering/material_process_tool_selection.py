@@ -300,10 +300,23 @@ def select_tools(
             "matched_capabilities": covered,
             "missing_capabilities": missing,
             "capability_match": not missing,
+            "ready_for_use": bool(
+                tool["enabled"] and tool["validation_status"] == "path_verified"
+            ),
+            "eligible_for_requested_capabilities": bool(
+                tool["enabled"]
+                and tool["validation_status"] == "path_verified"
+                and not missing
+            ),
             "machine_start_allowed": False,
         })
     candidates.sort(
-        key=lambda item: (item["capability_match"], len(item["matched_capabilities"]), item["enabled"]),
+        key=lambda item: (
+            item["eligible_for_requested_capabilities"],
+            item["capability_match"],
+            len(item["matched_capabilities"]),
+            item["enabled"],
+        ),
         reverse=True,
     )
     return {
