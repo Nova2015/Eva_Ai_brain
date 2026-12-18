@@ -172,7 +172,7 @@ def build_calculix_modal_deck(
         f"{density_converted:.12g}",
         "*SOLID SECTION, ELSET=EALL, MATERIAL=EVA_MATERIAL",
         "*STEP",
-        "*FREQUENCY",
+        "*FREQUENCY, STORAGE=YES",
     ])
     frequency_values = [str(requested_modes)]
     if lower_frequency != 0 or upper_frequency is not None:
