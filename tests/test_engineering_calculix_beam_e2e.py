@@ -1,6 +1,7 @@
 """Real Docker E2E comparing a governed CalculiX cantilever with beam theory."""
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import shutil
@@ -13,6 +14,7 @@ from src.engineering import (
     calculix_beam_benchmark,
     calculix_execution,
     calculix_mesh_converter,
+    calculix_mesh_convergence,
     execution_policy,
     materials,
     tool_registry,
@@ -115,109 +117,123 @@ def test_real_calculix_cantilever_tip_deflection_matches_beam_theory(
     # the complete free-end face to avoid a single-node load singularity.
     length_mm, width_mm, depth_mm = 300.0, 10.0, 20.0
     load_n, elastic_modulus_mpa = 100.0, 210000.0
-    mesh_path = tmp_path / "cantilever.msh"
-    mesh_info = _structured_cantilever_hex_msh(
-        mesh_path, length=length_mm, depth=depth_mm, width=width_mm,
-    )
-    mesh_record = register_import(
-        mesh_path, source="e2e:structured-cantilever-mesh",
-        owner_id="beam-owner", workspace_id="beam-e2e", actor_id="beam-owner",
-        classification="restricted", project_id="beam-project",
-        component_id="cantilever-beam",
-    )
-    set_permissions(
-        mesh_record["data_id"],
-        permissions={
-            "read": ["beam-owner"], "write": ["beam-owner"],
-            "execute": ["beam-owner"], "delete": [],
-        },
-        actor_id="beam-owner",
-    )
+    analysis_signature = hashlib.sha256(
+        (
+            "cantilever-v1|L=300|W=10|D=20|P=100|E=210000|nu=0.3|"
+            "fixed-x0-uvw|distributed-free-end-y|static|mm-N-MPa"
+        ).encode("ascii")
+    ).hexdigest()
+    mesh_runs = []
 
-    material = materials.register_material(
-        name="EVA Cantilever Benchmark Steel", family="metal",
-        grade="E2E-ANALYTICAL-BENCHMARK",
-        source_reference="local://e2e-fixture/cantilever-steel",
-        properties={
-            "elastic_modulus": {"value": elastic_modulus_mpa, "unit": "MPa"},
-            "poisson_ratio": {"value": 0.3, "unit": "-"},
-        },
-        owner_id="beam-owner", workspace_id="beam-e2e",
-        actor_id="beam-owner", reviewer_id="beam-reviewer",
-    )
-    approved_material = materials.approve_material(
-        material["material_id"], owner_id="beam-owner",
-        workspace_id="beam-e2e", actor_id="beam-reviewer", approved=True,
-    )
+    # Refine only the beam-axis spacing while keeping cross-section
+    # discretization, material, load distribution, supports and solver fixed.
+    for nx in (10, 20, 40):
+        mesh_path = tmp_path / f"cantilever-nx{nx}.msh"
+        mesh_info = _structured_cantilever_hex_msh(
+            mesh_path, length=length_mm, depth=depth_mm, width=width_mm,
+            nx=nx, ny=4, nz=2,
+        )
+        mesh_record = register_import(
+            mesh_path, source=f"e2e:structured-cantilever-mesh:nx{nx}",
+            owner_id="beam-owner", workspace_id="beam-e2e", actor_id="beam-owner",
+            classification="restricted", project_id="beam-project",
+            component_id="cantilever-beam",
+        )
+        set_permissions(
+            mesh_record["data_id"],
+            permissions={
+                "read": ["beam-owner"], "write": ["beam-owner"],
+                "execute": ["beam-owner"], "delete": [],
+            },
+            actor_id="beam-owner",
+        )
 
-    parsed_mesh = calculix_mesh_converter.parse_gmsh_msh22_ascii(mesh_path)
-    assert parsed_mesh["element_type"] == "C3D8"
-    assert parsed_mesh["node_count"] == mesh_info["node_count"]
-    assert parsed_mesh["element_count"] == mesh_info["element_count"]
+        parsed_mesh = calculix_mesh_converter.parse_gmsh_msh22_ascii(mesh_path)
+        assert parsed_mesh["element_type"] == "C3D8"
+        assert parsed_mesh["node_count"] == mesh_info["node_count"]
+        assert parsed_mesh["element_count"] == mesh_info["element_count"]
 
-    deck = calculix_mesh_converter.build_calculix_deck_from_gmsh_mesh(
-        mesh_data_id=mesh_record["data_id"], model_name="EVA_CANTILEVER_BEAM",
-        material_id=approved_material["material_id"],
-        owner_id="beam-owner", workspace_id="beam-e2e", actor_id="beam-owner",
-        boundary_conditions=[
-            {"node_id": node_id, "dof_start": 1, "dof_end": 3, "value": 0}
-            for node_id in mesh_info["fixed_node_ids"]
-        ],
-        concentrated_loads=[
-            {"node_id": node_id, "dof": 2, "value": -load_n * weight}
-            for node_id, weight in mesh_info["loaded_nodes"]
-        ],
-        unit_system="mm", approved=True,
-    )
+        deck = calculix_mesh_converter.build_calculix_deck_from_gmsh_mesh(
+            mesh_data_id=mesh_record["data_id"],
+            model_name=f"EVA_CANTILEVER_BEAM_NX{nx}",
+            material_id=approved_material["material_id"],
+            owner_id="beam-owner", workspace_id="beam-e2e", actor_id="beam-owner",
+            boundary_conditions=[
+                {"node_id": node_id, "dof_start": 1, "dof_end": 3, "value": 0}
+                for node_id in mesh_info["fixed_node_ids"]
+            ],
+            concentrated_loads=[
+                {"node_id": node_id, "dof": 2, "value": -load_n * weight}
+                for node_id, weight in mesh_info["loaded_nodes"]
+            ],
+            unit_system="mm", approved=True,
+        )
 
-    permission_approval = calculix_execution.approve_calculix_execution_permission(
-        deck["deck_data_id"], owner_id="beam-owner", workspace_id="beam-e2e",
-        actor_id="beam-owner", approved=True,
-    )
-    calculix_execution.grant_approved_calculix_execution_permission(
-        permission_approval["approval_id"], deck["deck_data_id"],
-        owner_id="beam-owner", workspace_id="beam-e2e", actor_id="beam-owner",
-    )
-    staged = calculix_execution.stage_calculix_job(
-        deck["deck_data_id"], owner_id="beam-owner",
-        workspace_id="beam-e2e", actor_id="beam-owner",
-    )
-    identity = calculix_execution.build_calculix_execution_identity(staged, image)
-    approval = execution_policy.approve_execution(
-        deck["deck_data_id"], tool_id="calculix",
-        owner_id="beam-owner", workspace_id="beam-e2e",
-        actor_id="beam-owner", approved=True, execution_identity=identity,
-    )
-    solver = calculix_execution.run_calculix_job(
-        staged, image_digest=image, approval_id=approval["approval_id"],
-        deck_data_id=deck["deck_data_id"], owner_id="beam-owner",
-        workspace_id="beam-e2e", actor_id="beam-owner", timeout_seconds=240,
-    )
+        permission_approval = calculix_execution.approve_calculix_execution_permission(
+            deck["deck_data_id"], owner_id="beam-owner", workspace_id="beam-e2e",
+            actor_id="beam-owner", approved=True,
+        )
+        calculix_execution.grant_approved_calculix_execution_permission(
+            permission_approval["approval_id"], deck["deck_data_id"],
+            owner_id="beam-owner", workspace_id="beam-e2e", actor_id="beam-owner",
+        )
+        staged = calculix_execution.stage_calculix_job(
+            deck["deck_data_id"], owner_id="beam-owner",
+            workspace_id="beam-e2e", actor_id="beam-owner",
+        )
+        identity = calculix_execution.build_calculix_execution_identity(staged, image)
+        approval = execution_policy.approve_execution(
+            deck["deck_data_id"], tool_id="calculix",
+            owner_id="beam-owner", workspace_id="beam-e2e",
+            actor_id="beam-owner", approved=True, execution_identity=identity,
+        )
+        solver = calculix_execution.run_calculix_job(
+            staged, image_digest=image, approval_id=approval["approval_id"],
+            deck_data_id=deck["deck_data_id"], owner_id="beam-owner",
+            workspace_id="beam-e2e", actor_id="beam-owner", timeout_seconds=240,
+        )
 
-    assert solver["status"] == "completed"
-    assert solver["solver_execution_performed"] is True
-    summary = solver["outputs"]["result_summary"]
-    displacement = summary["displacement"]
-    assert displacement["status"] == "parsed"
-    assert displacement["maximum_displacement_magnitude"] > 0
-    assert summary["force_balance"]["status"] == "balanced"
+        assert solver["status"] == "completed", f"CalculiX failed for nx={nx}"
+        assert solver["solver_execution_performed"] is True
+        summary = solver["outputs"]["result_summary"]
+        assert summary["displacement"]["status"] == "parsed"
+        assert summary["stress"]["status"] == "parsed"
+        assert summary["force_balance"]["status"] == "balanced"
 
-    reference = calculix_beam_benchmark.calculate_cantilever_beam_reference(
-        length_mm=length_mm, width_mm=width_mm, depth_mm=depth_mm,
-        end_load_n=load_n, elastic_modulus_mpa=elastic_modulus_mpa,
-    )
-    fea_tip_displacement = displacement["maximum_displacement_magnitude"]
-    analytical_tip_displacement = reference["maximum_tip_deflection_mm"]
-    relative_error = abs(fea_tip_displacement - analytical_tip_displacement) / analytical_tip_displacement
+        reference = calculix_beam_benchmark.calculate_cantilever_beam_reference(
+            length_mm=length_mm, width_mm=width_mm, depth_mm=depth_mm,
+            end_load_n=load_n, elastic_modulus_mpa=elastic_modulus_mpa,
+        )
+        fea_tip_displacement = summary["displacement"]["maximum_displacement_magnitude"]
+        analytical_tip_displacement = reference["maximum_tip_deflection_mm"]
+        relative_error = (
+            abs(fea_tip_displacement - analytical_tip_displacement)
+            / analytical_tip_displacement
+        )
+        assert math.isfinite(relative_error)
+        assert relative_error <= 0.25, (
+            f"nx={nx}: FEA displacement {fea_tip_displacement:.6g} mm differs "
+            f"from Euler-Bernoulli {analytical_tip_displacement:.6g} mm "
+            f"by {relative_error:.1%} (limit 25%)"
+        )
+        assert summary["engineering_result_validation"] == "parsed_not_certified"
 
-    # First-order C3D8 and finite shear deformation introduce discretization
-    # differences. This is a deliberately broad verification tolerance, not
-    # a design acceptance limit.
-    assert math.isfinite(relative_error)
-    assert relative_error <= 0.25, (
-        f"FEA tip displacement {fea_tip_displacement:.6g} mm differs from "
-        f"Euler-Bernoulli reference {analytical_tip_displacement:.6g} mm "
-        f"by {relative_error:.1%} (limit 25%)"
+        mesh_runs.append({
+            "analysis_signature": analysis_signature,
+            "characteristic_element_size_mm": max(
+                length_mm / nx, depth_mm / 4, width_mm / 2,
+            ),
+            "node_count": mesh_info["node_count"],
+            "element_count": mesh_info["element_count"],
+            "result_summary": summary,
+        })
+
+    convergence = calculix_mesh_convergence.assess_calculix_mesh_convergence(
+        mesh_runs, relative_tolerance=0.10,
     )
-    assert reference["reference_status"] == "analytical_reference_not_certification"
-    assert summary["engineering_result_validation"] == "parsed_not_certified"
+    assert convergence["mesh_run_count"] == 3
+    assert convergence["engineering_convergence"] == "screening_only_not_certified"
+    assert convergence["status"] == "converged_screening", (
+        "Cantilever mesh refinement did not converge within 10%: "
+        f"{convergence['last_refinement']}"
+    )
