@@ -92,6 +92,7 @@ def _write_valid_outputs(output_dir):
     (output_dir / "model.dat").write_text(
         "EVA CalculiX analysis results\n"
         "forces (fx,fy,fz) for set NALL and time  0.1000000E+01\n"
+        "\n"
         "         1  1.000000E+02  0.000000E+00  0.000000E+00\n"
         "         2 -1.000000E+02  0.000000E+00  0.000000E+00\n\n", encoding="utf-8"
     )
