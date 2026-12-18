@@ -458,6 +458,75 @@ def _parse_calculix_frd_displacements(frd_path: Path) -> dict[str, Any]:
     }
 
 
+def _parse_calculix_frd_stresses(frd_path: Path) -> dict[str, Any]:
+    """Parse the final averaged nodal STRESS block and calculate von Mises stress."""
+    expected_components = ["SXX", "SYY", "SZZ", "SXY", "SYZ", "SZX"]
+    components: list[str] = []
+    stresses: dict[int, tuple[float, float, float, float, float, float]] = {}
+    active = False
+    block_closed = False
+    try:
+        with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .frd result contains an oversized record")
+                record = line[1:3] if len(line) >= 3 else ""
+                if record == "-4":
+                    active = line[5:13].strip().upper() == "STRESS"
+                    if active:
+                        components = []
+                        stresses = {}
+                        block_closed = False
+                elif active and record == "-5":
+                    components.append(line[5:13].strip().upper())
+                elif active and record == "-1":
+                    if len(line) < 85:
+                        raise ValueError("CalculiX STRESS record is truncated")
+                    try:
+                        node_id = int(line[3:13].strip())
+                        values = tuple(
+                            float(line[offset:offset + 12].replace("D", "E"))
+                            for offset in (13, 25, 37, 49, 61, 73)
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("CalculiX STRESS record contains invalid fixed-width values") from exc
+                    if node_id <= 0 or node_id in stresses:
+                        raise ValueError("CalculiX STRESS block contains an invalid or duplicate node ID")
+                    if not all(math.isfinite(value) for value in values):
+                        raise ValueError("CalculiX STRESS block contains non-finite stress values")
+                    stresses[node_id] = values
+                elif active and record == "-3":
+                    block_closed = True
+                    active = False
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX .frd stress results could not be read") from exc
+
+    if not block_closed or components[:6] != expected_components or not stresses:
+        raise ValueError("CalculiX .frd result is missing a complete nodal STRESS block")
+    mises = {
+        node_id: math.sqrt(
+            0.5 * (
+                (v[0] - v[1]) ** 2
+                + (v[1] - v[2]) ** 2
+                + (v[2] - v[0]) ** 2
+            )
+            + 3.0 * (v[3] ** 2 + v[4] ** 2 + v[5] ** 2)
+        )
+        for node_id, v in stresses.items()
+    }
+    max_node = max(mises, key=mises.get)
+    return {
+        "status": "parsed",
+        "node_count": len(stresses),
+        "components": expected_components,
+        "maximum_von_mises_stress": mises[max_node],
+        "maximum_von_mises_node_id": max_node,
+        "stress_tensor_components_at_maximum": list(stresses[max_node]),
+        "unit": "consistent_with_input_deck",
+        "stress_basis": "averaged_nodal",
+    }
+
+
 def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
@@ -535,6 +604,7 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
                 if _NONFINITE_OUTPUT.search(line):
                     raise ValueError("CalculiX .frd result contains non-finite numerical values")
         displacement_summary = _parse_calculix_frd_displacements(frd_path)
+        stress_summary = _parse_calculix_frd_stresses(frd_path)
         sta_path = output_dir / "model.sta"
         with sta_path.open("r", encoding="ascii", errors="replace") as stream:
             sta_head = stream.read(4096).upper()
@@ -552,6 +622,7 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         "total_size_bytes": total_bytes,
         "result_summary": {
             "displacement": displacement_summary,
+            "stress": stress_summary,
             "engineering_result_validation": "parsed_not_certified",
         },
         "artifacts": artifacts,
