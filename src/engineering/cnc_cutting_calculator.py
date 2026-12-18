@@ -172,3 +172,74 @@ def calculate_cnc_cutting_parameters(inputs: dict[str, Any]) -> dict[str, Any]:
         "engineering_approval_granted": False,
         "machine_execution_performed": False,
     }
+
+
+
+def calculate_cnc_tool_life_and_cutting_force(inputs: dict[str, Any]) -> dict[str, Any]:
+    """Estimate Taylor tool life and mean tangential cutting force.
+
+    Taylor constant convention: V[m/min] * T[min]**n = C, with C and n
+    taken from the same tool/workpiece/cutting-condition reference.
+    Cutting force is inferred from estimated cutting power and cutting speed;
+    it is not a peak/tooth-load or dynamometer measurement.
+    """
+    if not isinstance(inputs, dict):
+        raise ValueError("inputs must be a dictionary")
+
+    taylor_constant = _positive(
+        inputs.get("taylor_tool_life_constant_m_min"),
+        "taylor_tool_life_constant_m_min",
+    )
+    taylor_exponent = _positive(
+        inputs.get("taylor_exponent"),
+        "taylor_exponent",
+    )
+    source = inputs.get("tool_life_data_source")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("tool_life_data_source is required")
+
+    cutting = calculate_cnc_cutting_parameters(inputs)
+    speed = cutting["inputs"]["cutting_speed_m_min"]
+    cutting_power = cutting["results"]["estimated_cutting_power_kw"]
+    tool_life_min = (taylor_constant / speed) ** (1.0 / taylor_exponent)
+    mean_tangential_force_n = 60_000.0 * cutting_power / speed
+
+    warnings = [
+        "Taylor tool-life output is valid only when its constant and exponent match the tool, workpiece material, feed, depth of cut, coolant and test criterion.",
+        "The Taylor equation is an empirical estimate; it does not model interrupted cuts, coatings, edge preparation, thermal cycling or changing wear mechanisms.",
+        "Cutting force is a mean tangential estimate derived from power and cutting speed, not peak tooth force, resultant force or a measured load.",
+        "Verify source data and machine/tool limits before production; no toolpath, approval or machine execution is produced.",
+    ]
+    max_force = inputs.get("machine_max_cutting_force_n")
+    force_check: dict[str, Any] = {"status": "not_assessed"}
+    if max_force is not None:
+        limit = _positive(max_force, "machine_max_cutting_force_n")
+        exceeded = mean_tangential_force_n > limit
+        force_check = {
+            "status": "limit_exceeded" if exceeded else "within_supplied_limit",
+            "machine_max_cutting_force_n": limit,
+            "exceeded": exceeded,
+        }
+        if exceeded:
+            warnings.append("Estimated mean tangential force exceeds the supplied machine cutting-force limit.")
+
+    return {
+        "catalog_version": "eva-cnc-tool-life-force-0.1.0",
+        "status": "estimated",
+        "cutting_calculation": cutting,
+        "tool_life": {
+            "estimated_minutes": round(tool_life_min, 6),
+            "taylor_constant_m_min": taylor_constant,
+            "taylor_exponent": taylor_exponent,
+            "data_source": source.strip(),
+            "formula": "T[min] = (C / V[m/min]) ** (1 / n)",
+        },
+        "cutting_force": {
+            "estimated_mean_tangential_force_n": round(mean_tangential_force_n, 6),
+            "formula": "Ft[N] = 60000 * cutting_power[kW] / cutting_speed[m/min]",
+            "machine_limit_check": force_check,
+        },
+        "warnings": warnings,
+        "engineering_approval_granted": False,
+        "machine_execution_performed": False,
+    }
