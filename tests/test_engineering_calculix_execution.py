@@ -419,9 +419,9 @@ def test_calculix_output_validator_rejects_unbalanced_force_resultant(tmp_path):
     _write_valid_outputs(output)
     (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
     (output / "model.dat").write_text(
-        "forces (fx,fy,fz) for set NALL and time  0.1000000E+01\\n"
-        "         1  1.000000E+02  0.000000E+00  0.000000E+00\\n"
-        "         2 -9.000000E+01  0.000000E+00  0.000000E+00\\n\\n",
+        "forces (fx,fy,fz) for set NALL and time  0.1000000E+01\n"
+        "         1  1.000000E+02  0.000000E+00  0.000000E+00\n"
+        "         2 -9.000000E+01  0.000000E+00  0.000000E+00\n\n",
         encoding="ascii",
     )
     digest = hashlib.sha256(_deck_text().encode()).hexdigest()
