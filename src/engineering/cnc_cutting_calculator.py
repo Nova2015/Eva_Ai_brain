@@ -136,7 +136,7 @@ def calculate_cnc_cutting_parameters(inputs: dict[str, Any]) -> dict[str, Any]:
     warnings.extend([
         "Cutting speed, feed, specific cutting force and efficiency are user-supplied; verify them against the tool/workpiece supplier and machine.",
         "Power and torque are first-pass estimates; actual values vary with engagement, chip thinning, tool geometry, wear, coolant and machine dynamics.",
-        "Tool life, chatter, thermal limits, chip evacuation, holder limits and CAM collision checks are not evaluated.",
+        "Chatter, thermal limits, chip evacuation, holder limits and CAM collision checks are not evaluated.",
         "No machine command, toolpath or physical execution is generated.",
     ])
     return {
