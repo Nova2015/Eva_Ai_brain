@@ -541,6 +541,10 @@ def diagnose_manufacturing_problem(
         "observed_evidence": sorted(supplied),
         "refuted_evidence": sorted(refuted),
         "evidence_conflicts_detected": conflicts_detected,
+        "evidence_rules": (
+            "Use refuted_evidence only when a relevant diagnostic check was actually performed and the condition was not found. "
+            "Unknown, unavailable, or unmeasured conditions must remain in missing_evidence; absence of data is not refuting evidence."
+        ),
         "possible_causes": candidates,
         "next_step": (
             "Resolve the listed evidence conflicts, then run the diagnostic checks for the highest-ranked candidates before selecting a corrective action."
