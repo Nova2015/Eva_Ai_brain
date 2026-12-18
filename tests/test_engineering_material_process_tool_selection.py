@@ -177,3 +177,27 @@ def test_process_selection_treats_false_and_whitespace_inputs_as_missing():
     candidate = result["candidates"][0]
     assert candidate["missing_inputs"] == ["wall_thickness", "mold_concept"]
     assert candidate["input_completeness"] == pytest.approx(0.5)
+
+
+def test_tool_selection_does_not_mark_unvalidated_tool_ready(monkeypatch):
+    from src.engineering import material_process_tool_selection as selection
+    from src.engineering import tool_registry
+
+    monkeypatch.setattr(
+        tool_registry,
+        "get_tool",
+        lambda tool_id: {
+            "tool_id": tool_id,
+            "name": tool_id,
+            "category": "cad",
+            "license_type": "open_source",
+            "enabled": True,
+            "validation_status": "path_unverified",
+            "capabilities": ["3_axis_cam"],
+        } if tool_id == "freecad_path" else None,
+    )
+    result = selection.select_tools("cnc_machining", required_capabilities=["3_axis_cam"])
+    candidate = next(item for item in result["candidates"] if item["tool_id"] == "freecad_path")
+    assert candidate["capability_match"] is True
+    assert candidate["ready_for_use"] is False
+    assert candidate["eligible_for_requested_capabilities"] is False
