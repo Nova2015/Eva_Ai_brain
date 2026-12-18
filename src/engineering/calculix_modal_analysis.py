@@ -100,8 +100,10 @@ def parse_calculix_modal_frequencies(
     if not 1 <= requested_modes <= _MAX_REQUESTED_MODES:
         raise ValueError("requested_modes is outside the supported range")
     path = Path(dat_path)
-    if path.is_symlink() or not path.is_file():
-        raise PermissionError("CalculiX modal .dat file must be a regular non-symlink file")
+    if path.is_symlink():
+        raise PermissionError("CalculiX modal .dat file must not be a symlink")
+    if not path.is_file():
+        raise ValueError("CalculiX modal .dat file is missing or not a regular file")
 
     header_seen = False
     rows: list[dict[str, Any]] = []
