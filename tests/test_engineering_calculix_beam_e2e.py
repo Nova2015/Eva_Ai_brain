@@ -123,6 +123,22 @@ def test_real_calculix_cantilever_tip_deflection_matches_beam_theory(
             "fixed-x0-uvw|distributed-free-end-y|static|mm-N-MPa"
         ).encode("ascii")
     ).hexdigest()
+    material = materials.register_material(
+        name="EVA Cantilever Benchmark Steel", family="metal",
+        grade="E2E-ANALYTICAL-BENCHMARK",
+        source_reference="local://e2e-fixture/cantilever-steel",
+        properties={
+            "elastic_modulus": {"value": elastic_modulus_mpa, "unit": "MPa"},
+            "poisson_ratio": {"value": 0.3, "unit": "-"},
+        },
+        owner_id="beam-owner", workspace_id="beam-e2e",
+        actor_id="beam-owner", reviewer_id="beam-reviewer",
+    )
+    approved_material = materials.approve_material(
+        material["material_id"], owner_id="beam-owner",
+        workspace_id="beam-e2e", actor_id="beam-reviewer", approved=True,
+    )
+
     mesh_runs = []
 
     # Refine only the beam-axis spacing while keeping cross-section
