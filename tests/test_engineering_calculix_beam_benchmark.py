@@ -7,7 +7,7 @@ from src.engineering.calculix_beam_benchmark import calculate_cantilever_beam_re
 
 def test_rectangular_cantilever_reference_matches_closed_form():
     result = calculate_cantilever_beam_reference(
-        length_mm=100.0,
+        length_mm=300.0,
         width_mm=10.0,
         depth_mm=20.0,
         end_load_n=100.0,
@@ -16,10 +16,10 @@ def test_rectangular_cantilever_reference_matches_closed_form():
     inertia = 10.0 * 20.0**3 / 12.0
     assert result["second_moment_of_area_mm4"] == pytest.approx(inertia)
     assert result["maximum_tip_deflection_mm"] == pytest.approx(
-        100.0 * 100.0**3 / (3.0 * 210000.0 * inertia)
+        100.0 * 300.0**3 / (3.0 * 210000.0 * inertia)
     )
     assert result["maximum_root_bending_stress_mpa"] == pytest.approx(
-        100.0 * 100.0 * 10.0 / inertia
+        100.0 * 300.0 * 10.0 / inertia
     )
     assert result["slender_beam_screening"] == "applicable"
     assert result["reference_status"] == "analytical_reference_not_certification"
