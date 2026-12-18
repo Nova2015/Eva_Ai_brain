@@ -18,6 +18,8 @@ from . import execution_adapters, report, blender_adapter, calculix_adapter, cal
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
 
 from .topology_routes import router as topology_router
+from .material_process_tool_routes import router as material_process_tool_router
+router.include_router(material_process_tool_router)
 
 
 def _authenticated(user_id: str) -> str:
