@@ -92,7 +92,18 @@ def _write_valid_outputs(output_dir):
     (output_dir / "model.dat").write_text(
         "EVA CalculiX analysis results\n", encoding="utf-8"
     )
-    (output_dir / "model.frd").write_text("1C\n", encoding="ascii")
+    (output_dir / "model.frd").write_text(
+        "    1C\n -4  DISP        4    1\n"
+        " -5  D1          1    2    1    0\n"
+        " -5  D2          1    2    2    0\n"
+        " -5  D3          1    2    3    0\n"
+        " -5  ALL         1    2    0    0    1ALL\n"
+        + "".join(
+            f" -1{node_id:10d}" + "".join(f"{value:12.5E}" for value in vector) + "\n"
+            for node_id, vector in ((1, (0.0, 0.0, 0.0, 0.0)), (2, (0.1, 0.2, 0.0, 0.2236)))
+        )
+        + " -3\n9999\n", encoding="ascii"
+    )
     (output_dir / "model.sta").write_text("STEP INC ATTEMPT COMPLETED\n", encoding="ascii")
 
 
@@ -349,6 +360,35 @@ def test_calculix_timeout_kills_container_and_preserves_failure_state(
     assert calls[-1][1:3] == ["rm", "--force"]
     assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
     assert docker.is_file()
+
+
+def test_calculix_output_validator_parses_nodal_displacement_summary(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    result = calculix_execution._validate_calculix_outputs(output, digest)
+
+    displacement = result["result_summary"]["displacement"]
+    assert displacement["status"] == "parsed"
+    assert displacement["node_count"] == 2
+    assert displacement["maximum_displacement_node_id"] == 2
+    assert displacement["maximum_displacement_magnitude"] == pytest.approx(0.2236068)
+    assert result["result_summary"]["engineering_result_validation"] == "parsed_not_certified"
+
+
+def test_calculix_output_validator_rejects_frd_without_nodal_displacement_block(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    (output / "model.frd").write_text("    1C\n9999\n", encoding="ascii")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="missing a complete nodal DISP block"):
+        calculix_execution._validate_calculix_outputs(output, digest)
 
 
 def test_calculix_output_validator_rejects_missing_or_unexpected_files(tmp_path):
