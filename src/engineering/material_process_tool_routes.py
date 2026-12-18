@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..auth_dependency import get_user_id
 from . import material_process_tool_selection as selection
+from .cnc_cutting_calculator import calculate_cnc_cutting_parameters
 
 
 router = APIRouter(prefix="/material-process-tool", tags=["Engineering Selection"])
@@ -31,6 +32,10 @@ class ToolSelectionRequest(BaseModel):
 class ToolDesignScreenRequest(BaseModel):
     tool_family: str
     design_inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+class CNCCuttingCalculationRequest(BaseModel):
+    inputs: dict[str, Any]
 
 
 def _owner(user_id: str) -> str:
@@ -114,3 +119,16 @@ def screen_tool_design_inputs(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "screening": result}
+
+
+@router.post("/cnc/cutting/calculate")
+def calculate_cnc_cutting(
+    req: CNCCuttingCalculationRequest,
+    user_id: str = Depends(get_user_id),
+):
+    _owner(user_id)
+    try:
+        result = calculate_cnc_cutting_parameters(req.inputs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "calculation": result}
