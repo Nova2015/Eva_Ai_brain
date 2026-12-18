@@ -2263,6 +2263,7 @@ def validate_calculix_input(file_path: str | Path) -> dict[str, Any]:
     has_end_step = False
     has_boundary = False
     has_load = False
+    has_frequency = False
     issues: list[str] = []
     for line_number, raw in enumerate(lines, 1):
         line = raw.strip()
@@ -2293,6 +2294,10 @@ def validate_calculix_input(file_path: str | Path) -> dict[str, Any]:
                 has_end_step = True
             elif keyword == "*BOUNDARY":
                 has_boundary = True
+            elif keyword == "*FREQUENCY":
+                has_frequency = True
+                if not step_open:
+                    issues.append(f"Line {line_number}: *FREQUENCY must be inside a *STEP")
             elif keyword in {"*CLOAD", "*DLOAD", "*DSLOAD"}:
                 has_load = True
             continue
@@ -2339,8 +2344,8 @@ def validate_calculix_input(file_path: str | Path) -> dict[str, Any]:
         issues.append("A complete *STEP / *END STEP block is required")
     if not has_boundary:
         issues.append("No *BOUNDARY condition found")
-    if not has_load:
-        issues.append("No supported load block (*CLOAD, *DLOAD or *DSLOAD) found")
+    if not has_load and not has_frequency:
+        issues.append("No supported load block (*CLOAD, *DLOAD or *DSLOAD) or *FREQUENCY step found")
     missing_nodes = sorted({
         node_id for _, refs in elements for node_id in refs if node_id not in nodes
     })
