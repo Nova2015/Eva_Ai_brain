@@ -90,5 +90,5 @@ def test_parse_modal_table_rejects_nonconsecutive_modes(tmp_path):
 
 
 def test_parse_modal_table_rejects_missing_or_symlink_file(tmp_path):
-    with pytest.raises(ValueError, match="missing the eigenfrequency table"):
+    with pytest.raises(ValueError, match="missing or not a regular file"):
         modal.parse_calculix_modal_frequencies(tmp_path / "missing.dat", requested_modes=1)
