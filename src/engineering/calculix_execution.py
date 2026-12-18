@@ -68,7 +68,8 @@ def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor
         raise KeyError("Governed CalculiX input deck was not found")
     if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
         raise PermissionError("CalculiX deck is outside the requested owner/workspace scope")
-    if record.get("source") != "engineering_generated:calculix_deck":
+    source = record.get("source")
+    if source not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck"}:
         raise PermissionError("Only EVA-generated CalculiX input decks may be executed")
     permissions = record.get("permissions")
     execute_principals = permissions.get("execute", []) if isinstance(permissions, dict) else None
@@ -121,6 +122,7 @@ def stage_calculix_job(
             "deck_sha256": digest,
             "node_count": validation.get("node_count"),
             "element_count": validation.get("element_count"),
+            "analysis_type": "modal_frequency" if record.get("source") == "engineering_generated:calculix_modal_deck" else "linear_static",
             "status": "staged_not_executed",
         }
         manifest_path = job_root / "staged_job.json"
@@ -189,7 +191,7 @@ def _validate_deck_for_execution_permission(
     if record is None:
         raise KeyError("Governed CalculiX input deck was not found")
     if (
-        record.get("source") != "engineering_generated:calculix_deck"
+        record.get("source") not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck"}
         or record.get("owner_id") != owner_id
         or record.get("workspace_id") != workspace_id
     ):
@@ -328,7 +330,8 @@ def build_calculix_execution_identity(staged_job: dict[str, Any], image_digest: 
     if not _HASH.fullmatch(staged_job["deck_sha256"]):
         raise ValueError("CalculiX deck SHA-256 is invalid")
     canonical = json.dumps({
-        "schema": "eva-calculix-docker-v1",
+        "schema": "eva-calculix-docker-v2",
+        "analysis_type": staged_job.get("analysis_type", "linear_static"),
         "image": image_digest,
         "job_id": staged_job["job_id"],
         "deck_data_id": staged_job["deck_data_id"],
@@ -599,7 +602,9 @@ def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL")
     }
 
 
-def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> dict[str, Any]:
+def _validate_calculix_outputs(
+    output_dir: Path, expected_input_sha256: str, *, analysis_type: str = "linear_static",
+) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
     entries = list(output_dir.iterdir())
@@ -650,6 +655,50 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
             "size_bytes": size, "sha256": sha256_file(path),
         })
     by_suffix = {Path(a["name"]).suffix.lower(): a for a in artifacts}
+    if analysis_type == "modal_frequency":
+        if not {".dat", ".frd", ".sta", ".eig"}.issubset(by_suffix):
+            raise ValueError("CalculiX modal analysis must produce non-empty .dat, .frd, .sta and .eig files")
+        dat_path = output_dir / "model.dat"
+        frd_path = output_dir / "model.frd"
+        try:
+            with dat_path.open("r", encoding="ascii", errors="replace") as stream:
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX modal .dat contains oversized or non-finite output")
+                    if re.search(r"\\*+\\s*(?:error|fatal)", line, re.IGNORECASE):
+                        raise ValueError("CalculiX modal .dat contains a fatal solver error")
+            with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+                if not stream.readline(1024).lstrip().startswith("1C"):
+                    raise ValueError("CalculiX modal .frd result has an invalid header")
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX modal .frd contains oversized or non-finite output")
+            from .calculix_modal_analysis import (
+                parse_calculix_modal_frequencies, parse_calculix_modal_shapes,
+            )
+            frequency_summary = parse_calculix_modal_frequencies(dat_path, requested_modes=1)
+            shape_summary = parse_calculix_modal_shapes(
+                frd_path, requested_modes=frequency_summary["mode_count"],
+            )
+            if shape_summary["mode_count"] != frequency_summary["mode_count"]:
+                raise ValueError("CalculiX modal .dat frequency count differs from .frd mode-shape count")
+            sta_path = output_dir / "model.sta"
+            if not sta_path.is_file() or sta_path.is_symlink() or sta_path.stat().st_size <= 0:
+                raise ValueError("CalculiX modal .sta status file is missing or empty")
+            return {
+                "status": "validated", "artifact_count": len(artifacts),
+                "total_size_bytes": total_bytes,
+                "result_summary": {
+                    "frequencies": frequency_summary,
+                    "mode_shapes": shape_summary,
+                    "engineering_result_validation": "parsed_not_certified",
+                },
+                "artifacts": artifacts,
+            }
+        except OSError as exc:
+            raise ValueError("CalculiX modal result files could not be read") from exc
+    if analysis_type != "linear_static":
+        raise ValueError("Unsupported CalculiX analysis type")
     if not {".dat", ".frd", ".sta"}.issubset(by_suffix):
         raise ValueError("CalculiX must produce non-empty .dat, .frd and .sta result files")
     dat_path = output_dir / "model.dat"
@@ -940,7 +989,10 @@ def run_calculix_job(
         if return_code != 0:
             raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
         solver_log = _validate_calculix_solver_log(log_path, return_code=return_code)
-        validated = _validate_calculix_outputs(output_dir, record["sha256"])
+        validated = _validate_calculix_outputs(
+            output_dir, record["sha256"],
+            analysis_type=staged_job.get("analysis_type", "linear_static"),
+        )
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
             if sha256_file(artifact_path) != artifact["sha256"]:
