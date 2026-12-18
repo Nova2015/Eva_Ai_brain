@@ -102,6 +102,19 @@ def _write_valid_outputs(output_dir):
             f" -1{node_id:10d}" + "".join(f"{value:12.5E}" for value in vector) + "\n"
             for node_id, vector in ((1, (0.0, 0.0, 0.0, 0.0)), (2, (0.1, 0.2, 0.0, 0.2236)))
         )
+        + " -3\n"
+        + " -4  STRESS      6    1\n"
+        + " -5  SXX         1    4    1    1\n"
+        + " -5  SYY         1    4    2    2\n"
+        + " -5  SZZ         1    4    3    3\n"
+        + " -5  SXY         1    4    1    2\n"
+        + " -5  SYZ         1    4    2    3\n"
+        + " -5  SZX         1    4    3    1\n"
+        + "".join(
+            f" -1{node_id:10d}" + "".join(f"{value:12.5E}" for value in tensor) + "\n"
+            for node_id, tensor in ((1, (10.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+                                    (2, (0.0, 0.0, 0.0, 0.0, 0.0, 5.0)))
+        )
         + " -3\n9999\n", encoding="ascii"
     )
     (output_dir / "model.sta").write_text("STEP INC ATTEMPT COMPLETED\n", encoding="ascii")
@@ -377,6 +390,39 @@ def test_calculix_output_validator_parses_nodal_displacement_summary(tmp_path):
     assert displacement["maximum_displacement_node_id"] == 2
     assert displacement["maximum_displacement_magnitude"] == pytest.approx(0.2236068)
     assert result["result_summary"]["engineering_result_validation"] == "parsed_not_certified"
+
+
+def test_calculix_output_validator_parses_nodal_von_mises_stress(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    result = calculix_execution._validate_calculix_outputs(output, digest)
+    stress = result["result_summary"]["stress"]
+
+    assert stress["status"] == "parsed"
+    assert stress["node_count"] == 2
+    assert stress["maximum_von_mises_node_id"] == 1
+    assert stress["maximum_von_mises_stress"] == pytest.approx(10.0)
+    assert stress["stress_basis"] == "averaged_nodal"
+    assert result["result_summary"]["engineering_result_validation"] == "parsed_not_certified"
+
+
+def test_calculix_output_validator_rejects_frd_without_complete_stress_block(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    frd = output / "model.frd"
+    content = frd.read_text(encoding="ascii")
+    content = content[:content.index(" -4  STRESS")]
+    frd.write_text(content + "9999\\n", encoding="ascii")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="missing a complete nodal STRESS block"):
+        calculix_execution._validate_calculix_outputs(output, digest)
 
 
 def test_calculix_output_validator_rejects_frd_without_nodal_displacement_block(tmp_path):
