@@ -656,8 +656,10 @@ def _validate_calculix_outputs(
         })
     by_suffix = {Path(a["name"]).suffix.lower(): a for a in artifacts}
     if analysis_type == "modal_frequency":
-        if not {".dat", ".frd", ".sta", ".eig"}.issubset(by_suffix):
-            raise ValueError("CalculiX modal analysis must produce non-empty .dat, .frd, .sta and .eig files")
+        # CalculiX documents .dat and .frd for frequency results and .eig
+        # when STORAGE=YES; a .sta file is not a required modal deliverable.
+        if not {".dat", ".frd", ".eig"}.issubset(by_suffix):
+            raise ValueError("CalculiX modal analysis must produce non-empty .dat, .frd and .eig files")
         dat_path = output_dir / "model.dat"
         frd_path = output_dir / "model.frd"
         try:
@@ -682,9 +684,6 @@ def _validate_calculix_outputs(
             )
             if shape_summary["mode_count"] != frequency_summary["mode_count"]:
                 raise ValueError("CalculiX modal .dat frequency count differs from .frd mode-shape count")
-            sta_path = output_dir / "model.sta"
-            if not sta_path.is_file() or sta_path.is_symlink() or sta_path.stat().st_size <= 0:
-                raise ValueError("CalculiX modal .sta status file is missing or empty")
             return {
                 "status": "validated", "artifact_count": len(artifacts),
                 "total_size_bytes": total_bytes,
