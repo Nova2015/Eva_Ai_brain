@@ -67,9 +67,13 @@ def test_partial_evidence_does_not_claim_a_root_cause():
     assert "before selecting a corrective action" in result["next_step"]
 
 
-def test_empty_evidence_is_rejected():
-    with pytest.raises(ValueError, match="non-empty list"):
-        _run("cnc_machining", "chatter", [])
+def test_empty_evidence_returns_unranked_candidates():
+    result = _run("cnc_machining", "chatter", [])
+    assert result["status"] == "insufficient_evidence"
+    assert all(
+        item["support_level"] == "no_matching_evidence"
+        for item in result["possible_causes"]
+    )
 
 
 def test_unknown_evidence_is_rejected():
@@ -107,7 +111,7 @@ def test_no_matching_evidence_returns_insufficient_evidence():
     result = _run(
         "cnc_machining",
         "chatter",
-        ["cutting_engagement_excessive"],
+        [],
     )
     assert result["status"] == "evidence_supported_candidates"
     assert result["root_cause_confirmed"] is False
