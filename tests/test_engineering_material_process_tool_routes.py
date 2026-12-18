@@ -59,3 +59,39 @@ def test_selection_routes_reject_unknown_process_and_tool_family():
             user_id="owner-1",
         )
     assert tool_error.value.status_code == 404
+
+
+def test_cnc_cutting_calculation_route_is_authenticated_and_advisory():
+    with pytest.raises(HTTPException) as error:
+        api.calculate_cnc_cutting(
+            api.CNCCuttingCalculationRequest(inputs={}),
+            user_id="anonymous",
+        )
+    assert error.value.status_code == 401
+
+    result = api.calculate_cnc_cutting(
+        api.CNCCuttingCalculationRequest(inputs={
+            "operation": "milling",
+            "cutting_speed_m_min": 100,
+            "cutter_diameter_mm": 10,
+            "flute_count": 4,
+            "feed_per_tooth_mm": 0.05,
+            "axial_depth_mm": 2,
+            "radial_width_mm": 5,
+            "specific_cutting_force_n_mm2": 1800,
+            "cutting_data_source": "supplier-datasheet:example",
+        }),
+        user_id="owner-1",
+    )
+    assert result["ok"] is True
+    assert result["calculation"]["results"]["spindle_speed_rpm"] > 0
+    assert result["calculation"]["machine_execution_performed"] is False
+
+
+def test_cnc_cutting_calculation_route_rejects_invalid_inputs():
+    with pytest.raises(HTTPException) as error:
+        api.calculate_cnc_cutting(
+            api.CNCCuttingCalculationRequest(inputs={"operation": "milling"}),
+            user_id="owner-1",
+        )
+    assert error.value.status_code == 400
