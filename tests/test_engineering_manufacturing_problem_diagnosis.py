@@ -56,7 +56,7 @@ def test_cnc_chatter_returns_checks_actions_and_sources():
     assert candidate["sources"][0]["organization"] == "Haas Automation"
 
 
-def test_no_matching_evidence_does_not_claim_a_root_cause():
+def test_partial_evidence_does_not_claim_a_root_cause():
     result = _run(
         "thermoforming",
         "webbing",
@@ -100,3 +100,41 @@ def test_catalog_is_read_only_and_can_be_filtered():
     catalog["processes"][0]["label"] = "tampered"
     fresh = diagnosis.list_diagnosis_catalog("rim_rtm")
     assert fresh["processes"][0]["label"] == "RIM / RTM"
+
+
+
+def test_no_matching_evidence_returns_insufficient_evidence():
+    result = _run(
+        "cnc_machining",
+        "chatter",
+        ["cutting_engagement_excessive"],
+    )
+    assert result["status"] == "evidence_supported_candidates"
+    assert result["root_cause_confirmed"] is False
+    assert all(
+        item["support_level"] == "no_matching_evidence"
+        for item in result["possible_causes"]
+    )
+
+
+def test_api_requires_authentication_and_returns_advisory_diagnosis():
+    from fastapi import HTTPException
+    from src.engineering import routes
+
+    request = routes.ManufacturingProblemDiagnosisRequest(
+        process_id="cnc_machining",
+        defect_code="chatter",
+        workspace_id="plant-a",
+        observed_evidence=["tool_wear_visible"],
+    )
+    with pytest.raises(HTTPException) as error:
+        routes.engineering_diagnose_manufacturing_problem(
+            request, user_id="anonymous"
+        )
+    assert error.value.status_code == 401
+
+    response = routes.engineering_diagnose_manufacturing_problem(
+        request, user_id="owner-1"
+    )
+    assert response["ok"] is True
+    assert response["diagnosis"]["root_cause_confirmed"] is False
