@@ -1,0 +1,102 @@
+import pytest
+
+from src.engineering import manufacturing_problem_diagnosis as diagnosis
+
+
+def _run(process_id, defect_code, evidence, actor_id="owner-1"):
+    return diagnosis.diagnose_manufacturing_problem(
+        process_id=process_id,
+        defect_code=defect_code,
+        observed_evidence=evidence,
+        workspace_id="plant-a",
+        owner_id="owner-1",
+        actor_id=actor_id,
+    )
+
+
+def test_catalog_exposes_all_six_manufacturing_processes():
+    catalog = diagnosis.list_diagnosis_catalog()
+    process_ids = {item["process_id"] for item in catalog["processes"]}
+    assert process_ids == {
+        "injection_molding",
+        "blow_molding",
+        "thermoforming",
+        "compression_molding",
+        "rim_rtm",
+        "cnc_machining",
+    }
+    assert all(item["defects"] for item in catalog["processes"])
+
+
+def test_injection_short_shot_ranks_only_evidence_supported_candidates():
+    result = _run(
+        "injection_molding",
+        "short_shot",
+        ["gate_or_runner_restriction_seen", "defect_at_last_to_fill_region"],
+    )
+    assert result["status"] == "evidence_supported_candidates"
+    assert result["root_cause_confirmed"] is False
+    assert result["possible_causes"][0]["cause_id"] == "restricted_flow_path"
+    assert result["possible_causes"][0]["support_level"] == "stronger_evidence_match"
+    assert result["execution_performed"] is False
+    assert result["engineering_approval"] == "not_granted"
+
+
+def test_cnc_chatter_returns_checks_actions_and_sources():
+    result = _run(
+        "cnc_machining",
+        "chatter",
+        ["tool_overhang_exceeds_tooling_guidance", "workholding_movement_seen"],
+    )
+    candidate = result["possible_causes"][0]
+    assert candidate["cause_id"] == "tool_overhang_or_rigidity"
+    assert candidate["diagnostic_checks"]
+    assert candidate["corrective_actions"]
+    assert candidate["preventive_actions"]
+    assert candidate["sources"][0]["organization"] == "Haas Automation"
+
+
+def test_no_matching_evidence_does_not_claim_a_root_cause():
+    result = _run(
+        "thermoforming",
+        "webbing",
+        ["sheet_temperature_above_validated_window"],
+    )
+    assert result["root_cause_confirmed"] is False
+    assert result["possible_causes"][0]["support_level"] == "partial_evidence_match"
+    assert "before selecting a corrective action" in result["next_step"]
+
+
+def test_empty_evidence_is_rejected():
+    with pytest.raises(ValueError, match="non-empty list"):
+        _run("cnc_machining", "chatter", [])
+
+
+def test_unknown_evidence_is_rejected():
+    with pytest.raises(ValueError, match="Unsupported evidence"):
+        _run("cnc_machining", "chatter", ["increase_rpm"])
+
+
+def test_duplicate_evidence_is_rejected():
+    with pytest.raises(ValueError, match="duplicates"):
+        _run("cnc_machining", "chatter", ["tool_wear_visible", "tool_wear_visible"])
+
+
+def test_unknown_process_and_defect_are_rejected():
+    with pytest.raises(KeyError, match="process"):
+        _run("welding", "porosity", ["unknown"])
+    with pytest.raises(KeyError, match="Defect"):
+        _run("cnc_machining", "short_shot", ["unknown"])
+
+
+def test_diagnosis_requires_authenticated_owner():
+    with pytest.raises(PermissionError, match="data owner"):
+        _run("cnc_machining", "chatter", ["tool_wear_visible"], actor_id="other-user")
+
+
+def test_catalog_is_read_only_and_can_be_filtered():
+    catalog = diagnosis.list_diagnosis_catalog("rim_rtm")
+    assert [item["process_id"] for item in catalog["processes"]] == ["rim_rtm"]
+    catalog["processes"][0]["label"] = "tampered"
+    fresh = diagnosis.list_diagnosis_catalog("rim_rtm")
+    assert fresh["processes"][0]["label"] == "RIM / RTM"
