@@ -240,9 +240,9 @@ def test_modal_result_validator_flags_rigid_body_count_and_frequency_consistency
 
 def test_modal_result_validator_flags_mode_shape_magnitude_and_mode_count_mismatch():
     frequencies, shapes = _modal_result_fixtures()
-    shapes["modes"][1]["maximum_displacement_magnitude"] = 99.0
+    shapes["modes"][0]["maximum_displacement_magnitude"] = 99.0
     shapes["modes"].pop()
     result = modal.validate_calculix_modal_results(frequencies, shapes)
     assert result["status"] == "validation_failed"
     assert "frequency_and_mode_shape_counts_do_not_match" in result["issues"]
-    assert "mode_shape_maximum_magnitude_mismatch:1" not in result["issues"]
+    assert "mode_shape_maximum_magnitude_mismatch:1" in result["issues"]
