@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -189,6 +190,6 @@ def test_real_governed_calculix_column_buckling_matches_euler_reference(
     )
     assert result["outputs"]["result_summary"]["engineering_result_validation"] == "parsed_not_certified"
     assert ".frd" in {
-        __import__("pathlib").Path(item["name"]).suffix
+        Path(item["name"]).suffix
         for item in result["outputs"]["artifacts"]
     }
