@@ -108,10 +108,15 @@ def test_only_refuting_evidence_reports_conflicts_not_insufficient_data():
         "cnc_machining",
         "chatter",
         [],
-        refuted=["tool_wear_visible"],
+        refuted=["cutting_edge_damage_seen"],
     )
     assert result["status"] == "evidence_conflicts_detected"
-    assert result["possible_causes"][0]["support_level"] == "contradicted_by_evidence"
+    contradicted = next(
+        item for item in result["possible_causes"]
+        if item["cause_id"] == "tool_wear_or_damage"
+    )
+    assert contradicted["support_level"] == "contradicted_by_evidence"
+    assert contradicted["refuted_evidence"] == ["cutting_edge_damage_seen"]
     assert result["root_cause_confirmed"] is False
 
 
@@ -191,7 +196,7 @@ def test_api_requires_authentication_and_returns_advisory_diagnosis():
         defect_code="chatter",
         workspace_id="plant-a",
         observed_evidence=[],
-        refuted_evidence=["tool_wear_visible"],
+        refuted_evidence=["cutting_edge_damage_seen"],
     )
     conflict_response = routes.engineering_diagnose_manufacturing_problem(
         conflict_request, user_id="owner-1"
