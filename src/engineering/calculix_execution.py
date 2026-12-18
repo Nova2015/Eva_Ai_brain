@@ -88,6 +88,32 @@ def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor
     return record, path, validation
 
 
+def _read_modal_requested_modes(deck_path: Path) -> int:
+    """Read the requested mode count from a validated EVA modal input deck."""
+    in_frequency = False
+    try:
+        with deck_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                stripped = line.strip()
+                upper = stripped.upper()
+                if upper.startswith("*FREQUENCY"):
+                    in_frequency = True
+                    continue
+                if in_frequency and upper.startswith("*"):
+                    break
+                if in_frequency and stripped and not stripped.startswith("**"):
+                    try:
+                        value = int(stripped.split(",", 1)[0].strip())
+                    except ValueError as exc:
+                        raise ValueError("CalculiX modal deck has an invalid requested mode count") from exc
+                    if not 1 <= value <= 50:
+                        raise ValueError("CalculiX modal deck requested mode count is outside 1..50")
+                    return value
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX modal deck could not be read for its requested mode count") from exc
+    raise ValueError("CalculiX modal deck is missing its *FREQUENCY mode count")
+
+
 def stage_calculix_job(
     deck_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str,
 ) -> dict[str, Any]:
@@ -123,6 +149,7 @@ def stage_calculix_job(
             "node_count": validation.get("node_count"),
             "element_count": validation.get("element_count"),
             "analysis_type": "modal_frequency" if record.get("source") == "engineering_generated:calculix_modal_deck" else "linear_static",
+            "requested_modes": _read_modal_requested_modes(source_path) if record.get("source") == "engineering_generated:calculix_modal_deck" else None,
             "status": "staged_not_executed",
         }
         manifest_path = job_root / "staged_job.json"
@@ -604,6 +631,7 @@ def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL")
 
 def _validate_calculix_outputs(
     output_dir: Path, expected_input_sha256: str, *, analysis_type: str = "linear_static",
+    requested_modes: int = 1,
 ) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
@@ -678,7 +706,9 @@ def _validate_calculix_outputs(
             from .calculix_modal_analysis import (
                 parse_calculix_modal_frequencies, parse_calculix_modal_shapes,
             )
-            frequency_summary = parse_calculix_modal_frequencies(dat_path, requested_modes=1)
+            frequency_summary = parse_calculix_modal_frequencies(
+                dat_path, requested_modes=requested_modes,
+            )
             shape_summary = parse_calculix_modal_shapes(
                 frd_path, requested_modes=frequency_summary["mode_count"],
             )
@@ -991,6 +1021,7 @@ def run_calculix_job(
         validated = _validate_calculix_outputs(
             output_dir, record["sha256"],
             analysis_type=staged_job.get("analysis_type", "linear_static"),
+            requested_modes=staged_job.get("requested_modes") or 1,
         )
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
