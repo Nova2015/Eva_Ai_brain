@@ -833,6 +833,10 @@ def _validate_calculix_outputs(
                     raise ValueError("CalculiX .frd result contains non-finite numerical values")
         displacement_summary = _parse_calculix_frd_displacements(frd_path)
         stress_summary = _parse_calculix_frd_stresses(frd_path)
+        from .calculix_stress_validation import validate_calculix_stress_results
+        stress_validation_summary = validate_calculix_stress_results(
+            stress_summary,
+        )
         force_balance_summary = _parse_calculix_dat_force_balance(dat_path)
         if force_balance_summary["status"] != "balanced":
             raise ValueError("CalculiX nodal force resultant exceeds the global equilibrium tolerance")
@@ -854,8 +858,9 @@ def _validate_calculix_outputs(
         "result_summary": {
             "displacement": displacement_summary,
             "stress": stress_summary,
+            "stress_validation": stress_validation_summary,
             "force_balance": force_balance_summary,
-            "engineering_result_validation": "parsed_not_certified",
+            "engineering_result_validation": "screening_not_certified",
         },
         "artifacts": artifacts,
     }

@@ -393,7 +393,7 @@ def test_calculix_output_validator_parses_nodal_displacement_summary(tmp_path):
     assert displacement["node_count"] == 2
     assert displacement["maximum_displacement_node_id"] == 2
     assert displacement["maximum_displacement_magnitude"] == pytest.approx(0.2236068)
-    assert result["result_summary"]["engineering_result_validation"] == "parsed_not_certified"
+    assert result["result_summary"]["engineering_result_validation"] == "screening_not_certified"
 
 
 def test_calculix_output_validator_parses_nodal_von_mises_stress(tmp_path):
@@ -411,7 +411,15 @@ def test_calculix_output_validator_parses_nodal_von_mises_stress(tmp_path):
     assert stress["maximum_von_mises_node_id"] == 1
     assert stress["maximum_von_mises_stress"] == pytest.approx(10.0)
     assert stress["stress_basis"] == "averaged_nodal"
-    assert result["result_summary"]["engineering_result_validation"] == "parsed_not_certified"
+
+    validation = result["result_summary"]["stress_validation"]
+    assert validation["status"] == "validated_screening"
+    assert validation["maximum_von_mises_stress"] == pytest.approx(10.0)
+    assert validation["recomputed_von_mises_stress"] == pytest.approx(10.0)
+    assert validation["assessment"] == "no_allowable_stress_provided"
+    assert validation["engineering_result_validation"] == "screening_not_certified"
+    assert validation["engineering_approval"] == "not_granted"
+    assert result["result_summary"]["engineering_result_validation"] == "screening_not_certified"
 
 
 def test_calculix_output_validator_rejects_unbalanced_force_resultant(tmp_path):
