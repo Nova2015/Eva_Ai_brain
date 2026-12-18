@@ -116,5 +116,10 @@ def test_real_governed_calculix_modal_frequency_and_mode_shapes(tmp_path, monkey
     assert shapes["status"] == "parsed"
     assert shapes["mode_count"] == frequencies["mode_count"]
     assert all(mode["node_count"] == len(nodes) for mode in shapes["modes"])
-    assert summary["engineering_result_validation"] == "parsed_not_certified"\n    validation = calculix_modal_analysis.validate_calculix_modal_results(\n        frequencies, shapes, expected_rigid_body_modes=0, expected_node_count=len(nodes),\n    )\n    assert validation["status"] == "validated_screening", validation["issues"]\n    assert validation["rigid_body_mode_count"] == 0
+    assert summary["engineering_result_validation"] == "parsed_not_certified"
+    validation = calculix_modal_analysis.validate_calculix_modal_results(
+        frequencies, shapes, expected_rigid_body_modes=0, expected_node_count=len(nodes),
+    )
+    assert validation["status"] == "validated_screening", validation["issues"]
+    assert validation["rigid_body_mode_count"] == 0
     assert ".eig" in {Path(item["name"]).suffix for item in result["outputs"]["artifacts"]}
