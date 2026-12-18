@@ -196,3 +196,102 @@ def parse_calculix_modal_frequencies(
         "angular_frequency_unit": "radians_per_input_time_unit",
         "engineering_result_validation": "parsed_not_certified",
     }
+
+
+
+def parse_calculix_modal_shapes(
+    frd_path: str | Path, *, requested_modes: int,
+) -> dict[str, Any]:
+    """Parse ASCII CalculiX FRD DISP result blocks as ordered modal datasets.
+
+    CalculiX writes one DISP result block for each frequency mode. The FRD
+    dataset order is used as the mode index; binary FRD output is rejected.
+    """
+    if isinstance(requested_modes, bool) or not isinstance(requested_modes, int):
+        raise ValueError("requested_modes must be an integer")
+    if not 1 <= requested_modes <= _MAX_REQUESTED_MODES:
+        raise ValueError("requested_modes is outside the supported range")
+    path = Path(frd_path)
+    if path.is_symlink():
+        raise PermissionError("CalculiX modal .frd file must not be a symlink")
+    if not path.is_file():
+        raise ValueError("CalculiX modal .frd file is missing or not a regular file")
+
+    modes: list[dict[str, Any]] = []
+    active = False
+    components: list[str] = []
+    displacements: dict[int, tuple[float, float, float]] = {}
+    block_count = 0
+    try:
+        with path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX modal .frd contains an oversized record")
+                record = line[1:3] if len(line) >= 3 else ""
+                if record == "-4":
+                    if active:
+                        raise ValueError("CalculiX modal .frd contains a nested result block")
+                    active = line[5:13].strip().upper() == "DISP"
+                    if active:
+                        components = []
+                        displacements = {}
+                        block_count += 1
+                elif active and record == "-5":
+                    components.append(line[5:13].strip().upper())
+                elif active and record == "-1":
+                    if len(line) < 49:
+                        raise ValueError("CalculiX modal DISP record is truncated")
+                    try:
+                        node_id = int(line[3:13].strip())
+                        values = tuple(
+                            float(line[offset:offset + 12].replace("D", "E").replace("d", "e"))
+                            for offset in (13, 25, 37)
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("CalculiX modal DISP record contains invalid fixed-width values") from exc
+                    if node_id <= 0 or node_id in displacements:
+                        raise ValueError("CalculiX modal DISP block contains an invalid or duplicate node ID")
+                    if not all(math.isfinite(value) for value in values):
+                        raise ValueError("CalculiX modal DISP block contains non-finite values")
+                    displacements[node_id] = values
+                    if len(displacements) > 2_000_000:
+                        raise ValueError("CalculiX modal DISP block exceeds the supported node limit")
+                elif active and record == "-3":
+                    if components[:3] != ["D1", "D2", "D3"] or not displacements:
+                        raise ValueError("CalculiX modal DISP block is incomplete")
+                    magnitudes = {
+                        node_id: math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+                        for node_id, v in displacements.items()
+                    }
+                    max_node = max(magnitudes, key=magnitudes.get)
+                    modes.append({
+                        "mode_number": len(modes) + 1,
+                        "dataset_order": len(modes) + 1,
+                        "node_count": len(displacements),
+                        "components": components[:3],
+                        "maximum_displacement_magnitude": magnitudes[max_node],
+                        "maximum_displacement_node_id": max_node,
+                        "nodal_displacements": [
+                            {"node_id": node_id, "d1": values[0], "d2": values[1], "d3": values[2]}
+                            for node_id, values in sorted(displacements.items())
+                        ],
+                    })
+                    active = False
+                    if len(modes) > _MAX_REQUESTED_MODES:
+                        raise ValueError("CalculiX modal .frd exceeds the supported mode limit")
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX modal .frd results could not be read") from exc
+
+    if active:
+        raise ValueError("CalculiX modal .frd ends with an incomplete DISP block")
+    if not modes:
+        raise ValueError("CalculiX modal .frd is missing ASCII nodal DISP mode datasets")
+    return {
+        "status": "parsed",
+        "mode_count": len(modes),
+        "requested_mode_count": requested_modes,
+        "requested_mode_count_satisfied": len(modes) >= requested_modes,
+        "dataset_identity": "ordered_ASCII_FRD_DISP_blocks",
+        "modes": modes,
+        "engineering_result_validation": "parsed_not_certified",
+    }
