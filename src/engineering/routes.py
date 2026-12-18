@@ -244,6 +244,7 @@ class ManufacturingProblemDiagnosisRequest(BaseModel):
     defect_code: str
     workspace_id: str
     observed_evidence: list[str]
+    refuted_evidence: list[str] = Field(default_factory=list)
 
 
 class GmshMeshScriptRequest(BaseModel):
@@ -1393,6 +1394,7 @@ def engineering_diagnose_manufacturing_problem(
             process_id=req.process_id,
             defect_code=req.defect_code,
             observed_evidence=req.observed_evidence,
+            refuted_evidence=req.refuted_evidence,
             workspace_id=req.workspace_id,
             owner_id=actor_id,
             actor_id=actor_id,
