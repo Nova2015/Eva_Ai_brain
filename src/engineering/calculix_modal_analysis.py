@@ -89,11 +89,11 @@ def validate_modal_analysis_request(
 def parse_calculix_modal_frequencies(
     dat_path: str | Path, *, requested_modes: int,
 ) -> dict[str, Any]:
-    """Parse the real eigenfrequency table written to a CalculiX .dat file.
+    """Parse CalculiX's EIGENVALUE OUTPUT section from a .dat file.
 
-    CalculiX reports mode number, eigenvalue, angular frequency, real
-    frequency (cycles/time), and imaginary angular frequency. Negative
-    eigenvalues / non-zero imaginary parts are surfaced, not hidden.
+    The native CCX report identifies the section with spaced lettering and
+    places five report/header lines before the numeric rows. A compact
+    labelled-table form is also accepted for isolated parser fixtures.
     """
     if isinstance(requested_modes, bool) or not isinstance(requested_modes, int):
         raise ValueError("requested_modes must be an integer")
@@ -105,39 +105,61 @@ def parse_calculix_modal_frequencies(
     if not path.is_file():
         raise ValueError("CalculiX modal .dat file is missing or not a regular file")
 
-    header_seen = False
-    rows: list[dict[str, Any]] = []
+    number = r"[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[EeDd][+-]?\\d+)?"
     row_pattern = re.compile(
-        r"^\s*(\d+)\s+"
-        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?)\s+"
-        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?)\s+"
-        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?)\s+"
-        r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?)\s*$"
+        rf"^\\s*(\\d+)\\s+({number})\\s+({number})\\s+({number})\\s+({number})\\s*$"
     )
+    rows: list[dict[str, Any]] = []
+    native_section = False
+    legacy_header = False
+    native_skip = 0
+    started_rows = False
     try:
         with path.open("r", encoding="ascii", errors="strict") as stream:
             for line in stream:
                 if len(line) > 1024 * 1024:
                     raise ValueError("CalculiX modal .dat contains an oversized line")
-                upper = line.upper()
-                if "MODE NO" in upper and "EIGENVALUE" in upper and "FREQUENCY" in upper:
-                    header_seen = True
+                folded = " ".join(line.upper().split())
+                compact = re.sub(r"\\s+", "", line.upper())
+                if "EIGENVALUEOUTPUT" in compact:
+                    native_section = True
+                    native_skip = 5
+                    legacy_header = False
+                    started_rows = False
+                    rows = []
                     continue
-                if not header_seen:
+                if native_section and native_skip:
+                    native_skip -= 1
+                    continue
+                if not native_section and (
+                    "MODE NO" in folded and "EIGENVALUE" in folded and "FREQUENCY" in folded
+                ):
+                    legacy_header = True
+                    started_rows = False
+                    rows = []
+                    continue
+                if not native_section and not legacy_header:
+                    continue
+                stripped = line.strip()
+                if not stripped:
+                    if started_rows:
+                        break
                     continue
                 match = row_pattern.match(line)
                 if not match:
-                    if rows:
+                    if started_rows:
                         break
+                    # Native reports can contain a separator line after the
+                    # five-line preamble; ignore it until the first data row.
                     continue
                 mode_number = int(match.group(1))
                 values = [
                     float(value.replace("D", "E").replace("d", "e"))
                     for value in match.groups()[1:]
                 ]
-                if mode_number <= 0 or mode_number in {
-                    row["mode_number"] for row in rows
-                }:
+                if mode_number <= 0 or any(
+                    row["mode_number"] == mode_number for row in rows
+                ):
                     raise ValueError("CalculiX modal table contains an invalid or duplicate mode number")
                 if not all(math.isfinite(value) for value in values):
                     raise ValueError("CalculiX modal table contains non-finite values")
@@ -154,12 +176,13 @@ def parse_calculix_modal_frequencies(
                         else "real_positive_or_zero"
                     ),
                 })
+                started_rows = True
                 if len(rows) > _MAX_REQUESTED_MODES:
                     raise ValueError("CalculiX modal table exceeds the supported mode limit")
     except (OSError, UnicodeError) as exc:
         raise ValueError("CalculiX modal .dat results could not be read") from exc
 
-    if not header_seen or not rows:
+    if not rows:
         raise ValueError("CalculiX .dat result is missing the eigenfrequency table")
     if [row["mode_number"] for row in rows] != list(range(1, len(rows) + 1)):
         raise ValueError("CalculiX modal table mode numbers must be consecutive from 1")
