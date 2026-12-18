@@ -549,9 +549,12 @@ def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL")
                     continue
                 fields = line.split()
                 if not fields:
+                    # CalculiX .dat force blocks may contain a blank line between
+                    # the header and the first nodal row. Ignore leading blanks;
+                    # close a block only after at least one row was collected.
                     if current:
                         blocks.append(current)
-                    current = None
+                        current = None
                     continue
                 if len(fields) != 4:
                     if current:
