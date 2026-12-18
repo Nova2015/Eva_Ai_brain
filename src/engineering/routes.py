@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, calculix_mesh_converter, blow_molding_dfm, cnc_machining_dfm, compression_molding_dfm, rim_rtm_dfm, thermoforming_dfm, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, calculix_mesh_converter, blow_molding_dfm, cnc_machining_dfm, compression_molding_dfm, rim_rtm_dfm, thermoforming_dfm, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, manufacturing_problem_diagnosis, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -238,6 +238,12 @@ class CNCMachiningDFMRequest(BaseModel):
     workspace_id: str
     analysis: dict[str, Any]
     rules: Optional[dict[str, Any]] = None
+
+class ManufacturingProblemDiagnosisRequest(BaseModel):
+    process_id: str
+    defect_code: str
+    workspace_id: str
+    observed_evidence: list[str]
 
 
 class GmshMeshScriptRequest(BaseModel):
@@ -1357,6 +1363,47 @@ def engineering_analyze_cnc_machining_dfm(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "dfm": result}
+
+
+@router.get("/manufacturing/diagnosis/catalog")
+def engineering_manufacturing_diagnosis_catalog(
+    process_id: Optional[str] = None,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        return {
+            "ok": True,
+            "catalog": manufacturing_problem_diagnosis.list_diagnosis_catalog(process_id),
+        }
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Manufacturing process not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/manufacturing/diagnosis/analyze")
+def engineering_diagnose_manufacturing_problem(
+    req: ManufacturingProblemDiagnosisRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = manufacturing_problem_diagnosis.diagnose_manufacturing_problem(
+            process_id=req.process_id,
+            defect_code=req.defect_code,
+            observed_evidence=req.observed_evidence,
+            workspace_id=req.workspace_id,
+            owner_id=actor_id,
+            actor_id=actor_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "diagnosis": result}
 
 
 @router.post("/mesh/gmsh/script")
