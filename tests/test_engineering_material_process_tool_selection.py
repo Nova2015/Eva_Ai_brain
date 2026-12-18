@@ -146,3 +146,34 @@ def test_selection_catalog_is_read_only_and_covers_tooling_families():
     } <= families
     catalog["tool_design_families"].clear()
     assert selection.list_selection_catalog()["tool_design_families"]
+
+
+def test_material_selection_does_not_give_full_score_when_required_property_is_unavailable(monkeypatch, tmp_path):
+    _approved_material(monkeypatch, tmp_path)
+    result = selection.select_materials(
+        {
+            "density": {"max": 3.0, "unit": "g/cm3"},
+            "yield_strength": {"min": 200, "unit": "MPa"},
+            "fatigue_strength": {"min": 50, "unit": "MPa"},
+        },
+        owner_id="owner-1", workspace_id="plant-a", actor_id="owner-1",
+    )
+    candidate = result["candidates"][0]
+    assert candidate["status"] == "partial_match"
+    assert candidate["score"] == pytest.approx(2 / 3)
+    assert candidate["unavailable_criteria"] == ["fatigue_strength"]
+
+
+def test_process_selection_treats_false_and_whitespace_inputs_as_missing():
+    result = selection.select_processes(
+        {
+            "part_geometry": "part.step",
+            "material": "PP",
+            "wall_thickness": "   ",
+            "mold_concept": False,
+        },
+        candidate_process_ids=["injection_molding"],
+    )
+    candidate = result["candidates"][0]
+    assert candidate["missing_inputs"] == ["wall_thickness", "mold_concept"]
+    assert candidate["input_completeness"] == pytest.approx(0.5)
