@@ -156,7 +156,7 @@ def select_materials(
         matched: list[str] = []
         failed: list[str] = []
         unavailable: list[str] = []
-        evaluated_weight = 0.0
+        total_weight = sum(rule["weight"] for rule in normalized.values())
         matched_weight = 0.0
         props = material.get("properties", {})
         for property_name, rule in normalized.items():
@@ -165,7 +165,6 @@ def select_materials(
                 unavailable.append(property_name)
                 continue
             value = _finite_number(prop.get("value"), f"material.{property_name}")
-            evaluated_weight += rule["weight"]
             meets = (
                 (rule["min"] is None or value >= rule["min"])
                 and (rule["max"] is None or value <= rule["max"])
@@ -175,7 +174,8 @@ def select_materials(
                 matched_weight += rule["weight"]
             else:
                 failed.append(property_name)
-        score = matched_weight / evaluated_weight if evaluated_weight else None
+        score = matched_weight / total_weight if total_weight else 0.0
+        fully_comparable = not unavailable and not failed
         ranked.append({
             "material_id": material["material_id"],
             "name": material["name"],
@@ -186,12 +186,12 @@ def select_materials(
             "matched_criteria": matched,
             "failed_criteria": failed,
             "unavailable_criteria": unavailable,
-            "score": round(score, 6) if score is not None else None,
-            "evaluated_weight": evaluated_weight,
+            "score": round(score, 6),
+            "evaluated_weight": total_weight,
             "status": (
-                "criteria_matched" if score == 1.0
-                else "partial_match" if score is not None and score > 0
-                else "no_comparable_data" if score is None
+                "criteria_matched" if fully_comparable and len(matched) == len(normalized)
+                else "partial_match" if matched
+                else "no_comparable_data" if len(unavailable) == len(normalized)
                 else "criteria_not_met"
             ),
         })
@@ -239,10 +239,9 @@ def select_processes(
         missing = [
             field for field in required
             if field not in part_requirements
-            or part_requirements[field] is None
-            or part_requirements[field] == ""
-            or part_requirements[field] == []
-            or part_requirements[field] == {}
+            or part_requirements[field] is False
+            or (isinstance(part_requirements[field], str) and not part_requirements[field].strip())
+            or (isinstance(part_requirements[field], (list, dict, tuple, set)) and not part_requirements[field])
         ]
         candidates.append({
             "process_id": process["process_id"],
