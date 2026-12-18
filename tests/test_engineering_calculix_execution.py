@@ -418,7 +418,7 @@ def test_calculix_output_validator_rejects_frd_without_complete_stress_block(tmp
     frd = output / "model.frd"
     content = frd.read_text(encoding="ascii")
     content = content[:content.index(" -4  STRESS")]
-    frd.write_text(content + "9999\\n", encoding="ascii")
+    frd.write_text(content + "9999\n", encoding="ascii")
     digest = hashlib.sha256(_deck_text().encode()).hexdigest()
 
     with pytest.raises(ValueError, match="missing a complete nodal STRESS block"):
