@@ -151,9 +151,9 @@ def calculate_cnc_cutting_parameters(inputs: dict[str, Any]) -> dict[str, Any]:
             "machine_efficiency": efficiency,
         },
         "results": {
-            "spindle_speed_rpm": round(spindle_rpm, 3),
-            "feed_rate_mm_min": round(feed_rate, 3),
-            "material_removal_rate_mm3_min": round(mrr, 3),
+            "spindle_speed_rpm": round(spindle_rpm, 6),
+            "feed_rate_mm_min": round(feed_rate, 6),
+            "material_removal_rate_mm3_min": round(mrr, 6),
             "estimated_cutting_power_kw": round(cutting_power_kw, 6),
             "estimated_required_spindle_power_kw": round(required_spindle_power_kw, 6),
             "estimated_cutting_torque_nm": round(cutting_torque_nm, 6),
