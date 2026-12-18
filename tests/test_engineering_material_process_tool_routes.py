@@ -80,6 +80,7 @@ def test_cnc_cutting_calculation_route_is_authenticated_and_advisory():
             "radial_width_mm": 5,
             "specific_cutting_force_n_mm2": 1800,
             "cutting_data_source": "supplier-datasheet:example",
+            "machine_efficiency": 0.8,
         }),
         user_id="owner-1",
     )
