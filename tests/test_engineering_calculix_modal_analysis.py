@@ -92,3 +92,24 @@ def test_parse_modal_table_rejects_nonconsecutive_modes(tmp_path):
 def test_parse_modal_table_rejects_missing_or_symlink_file(tmp_path):
     with pytest.raises(ValueError, match="missing or not a regular file"):
         modal.parse_calculix_modal_frequencies(tmp_path / "missing.dat", requested_modes=1)
+
+
+def test_parse_native_calculix_eigenvalue_output_section(tmp_path):
+    path = tmp_path / "native.dat"
+    path.write_text(
+        " CalculiX report\\n"
+        " E I G E N V A L U E O U T P U T\\n"
+        " header line 1\\n"
+        " header line 2\\n"
+        " header line 3\\n"
+        " header line 4\\n"
+        " header line 5\\n"
+        " 1  1.0000000E+04  1.0000000E+02  1.5915494E+01  0.0000000E+00\\n"
+        " 2  4.0000000E+04  2.0000000E+02  3.1830989E+01  0.0000000E+00\\n"
+        "\\n"
+        " P A R T I C I P A T I O N F A C T O R S\\n",
+        encoding="ascii",
+    )
+    result = modal.parse_calculix_modal_frequencies(path, requested_modes=2)
+    assert result["mode_count"] == 2
+    assert result["modes"][1]["frequency_cycles_per_time"] == pytest.approx(31.830989)
