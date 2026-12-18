@@ -49,13 +49,17 @@ def validate_buckling_analysis_request(
     if not 0 < accuracy_value <= 1:
         raise ValueError("accuracy must be greater than 0 and at most 1")
 
-    if lanczos_vectors is not None:
-        if (
-            isinstance(lanczos_vectors, bool)
-            or not isinstance(lanczos_vectors, int)
-            or not 1 <= lanczos_vectors <= 1000
-        ):
-            raise ValueError("lanczos_vectors must be an integer between 1 and 1000")
+    if lanczos_vectors is None:
+        lanczos_vectors = requested_factors * 2
+
+    if (
+        isinstance(lanczos_vectors, bool)
+        or not isinstance(lanczos_vectors, int)
+        or not requested_factors <= lanczos_vectors <= 1000
+    ):
+        raise ValueError(
+            "lanczos_vectors must be an integer between requested_factors and 1000"
+        )
 
     if (
         isinstance(max_iterations, bool)
@@ -173,4 +177,93 @@ def parse_calculix_buckling_factors(
         "modes": rows,
         "factor_definition": "multiplier_of_load_defined_in_buckle_step",
         "engineering_result_validation": "parsed_not_certified",
+    }
+
+
+def validate_calculix_buckling_results(
+    factors: dict[str, Any],
+    *,
+    expected_mode_count: int | None = None,
+    zero_factor_tolerance: float = 1e-10,
+) -> dict[str, Any]:
+    """Validate parsed linear-buckling factors for screening only."""
+    issues: list[str] = []
+
+    if not isinstance(factors, dict) or factors.get("status") != "parsed":
+        raise ValueError("factors must be a successfully parsed buckling result")
+
+    modes = factors.get("modes")
+    if not isinstance(modes, list) or not modes:
+        raise ValueError("buckling modes must be a non-empty list")
+
+    if (
+        expected_mode_count is not None
+        and (
+            isinstance(expected_mode_count, bool)
+            or not isinstance(expected_mode_count, int)
+            or expected_mode_count < 1
+        )
+    ):
+        raise ValueError("expected_mode_count must be a positive integer")
+
+    tolerance = _finite_number(zero_factor_tolerance, "zero_factor_tolerance")
+    if tolerance < 0:
+        raise ValueError("zero_factor_tolerance must be non-negative")
+
+    mode_numbers: list[int] = []
+    values: list[float] = []
+
+    for mode in modes:
+        if not isinstance(mode, dict):
+            raise ValueError("each buckling mode must be an object")
+
+        number = mode.get("mode_number")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+            raise ValueError("buckling mode number must be a positive integer")
+
+        value = _finite_number(mode.get("buckling_factor"), "buckling_factor")
+        mode_numbers.append(number)
+        values.append(value)
+
+    if mode_numbers != list(range(1, len(modes) + 1)):
+        issues.append("mode_numbers_not_consecutive")
+
+    if len(set(mode_numbers)) != len(mode_numbers):
+        issues.append("duplicate_mode_numbers")
+
+    if expected_mode_count is not None and len(modes) != expected_mode_count:
+        issues.append("unexpected_mode_count")
+
+    if not factors.get("requested_factor_count_satisfied", False):
+        issues.append("requested_factor_count_not_satisfied")
+
+    zero_modes = [
+        index + 1 for index, value in enumerate(values)
+        if abs(value) <= tolerance
+    ]
+    positive_modes = [
+        index + 1 for index, value in enumerate(values) if value > tolerance
+    ]
+    negative_modes = [
+        index + 1 for index, value in enumerate(values) if value < -tolerance
+    ]
+
+    if not positive_modes:
+        issues.append("no_positive_buckling_factors")
+
+    return {
+        "status": "validation_failed" if issues else "validated_screening",
+        "analysis_type": "linear_buckling",
+        "mode_count": len(modes),
+        "positive_mode_numbers": positive_modes,
+        "negative_mode_numbers": negative_modes,
+        "near_zero_mode_numbers": zero_modes,
+        "lowest_positive_factor": (
+            min(values[index - 1] for index in positive_modes)
+            if positive_modes else None
+        ),
+        "issues": issues,
+        "engineering_result_validation": "screening_not_certified",
+        "solver_execution_performed": False,
+        "engineering_approval": "not_granted",
     }

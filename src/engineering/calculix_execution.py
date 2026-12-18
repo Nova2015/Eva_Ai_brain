@@ -733,16 +733,29 @@ def _validate_calculix_outputs(
                 for line in stream:
                     if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
                         raise ValueError("CalculiX buckling .frd contains oversized or non-finite output")
-            from .calculix_buckling_analysis import parse_calculix_buckling_factors
+            from .calculix_buckling_analysis import (
+                parse_calculix_buckling_factors,
+                validate_calculix_buckling_results,
+            )
             factor_summary = parse_calculix_buckling_factors(
                 dat_path, requested_factors=requested_factors,
             )
+            validation_summary = validate_calculix_buckling_results(
+                factor_summary,
+                expected_mode_count=requested_factors,
+            )
+            if validation_summary["status"] != "validated_screening":
+                raise ValueError(
+                    "CalculiX buckling results failed engineering screening: "
+                    + ", ".join(validation_summary["issues"])
+                )
             return {
                 "status": "validated", "artifact_count": len(artifacts),
                 "total_size_bytes": total_bytes,
                 "result_summary": {
                     "buckling_factors": factor_summary,
-                    "engineering_result_validation": "parsed_not_certified",
+                    "buckling_validation": validation_summary,
+                    "engineering_result_validation": "screening_not_certified",
                 },
                 "artifacts": artifacts,
             }

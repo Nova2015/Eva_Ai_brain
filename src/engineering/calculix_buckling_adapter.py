@@ -33,6 +33,7 @@ def build_calculix_buckling_deck(
     requested_factors: int,
     approved: bool,
     accuracy: float = 0.01,
+    lanczos_vectors: int | None = None,
     max_iterations: int = 1000,
     source_classification: str = "confidential",
     project_id: str | None = None,
@@ -51,6 +52,7 @@ def build_calculix_buckling_deck(
     request = validate_buckling_analysis_request(
         requested_factors=requested_factors,
         accuracy=accuracy,
+        lanczos_vectors=lanczos_vectors,
         max_iterations=max_iterations,
     )
     expected_nodes = 4 if element_type == "C3D4" else 8
@@ -199,9 +201,15 @@ def build_calculix_buckling_deck(
         lines.append(f"{node_id}, {dof}, {value:.12g}")
     lines.extend([
         "*END STEP",
-        "*STEP",
+        "*STEP, PERTURBATION",
         "*BUCKLE",
-        f"{request['requested_factor_count']}, {request['accuracy']:.12g}, {request['max_iterations']}",
+        f"{request['requested_factor_count']}, {request['accuracy']:.12g}, "
+        f"{request['lanczos_vectors']}, {request['max_iterations']}",
+        "*CLOAD",
+    ])
+    for node_id, dof, value in normalized_loads:
+        lines.append(f"{node_id}, {dof}, {value:.12g}")
+    lines.extend([
         "*NODE FILE",
         "U",
         "*END STEP",
@@ -260,6 +268,7 @@ def build_calculix_buckling_deck(
         "requested_factor_count": request["requested_factor_count"],
         "accuracy": request["accuracy"],
         "max_iterations": request["max_iterations"],
+        "lanczos_vectors": request["lanczos_vectors"],
         "preload_count": len(normalized_loads),
         "unit_system": "mm-N-MPa",
         "classification": classification,

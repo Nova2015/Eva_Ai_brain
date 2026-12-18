@@ -10,7 +10,7 @@ def test_buckling_request_defaults_are_bounded_and_do_not_execute():
     assert result["analysis_type"] == "linear_buckling"
     assert result["requested_factor_count"] == 3
     assert result["accuracy"] == pytest.approx(0.01)
-    assert result["lanczos_vectors"] is None
+    assert result["lanczos_vectors"] == 6
     assert result["max_iterations"] == 1000
     assert result["solver_execution_performed"] is False
     assert result["engineering_approval"] == "not_granted"
@@ -150,3 +150,87 @@ def test_parse_buckling_rejects_symlink(tmp_path):
         pytest.skip("symlinks are unavailable on this platform")
     with pytest.raises(PermissionError, match="symlink"):
         buckling.parse_calculix_buckling_factors(link, requested_factors=1)
+
+
+def _buckling_validation_fixture(modes=None, requested_satisfied=True):
+    if modes is None:
+        modes = [
+            {"mode_number": 1, "buckling_factor": -1.5},
+            {"mode_number": 2, "buckling_factor": 2.5},
+            {"mode_number": 3, "buckling_factor": 3.5},
+        ]
+    return {
+        "status": "parsed",
+        "analysis_type": "linear_buckling",
+        "mode_count": len(modes),
+        "requested_factor_count_satisfied": requested_satisfied,
+        "modes": modes,
+    }
+
+
+def test_validate_buckling_results_accepts_valid_signed_factors():
+    result = buckling.validate_calculix_buckling_results(
+        _buckling_validation_fixture(),
+        expected_mode_count=3,
+    )
+    assert result["status"] == "validated_screening"
+    assert result["positive_mode_numbers"] == [2, 3]
+    assert result["negative_mode_numbers"] == [1]
+    assert result["lowest_positive_factor"] == pytest.approx(2.5)
+    assert result["engineering_result_validation"] == "screening_not_certified"
+
+
+def test_validate_buckling_results_rejects_no_positive_factors():
+    result = buckling.validate_calculix_buckling_results(
+        _buckling_validation_fixture([
+            {"mode_number": 1, "buckling_factor": -1.5},
+            {"mode_number": 2, "buckling_factor": 0.0},
+        ])
+    )
+    assert result["status"] == "validation_failed"
+    assert "no_positive_buckling_factors" in result["issues"]
+
+
+def test_validate_buckling_results_identifies_near_zero_factors():
+    result = buckling.validate_calculix_buckling_results(
+        _buckling_validation_fixture([
+            {"mode_number": 1, "buckling_factor": 1e-12},
+            {"mode_number": 2, "buckling_factor": 2.5},
+        ]),
+        zero_factor_tolerance=1e-10,
+    )
+    assert result["near_zero_mode_numbers"] == [1]
+    assert result["positive_mode_numbers"] == [2]
+
+
+def test_validate_buckling_results_rejects_unexpected_mode_count():
+    result = buckling.validate_calculix_buckling_results(
+        _buckling_validation_fixture(),
+        expected_mode_count=6,
+    )
+    assert result["status"] == "validation_failed"
+    assert "unexpected_mode_count" in result["issues"]
+
+
+def test_validate_buckling_results_rejects_incomplete_requested_count():
+    result = buckling.validate_calculix_buckling_results(
+        _buckling_validation_fixture(requested_satisfied=False)
+    )
+    assert result["status"] == "validation_failed"
+    assert "requested_factor_count_not_satisfied" in result["issues"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_validate_buckling_results_rejects_non_finite_factors(value):
+    with pytest.raises(ValueError, match="buckling_factor"):
+        buckling.validate_calculix_buckling_results(
+            _buckling_validation_fixture([
+                {"mode_number": 1, "buckling_factor": value},
+            ])
+        )
+
+
+@pytest.mark.parametrize("invalid", [None, {}, {"status": "failed"}])
+def test_validate_buckling_results_rejects_invalid_input(invalid):
+    with pytest.raises(ValueError):
+        buckling.validate_calculix_buckling_results(invalid)

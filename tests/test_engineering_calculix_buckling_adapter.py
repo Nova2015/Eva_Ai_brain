@@ -64,7 +64,8 @@ def test_buckling_deck_contains_preload_then_buckle_step(tmp_path, monkeypatch):
     assert manifest["requested_factor_count"] == 5
     assert manifest["preload_count"] == 1
     assert deck.index("*STATIC") < deck.index("*CLOAD") < deck.index("*END STEP")
-    assert "*BUCKLE\n5, 0.01, 1000" in deck
+    assert "*BUCKLE\n5, 0.01, 10, 1000" in deck
+    assert manifest["lanczos_vectors"] == 10
     assert "*NODE FILE\nU" in deck
     assert manifest["validation"]["ok"] is True
 

@@ -188,7 +188,12 @@ def test_real_governed_calculix_column_buckling_matches_euler_reference(
         f"fixed-free Euler reference {euler_critical_load_n:.6g} N "
         f"by {relative_error:.1%} (limit 40%)"
     )
-    assert result["outputs"]["result_summary"]["engineering_result_validation"] == "parsed_not_certified"
+    assert result["outputs"]["result_summary"]["engineering_result_validation"] == "screening_not_certified"
+
+    validation = result["outputs"]["result_summary"]["buckling_validation"]
+    assert validation["status"] == "validated_screening"
+    assert validation["lowest_positive_factor"] > 0
+    assert validation["engineering_result_validation"] == "screening_not_certified"
     assert ".frd" in {
         Path(item["name"]).suffix
         for item in result["outputs"]["artifacts"]
