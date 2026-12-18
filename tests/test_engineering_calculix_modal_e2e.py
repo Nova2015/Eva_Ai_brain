@@ -109,6 +109,8 @@ def test_real_governed_calculix_modal_frequency_and_mode_shapes(tmp_path, monkey
     shapes = summary["mode_shapes"]
     assert frequencies["status"] == "parsed"
     assert frequencies["mode_count"] >= 1
+    assert frequencies["requested_mode_count"] == 6
+    assert frequencies["requested_mode_count_satisfied"] is True
     assert all(mode["frequency_cycles_per_time"] > 0 for mode in frequencies["modes"])
     assert all(mode["mode_stability"] == "real_positive_or_zero" for mode in frequencies["modes"])
     assert shapes["status"] == "parsed"
