@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..auth_dependency import get_user_id
 from . import material_process_tool_selection as selection
-from .cnc_cutting_calculator import calculate_cnc_cutting_parameters
+from .cnc_cutting_calculator import (\n    calculate_cnc_cutting_parameters,\n    calculate_cnc_tool_life_and_cutting_force,\n)
 
 
 router = APIRouter(prefix="/material-process-tool", tags=["Engineering Selection"])
@@ -132,3 +132,21 @@ def calculate_cnc_cutting(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "calculation": result}
+
+
+
+class CNCToolLifeForceRequest(BaseModel):
+    inputs: dict[str, Any]
+
+
+@router.post("/cnc/tool-life-force/calculate")
+def calculate_cnc_tool_life_force(
+    req: CNCToolLifeForceRequest,
+    user_id: str = Depends(get_user_id),
+):
+    _owner(user_id)
+    try:
+        result = calculate_cnc_tool_life_and_cutting_force(req.inputs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "assessment": result}
