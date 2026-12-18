@@ -1529,3 +1529,63 @@ def test_calculix_api_execute_consumes_approval_and_rejects_replay(
     replay = client.post("/engineering/fea/calculix/execute", json=execute_payload)
     assert replay.status_code == 403, replay.text
     assert len(launches) == 1
+
+
+def _write_modal_outputs(output_dir):
+    (output_dir / "model.dat").write_text(
+        " CalculiX modal report\\n"
+        " E I G E N V A L U E O U T P U T\\n"
+        " header 1\\nheader 2\\nheader 3\\nheader 4\\nheader 5\\n"
+        " 1 1.0E+04 1.0E+02 1.5915E+01 0.0E+00\\n"
+        " 2 4.0E+04 2.0E+02 3.1831E+01 0.0E+00\\n\\n",
+        encoding="ascii",
+    )
+    def block(scale):
+        lines = [" -4  DISP        4    1", " -5  D1          1    2    1    0",
+                 " -5  D2          1    2    2    0", " -5  D3          1    2    3    0"]
+        for node_id in range(1, 5):
+            lines.append(
+                f" -1{node_id:10d}{0.0:12.5E}{scale * node_id:12.5E}{0.0:12.5E}"
+            )
+        lines.append(" -3")
+        return "\\n".join(lines) + "\\n"
+    (output_dir / "model.frd").write_text(
+        "    1C\\n" + block(0.01) + block(0.02) + "9999\\n", encoding="ascii"
+    )
+    (output_dir / "model.eig").write_bytes(b"CalculiX binary eigenmode storage")
+
+
+def test_calculix_modal_output_validator_parses_dat_frd_and_eig_without_sta(tmp_path):
+    output = tmp_path / "modal-output"
+    output.mkdir()
+    deck_text = "*HEADING\\nmodal fixture\\n"
+    (output / "model.inp").write_text(deck_text, encoding="ascii")
+    digest = hashlib.sha256(deck_text.encode("ascii")).hexdigest()
+    _write_modal_outputs(output)
+
+    result = calculix_execution._validate_calculix_outputs(
+        output, digest, analysis_type="modal_frequency",
+    )
+    summary = result["result_summary"]
+    assert result["status"] == "validated"
+    assert summary["frequencies"]["mode_count"] == 2
+    assert summary["mode_shapes"]["mode_count"] == 2
+    assert summary["engineering_result_validation"] == "parsed_not_certified"
+    assert {Path(item["name"]).suffix for item in result["artifacts"]} == {
+        ".dat", ".frd", ".eig",
+    }
+
+
+def test_calculix_modal_output_validator_requires_eig_storage_file(tmp_path):
+    output = tmp_path / "modal-output"
+    output.mkdir()
+    deck_text = "*HEADING\\nmodal fixture\\n"
+    (output / "model.inp").write_text(deck_text, encoding="ascii")
+    digest = hashlib.sha256(deck_text.encode("ascii")).hexdigest()
+    _write_modal_outputs(output)
+    (output / "model.eig").unlink()
+
+    with pytest.raises(ValueError, match="non-empty .dat, .frd and .eig"):
+        calculix_execution._validate_calculix_outputs(
+            output, digest, analysis_type="modal_frequency",
+        )
