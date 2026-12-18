@@ -41,7 +41,7 @@ def calculate_cnc_cutting_parameters(inputs: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(inputs, dict):
         raise ValueError("inputs must be a dictionary")
     operation = inputs.get("operation")
-    if operation not in {"milling", "drilling", "turning"}:
+    if not isinstance(operation, str) or operation not in {"milling", "drilling", "turning"}:
         raise ValueError("operation must be milling, drilling, or turning")
 
     source = inputs.get("cutting_data_source")
