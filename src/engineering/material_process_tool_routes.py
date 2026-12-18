@@ -8,7 +8,10 @@ from pydantic import BaseModel, Field
 
 from ..auth_dependency import get_user_id
 from . import material_process_tool_selection as selection
-from .cnc_cutting_calculator import (\n    calculate_cnc_cutting_parameters,\n    calculate_cnc_tool_life_and_cutting_force,\n)
+from .cnc_cutting_calculator import (
+    calculate_cnc_cutting_parameters,
+    calculate_cnc_tool_life_and_cutting_force,
+)
 
 
 router = APIRouter(prefix="/material-process-tool", tags=["Engineering Selection"])
