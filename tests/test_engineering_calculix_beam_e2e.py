@@ -143,7 +143,7 @@ def test_real_calculix_cantilever_tip_deflection_matches_beam_theory(
 
     # Uniformly refine all three mesh directions while preserving the
     # physical model, material, load distribution, supports and solver.
-    for nx, ny, nz in ((10, 2, 1), (20, 4, 2), (40, 8, 4)):
+    for nx, ny, nz in ((10, 2, 1), (20, 4, 2), (40, 8, 4), (80, 16, 8)):
         mesh_path = tmp_path / f"cantilever-nx{nx}.msh"
         mesh_info = _structured_cantilever_hex_msh(
             mesh_path, length=length_mm, depth=depth_mm, width=width_mm,
