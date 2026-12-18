@@ -1,6 +1,6 @@
 """Approval-gated, offline Docker execution for governed CalculiX input decks.
 
-Only EVA-generated, validated linear-static decks are accepted. The solver runs in a
+Only EVA-generated, validated linear-static and modal-frequency decks are accepted. The solver runs in a
 digest-pinned container with no network, a read-only root filesystem, bounded resources,
 and a single writable output mount. This module never starts a physical machine.
 """
