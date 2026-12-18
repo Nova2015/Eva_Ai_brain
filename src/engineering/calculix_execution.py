@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -398,6 +399,65 @@ def _verify_local_image(docker: Path, image_digest: str) -> None:
             raise PermissionError("Local Docker RepoDigest differs from the approved CalculiX image")
 
 
+def _parse_calculix_frd_displacements(frd_path: Path) -> dict[str, Any]:
+    """Parse the final ASCII FRD DISP block using CalculiX fixed-width records."""
+    components: list[str] = []
+    displacements: dict[int, tuple[float, float, float]] = {}
+    active = False
+    block_closed = False
+    try:
+        with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .frd result contains an oversized record")
+                record = line[1:3] if len(line) >= 3 else ""
+                if record == "-4":
+                    active = line[5:13].strip().upper() == "DISP"
+                    if active:
+                        components = []
+                        displacements = {}
+                        block_closed = False
+                elif active and record == "-5":
+                    components.append(line[5:13].strip().upper())
+                elif active and record == "-1":
+                    if len(line) < 49:
+                        raise ValueError("CalculiX DISP record is truncated")
+                    try:
+                        node_id = int(line[3:13].strip())
+                        values = tuple(
+                            float(line[offset:offset + 12].replace("D", "E"))
+                            for offset in (13, 25, 37)
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("CalculiX DISP record contains invalid fixed-width values") from exc
+                    if node_id <= 0 or node_id in displacements:
+                        raise ValueError("CalculiX DISP block contains an invalid or duplicate node ID")
+                    if not all(math.isfinite(value) for value in values):
+                        raise ValueError("CalculiX DISP block contains non-finite displacement values")
+                    displacements[node_id] = values
+                elif active and record == "-3":
+                    block_closed = True
+                    active = False
+    except OSError as exc:
+        raise ValueError("CalculiX .frd displacement results could not be read") from exc
+
+    if not block_closed or components[:3] != ["D1", "D2", "D3"] or not displacements:
+        raise ValueError("CalculiX .frd result is missing a complete nodal DISP block")
+    magnitudes = {
+        node_id: math.sqrt(values[0] ** 2 + values[1] ** 2 + values[2] ** 2)
+        for node_id, values in displacements.items()
+    }
+    max_node = max(magnitudes, key=magnitudes.get)
+    return {
+        "status": "parsed",
+        "node_count": len(displacements),
+        "components": components[:3],
+        "maximum_displacement_magnitude": magnitudes[max_node],
+        "maximum_displacement_node_id": max_node,
+        "unit": "consistent_with_input_deck",
+    }
+
+
 def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
@@ -474,6 +534,7 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
                     raise ValueError("CalculiX .frd result contains an oversized record")
                 if _NONFINITE_OUTPUT.search(line):
                     raise ValueError("CalculiX .frd result contains non-finite numerical values")
+        displacement_summary = _parse_calculix_frd_displacements(frd_path)
         sta_path = output_dir / "model.sta"
         with sta_path.open("r", encoding="ascii", errors="replace") as stream:
             sta_head = stream.read(4096).upper()
@@ -489,6 +550,10 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         "status": "validated",
         "artifact_count": len(artifacts),
         "total_size_bytes": total_bytes,
+        "result_summary": {
+            "displacement": displacement_summary,
+            "engineering_result_validation": "parsed_not_certified",
+        },
         "artifacts": artifacts,
     }
 
