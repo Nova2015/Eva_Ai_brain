@@ -437,8 +437,9 @@ def diagnose_manufacturing_problem(
     workspace_id: str,
     owner_id: str,
     actor_id: str,
+    refuted_evidence: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Rank possible causes from observed evidence; never claim a confirmed root cause."""
+    """Rank causes using observed and explicitly refuting evidence; never confirm a root cause."""
     process_id = _non_empty_string(process_id, "process_id")
     defect_code = _non_empty_string(defect_code, "defect_code")
     workspace_id = _non_empty_string(workspace_id, "workspace_id")
@@ -458,6 +459,16 @@ def diagnose_manufacturing_problem(
         raise ValueError("observed_evidence entries must be non-empty strings")
     if len(set(observed_evidence)) != len(observed_evidence):
         raise ValueError("observed_evidence must not contain duplicates")
+    if refuted_evidence is None:
+        refuted_evidence = []
+    if not isinstance(refuted_evidence, list):
+        raise ValueError("refuted_evidence must be a list")
+    if any(not isinstance(item, str) or not item.strip() for item in refuted_evidence):
+        raise ValueError("refuted_evidence entries must be non-empty strings")
+    if len(set(refuted_evidence)) != len(refuted_evidence):
+        raise ValueError("refuted_evidence must not contain duplicates")
+    if set(observed_evidence) & set(refuted_evidence):
+        raise ValueError("Evidence cannot be both observed and refuted")
 
     defect = process["defects"][defect_code]
     allowed = {
@@ -466,7 +477,8 @@ def diagnose_manufacturing_problem(
         for evidence in cause["evidence"]
     }
     supplied = set(observed_evidence)
-    unknown = supplied - allowed
+    refuted = set(refuted_evidence)
+    unknown = (supplied | refuted) - allowed
     if unknown:
         raise ValueError("Unsupported evidence for selected defect: " + ", ".join(sorted(unknown)))
 
@@ -474,16 +486,21 @@ def diagnose_manufacturing_problem(
     for cause in defect["causes"]:
         required = set(cause["evidence"])
         matched = sorted(required & supplied)
-        missing = sorted(required - supplied)
+        contradicted = sorted(required & refuted)
+        missing = sorted(required - supplied - refuted)
         candidates.append({
             "cause_id": cause["cause_id"],
             "title": cause["title"],
             "matched_evidence": matched,
+            "refuted_evidence": contradicted,
             "missing_evidence": missing,
             "evidence_match_count": len(matched),
+            "evidence_refuted_count": len(contradicted),
             "evidence_total": len(required),
             "support_level": (
-                "stronger_evidence_match" if matched and not missing
+                "mixed_evidence" if matched and contradicted
+                else "contradicted_by_evidence" if contradicted
+                else "stronger_evidence_match" if matched and not missing
                 else "partial_evidence_match" if matched
                 else "no_matching_evidence"
             ),
@@ -498,27 +515,40 @@ def diagnose_manufacturing_problem(
     candidates.sort(
         key=lambda item: (
             item["evidence_match_count"],
+            -item["evidence_refuted_count"],
             item["evidence_match_count"] / item["evidence_total"],
         ),
         reverse=True,
     )
     matched_count = sum(item["evidence_match_count"] for item in candidates)
+    refuted_count = sum(item["evidence_refuted_count"] for item in candidates)
+    conflicts_detected = refuted_count > 0
     return {
         "analysis_type": "manufacturing_problem_diagnosis",
-        "catalog_version": "eva-manufacturing-diagnosis-0.1",
+        "catalog_version": "eva-manufacturing-diagnosis-0.2.0",
         "process_id": process_id,
         "process": process["label"],
         "defect_code": defect_code,
         "defect": defect["label"],
         "workspace_id": workspace_id,
-        "status": "evidence_supported_candidates" if matched_count else "insufficient_evidence",
+        "status": (
+            "evidence_supported_candidates" if matched_count
+            else "evidence_conflicts_detected" if conflicts_detected
+            else "insufficient_evidence"
+        ),
         "root_cause_confirmed": False,
-        "ranking_method": "deterministic_observed_evidence_match_not_probability",
+        "ranking_method": "deterministic_positive_and_refuting_observed_evidence_not_probability",
         "observed_evidence": sorted(supplied),
+        "refuted_evidence": sorted(refuted),
+        "evidence_conflicts_detected": conflicts_detected,
         "possible_causes": candidates,
         "next_step": (
-            "Run the listed diagnostic checks for the highest-ranked candidates and record measured results before selecting a corrective action."
+            "Resolve the listed evidence conflicts, then run the diagnostic checks for the highest-ranked candidates before selecting a corrective action."
+            if matched_count and conflicts_detected
+            else "Run the listed diagnostic checks for the highest-ranked candidates and record measured results before selecting a corrective action."
             if matched_count
+            else "Review the refuting observations and collect additional diagnostic evidence; the current observations do not support ranking a cause."
+            if conflicts_detected
             else "Collect the listed diagnostic evidence first; the current observations do not support ranking a cause."
         ),
         "safety_boundary": (
