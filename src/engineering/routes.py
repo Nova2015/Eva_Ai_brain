@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, calculix_mesh_converter, blow_molding_dfm, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, calculix_mesh_converter, blow_molding_dfm, thermoforming_dfm, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
@@ -206,6 +206,13 @@ class InjectionMoldingDFMRequest(BaseModel):
 
 
 class BlowMoldingDFMRequest(BaseModel):
+    material_id: str
+    workspace_id: str
+    analysis: dict[str, Any]
+    rules: Optional[dict[str, Any]] = None
+
+
+class ThermoformingDFMRequest(BaseModel):
     material_id: str
     workspace_id: str
     analysis: dict[str, Any]
@@ -1220,6 +1227,30 @@ def engineering_analyze_blow_molding_dfm(
     actor_id = _authenticated(user_id)
     try:
         result = blow_molding_dfm.analyze_blow_molding_dfm(
+            req.analysis,
+            material_id=req.material_id,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            actor_id=actor_id,
+            rules=req.rules,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Approved material record not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "dfm": result}
+
+
+@router.post("/dfm/thermoforming/analyze")
+def engineering_analyze_thermoforming_dfm(
+    req: ThermoformingDFMRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = thermoforming_dfm.analyze_thermoforming_dfm(
             req.analysis,
             material_id=req.material_id,
             owner_id=actor_id,
