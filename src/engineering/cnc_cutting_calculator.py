@@ -52,7 +52,7 @@ def calculate_cnc_cutting_parameters(inputs: dict[str, Any]) -> dict[str, Any]:
         inputs.get("specific_cutting_force_n_mm2"),
         "specific_cutting_force_n_mm2",
     )
-    efficiency = _positive(inputs.get("machine_efficiency", 1.0), "machine_efficiency")
+    efficiency = _positive(inputs.get("machine_efficiency"), "machine_efficiency")
     if efficiency > 1:
         raise ValueError("machine_efficiency must be greater than 0 and at most 1")
 
