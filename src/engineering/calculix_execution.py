@@ -527,6 +527,75 @@ def _parse_calculix_frd_stresses(frd_path: Path) -> dict[str, Any]:
     }
 
 
+def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL") -> dict[str, Any]:
+    """Check global equilibrium from CalculiX nodal RF output for one complete set."""
+    header = re.compile(
+        rf"^\\s*forces \\(fx,fy,fz\\) for set {re.escape(set_name)} and time\\b",
+        re.IGNORECASE,
+    )
+    blocks = []
+    current = None
+    try:
+        with dat_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .dat force output contains an oversized record")
+                if header.search(line):
+                    if current:
+                        blocks.append(current)
+                    current = []
+                    continue
+                if current is None:
+                    continue
+                fields = line.split()
+                if not fields:
+                    if current:
+                        blocks.append(current)
+                    current = None
+                    continue
+                if len(fields) != 4:
+                    if current:
+                        blocks.append(current)
+                    current = None
+                    continue
+                try:
+                    node_id = int(fields[0])
+                    vector = tuple(float(value.replace("D", "E")) for value in fields[1:])
+                except ValueError:
+                    if current:
+                        blocks.append(current)
+                    current = None
+                    continue
+                if node_id <= 0 or any(row[0] == node_id for row in current):
+                    raise ValueError("CalculiX force output contains an invalid or duplicate node ID")
+                if not all(math.isfinite(value) for value in vector):
+                    raise ValueError("CalculiX force output contains non-finite values")
+                current.append((node_id, vector))
+            if current:
+                blocks.append(current)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX .dat force results could not be read") from exc
+    if not blocks or not blocks[-1]:
+        raise ValueError(f"CalculiX .dat result is missing nodal RF output for set {set_name}")
+    rows = blocks[-1]
+    resultant = tuple(sum(row[1][axis] for row in rows) for axis in range(3))
+    residual = math.sqrt(sum(value * value for value in resultant))
+    scale = sum(math.sqrt(sum(value * value for value in row[1])) for row in rows)
+    relative = residual / scale if scale > 0 else 0.0
+    tolerance = 1e-4
+    return {
+        "status": "balanced" if relative <= tolerance else "unbalanced",
+        "set_name": set_name,
+        "node_count": len(rows),
+        "resultant_force": list(resultant),
+        "resultant_magnitude": residual,
+        "relative_residual": relative,
+        "relative_tolerance": tolerance,
+        "unit": "consistent_with_input_deck",
+        "force_semantics": "RF_external_forces_reactions_plus_applied_nodal_loads",
+    }
+
+
 def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
@@ -605,6 +674,9 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
                     raise ValueError("CalculiX .frd result contains non-finite numerical values")
         displacement_summary = _parse_calculix_frd_displacements(frd_path)
         stress_summary = _parse_calculix_frd_stresses(frd_path)
+        force_balance_summary = _parse_calculix_dat_force_balance(dat_path)
+        if force_balance_summary["status"] != "balanced":
+            raise ValueError("CalculiX nodal force resultant exceeds the global equilibrium tolerance")
         sta_path = output_dir / "model.sta"
         with sta_path.open("r", encoding="ascii", errors="replace") as stream:
             sta_head = stream.read(4096).upper()
@@ -623,6 +695,7 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         "result_summary": {
             "displacement": displacement_summary,
             "stress": stress_summary,
+            "force_balance": force_balance_summary,
             "engineering_result_validation": "parsed_not_certified",
         },
         "artifacts": artifacts,
