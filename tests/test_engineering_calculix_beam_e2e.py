@@ -256,7 +256,7 @@ def test_real_calculix_cantilever_tip_deflection_matches_beam_theory(
     convergence = calculix_mesh_convergence.assess_calculix_mesh_convergence(
         mesh_runs, relative_tolerance=0.10,
     )
-    assert convergence["mesh_run_count"] == 3
+    assert convergence["mesh_run_count"] == 4
     assert convergence["engineering_convergence"] == "screening_only_not_certified"
     assert convergence["status"] == "converged_screening", (
         "Cantilever mesh refinement did not converge within 10%: "
