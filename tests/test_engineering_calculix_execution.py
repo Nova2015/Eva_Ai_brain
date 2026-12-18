@@ -1564,7 +1564,7 @@ def test_calculix_modal_output_validator_parses_dat_frd_and_eig_without_sta(tmp_
     _write_modal_outputs(output)
 
     result = calculix_execution._validate_calculix_outputs(
-        output, digest, analysis_type="modal_frequency",
+        output, digest, analysis_type="modal_frequency", requested_modes=2,
     )
     summary = result["result_summary"]
     assert result["status"] == "validated"
