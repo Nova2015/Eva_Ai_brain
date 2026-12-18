@@ -10,7 +10,7 @@ from ..auth_dependency import get_user_id
 from . import material_process_tool_selection as selection
 
 
-router = APIRouter(prefix="/engineering/material-process-tool", tags=["Engineering Selection"])
+router = APIRouter(prefix="/material-process-tool", tags=["Engineering Selection"])
 
 
 class MaterialSelectionRequest(BaseModel):
