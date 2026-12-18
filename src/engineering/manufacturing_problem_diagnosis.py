@@ -452,8 +452,8 @@ def diagnose_manufacturing_problem(
     process = _CATALOG[process_id]
     if defect_code not in process["defects"]:
         raise KeyError("Defect not found for the selected manufacturing process")
-    if not isinstance(observed_evidence, list) or not observed_evidence:
-        raise ValueError("observed_evidence must be a non-empty list")
+    if not isinstance(observed_evidence, list):
+        raise ValueError("observed_evidence must be a list")
     if any(not isinstance(item, str) or not item.strip() for item in observed_evidence):
         raise ValueError("observed_evidence entries must be non-empty strings")
     if len(set(observed_evidence)) != len(observed_evidence):
