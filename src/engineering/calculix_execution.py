@@ -530,7 +530,7 @@ def _parse_calculix_frd_stresses(frd_path: Path) -> dict[str, Any]:
 def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL") -> dict[str, Any]:
     """Check global equilibrium from CalculiX nodal RF output for one complete set."""
     header = re.compile(
-        rf"^\\s*forces \\(fx,fy,fz\\) for set {re.escape(set_name)} and time\\b",
+        rf"^\s*forces \(fx,fy,fz\) for set {re.escape(set_name)} and time\b",
         re.IGNORECASE,
     )
     blocks = []
