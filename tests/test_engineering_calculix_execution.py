@@ -551,6 +551,35 @@ def test_calculix_solver_log_requires_completion_and_finite_output(tmp_path):
         calculix_execution._validate_calculix_solver_log(log)
 
 
+def test_calculix_solver_log_reports_warnings_without_claiming_convergence(tmp_path):
+    log = tmp_path / "solver.log"
+    log.write_text("CalculiX warning: reduced time increment\\nJob finished\\n", encoding="utf-8")
+    result = calculix_execution._validate_calculix_solver_log(log, return_code=0)
+    assert result["solver_status"] == "completed_with_warnings"
+    assert result["warning_count"] == 1
+    assert result["convergence_claim"] == "not_established_by_stdout"
+
+
+@pytest.mark.parametrize("message", [
+    "THE ANALYSIS HAS NOT BEEN COMPLETED",
+    "Too many increments",
+    "No convergence",
+    "Failed to converge",
+])
+def test_calculix_solver_log_rejects_incomplete_analysis_markers(tmp_path, message):
+    log = tmp_path / "solver.log"
+    log.write_text(message + "\\nJob finished\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="incomplete or unconverged"):
+        calculix_execution._validate_calculix_solver_log(log)
+
+
+def test_calculix_solver_log_rejects_nonzero_process_return_code(tmp_path):
+    log = tmp_path / "solver.log"
+    log.write_text("Job finished\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="did not exit successfully"):
+        calculix_execution._validate_calculix_solver_log(log, return_code=1)
+
+
 def test_calculix_workflow_adapter_is_executable_but_never_machine_start():
     for job_type in ("fea_solve", "analysis"):
         adapter = execution_adapters.resolve_execution_adapter("calculix", job_type)
