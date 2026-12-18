@@ -96,3 +96,37 @@ def test_cnc_cutting_calculation_route_rejects_invalid_inputs():
             user_id="owner-1",
         )
     assert error.value.status_code == 400
+
+
+
+def test_cnc_tool_life_force_route_is_authenticated_and_advisory():
+    request = api.CNCToolLifeForceRequest(inputs={
+        "operation": "turning",
+        "cutting_speed_m_min": 100,
+        "workpiece_diameter_mm": 40,
+        "feed_per_rev_mm_rev": 0.2,
+        "depth_of_cut_mm": 1,
+        "specific_cutting_force_n_mm2": 1800,
+        "cutting_data_source": "supplier-cutting-data:grade-x",
+        "machine_efficiency": 0.8,
+        "taylor_tool_life_constant_m_min": 300,
+        "taylor_exponent": 0.25,
+        "tool_life_data_source": "tool-maker-test-report:grade-x",
+    })
+    with pytest.raises(HTTPException) as error:
+        api.calculate_cnc_tool_life_force(request, user_id="anonymous")
+    assert error.value.status_code == 401
+
+    result = api.calculate_cnc_tool_life_force(request, user_id="owner-1")
+    assert result["ok"] is True
+    assert result["assessment"]["tool_life"]["estimated_minutes"] == pytest.approx(81.0)
+    assert result["assessment"]["machine_execution_performed"] is False
+
+
+def test_cnc_tool_life_force_route_rejects_invalid_data():
+    with pytest.raises(HTTPException) as error:
+        api.calculate_cnc_tool_life_force(
+            api.CNCToolLifeForceRequest(inputs={"operation": "turning"}),
+            user_id="owner-1",
+        )
+    assert error.value.status_code == 400
