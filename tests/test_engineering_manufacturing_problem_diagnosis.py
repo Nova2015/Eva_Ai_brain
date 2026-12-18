@@ -32,7 +32,11 @@ def test_injection_short_shot_ranks_only_evidence_supported_candidates():
     result = _run(
         "injection_molding",
         "short_shot",
-        ["gate_or_runner_restriction_seen", "defect_at_last_to_fill_region"],
+        [
+            "gate_or_runner_restriction_seen",
+            "defect_at_last_to_fill_region",
+            "flow_path_geometry_changed",
+        ],
     )
     assert result["status"] == "evidence_supported_candidates"
     assert result["root_cause_confirmed"] is False
@@ -106,14 +110,13 @@ def test_catalog_is_read_only_and_can_be_filtered():
     assert fresh["processes"][0]["label"] == "RIM / RTM"
 
 
-
 def test_no_matching_evidence_returns_insufficient_evidence():
     result = _run(
         "cnc_machining",
         "chatter",
         [],
     )
-    assert result["status"] == "evidence_supported_candidates"
+    assert result["status"] == "insufficient_evidence"
     assert result["root_cause_confirmed"] is False
     assert all(
         item["support_level"] == "no_matching_evidence"
