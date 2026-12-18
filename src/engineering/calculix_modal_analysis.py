@@ -105,9 +105,9 @@ def parse_calculix_modal_frequencies(
     if not path.is_file():
         raise ValueError("CalculiX modal .dat file is missing or not a regular file")
 
-    number = r"[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[EeDd][+-]?\\d+)?"
+    number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?"
     row_pattern = re.compile(
-        rf"^\\s*(\\d+)\\s+({number})\\s+({number})\\s+({number})\\s+({number})\\s*$"
+        rf"^\s*(\d+)\s+({number})\s+({number})\s+({number})\s+({number})\s*$"
     )
     rows: list[dict[str, Any]] = []
     native_section = False
@@ -120,7 +120,7 @@ def parse_calculix_modal_frequencies(
                 if len(line) > 1024 * 1024:
                     raise ValueError("CalculiX modal .dat contains an oversized line")
                 folded = " ".join(line.upper().split())
-                compact = re.sub(r"\\s+", "", line.upper())
+                compact = re.sub(r"\s+", "", line.upper())
                 if "EIGENVALUEOUTPUT" in compact:
                     native_section = True
                     native_skip = 5
