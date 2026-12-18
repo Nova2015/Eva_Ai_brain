@@ -122,7 +122,7 @@ def _frd_disp_block(nodes):
             f" -1{node_id:10d}{values[0]:12.5E}{values[1]:12.5E}{values[2]:12.5E}"
         )
     lines.append(" -3")
-    return "\\n".join(lines) + "\\n"
+    return "\n".join(lines) + "\n"
 
 
 def test_parse_calculix_modal_shapes_preserves_each_mode_and_nodal_vectors(tmp_path):
@@ -149,7 +149,7 @@ def test_parse_calculix_modal_shapes_rejects_incomplete_dataset(tmp_path):
     path = tmp_path / "modal.frd"
     path.write_text(
         " -4  DISP\n -5  D1      \n -5  D2      \n -5  D3      \n"
-        " -1         1 0.00000E+00 0.00000E+00 0.00000E+00\n",
+        f" -1{1:10d}{0.0:12.5E}{0.0:12.5E}{0.0:12.5E}",
         encoding="ascii",
     )
     with pytest.raises(ValueError, match="incomplete DISP block"):
