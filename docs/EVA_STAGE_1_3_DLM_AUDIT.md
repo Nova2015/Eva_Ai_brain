@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest user-reported targeted test results:** 41 passed for the governance/RAG/collector set before the SQLite backup implementation; then 4 backup tests passed; then 30 backup + identity tests passed. The manifest/verifier additions are newer and still require local execution.
+**Latest user-reported targeted test results:** 43 passed across `tests/test_governed_source_backup.py`, `tests/test_governance_backup.py`, and `tests/test_data_governance_identity.py`. New Chroma snapshot tests are added and await local execution.
 
 ## Executive summary
 
