@@ -48,6 +48,65 @@ def test_each_import_gets_distinct_persistent_data_id(tmp_path, monkeypatch):
     assert get_record(first["data_id"])["data_id"] == first["data_id"]
 
 
+def test_source_path_registration_is_atomic_under_concurrency(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "concurrent-source.json"
+    source.write_text('{"instruction":"hello","output":"world"}', encoding="utf-8")
+    barrier = threading.Barrier(8)
+
+    def register_same_path(_):
+        barrier.wait(timeout=10)
+        return register_import(
+            source,
+            source="eva_dataset_agent",
+            owner_id="owner-1",
+            workspace_id="workspace-1",
+            actor_id="actor-1",
+            deduplicate_source_path=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        records = list(pool.map(register_same_path, range(8)))
+
+    assert len({record["data_id"] for record in records}) == 1
+    assert sum(record["registration_created"] for record in records) == 1
+    stored = list_records(owner_id="owner-1", workspace_id="workspace-1")
+    assert len(stored) == 1
+    assert len(list_audit_events(stored[0]["data_id"])) == 1
+    assert len(list_versions(stored[0]["data_id"])) == 1
+
+
+def test_source_path_idempotency_rejects_changed_bytes_and_is_scope_limited(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "same-source.json"
+    source.write_text('{"instruction":"first","output":"one"}', encoding="utf-8")
+    first = register_import(
+        source, source="eva_dataset_agent", owner_id="owner-1",
+        workspace_id="workspace-1", actor_id="actor-1",
+        deduplicate_source_path=True,
+    )
+
+    source.write_text('{"instruction":"changed","output":"two"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="different content"):
+        register_import(
+            source, source="eva_dataset_agent", owner_id="owner-1",
+            workspace_id="workspace-1", actor_id="actor-1",
+            deduplicate_source_path=True,
+        )
+
+    other_owner = register_import(
+        source, source="eva_dataset_agent", owner_id="owner-2",
+        workspace_id="workspace-1", actor_id="actor-2",
+        deduplicate_source_path=True,
+    )
+    other_workspace = register_import(
+        source, source="eva_dataset_agent", owner_id="owner-1",
+        workspace_id="workspace-2", actor_id="actor-1",
+        deduplicate_source_path=True,
+    )
+    assert len({first["data_id"], other_owner["data_id"], other_workspace["data_id"]}) == 3
+
+
 def test_rename_and_move_preserves_data_id(tmp_path, monkeypatch):
     monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
     original = tmp_path / "source.txt"
