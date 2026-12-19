@@ -14,6 +14,11 @@ from .source_backup import (
     verify_governed_source_file_backup,
 )
 
+from .restore import (
+    restore_governance_database_to_staging,
+    restore_governed_source_file_to_staging,
+)
+
 from .identity_store import (
     authorize_data_action,
     CLASSIFICATIONS,
@@ -40,6 +45,8 @@ __all__ = [
     "verify_governance_database_backup",
     "create_governed_source_file_backup",
     "verify_governed_source_file_backup",
+    "restore_governance_database_to_staging",
+    "restore_governed_source_file_to_staging",
     "authorize_data_action",
     "CLASSIFICATIONS",
     "sha256_file",
