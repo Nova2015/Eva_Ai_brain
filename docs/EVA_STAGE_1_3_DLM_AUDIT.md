@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest verified test result:** 25 passed before the current deletion-governance change; deletion regression tests are added and awaiting local execution
+**Latest user-reported targeted test result:** 27 passed before the collector-to-governance handoff changes; the new handoff tests are awaiting local execution
 
 ## Executive summary
 
@@ -13,13 +13,13 @@ Two previously identified high-priority defects have now been fixed and regressi
 - RAG URL ingestion now supplies the required owner/workspace scope to its governance audit event.
 - Owner status no longer bypasses the ACL for execute/delete; default owner permissions remain read/write, while execute/delete require explicit ACL grants.
 
-DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the incoming collector's lack of governance registration, its dry-run still writing a report, incomplete cross-file validation/deduplication, inconsistent authorization/audit behavior in lower-level governance and RAG deletion paths, and the lack of a demonstrated retention/backup/restore lifecycle.
+DLM is not yet a complete end-to-end lifecycle. The collector now has an explicit, identity-scoped governance registration mode with pending training approval and regression tests added; local execution is pending. Remaining major gaps include incomplete cross-file validation/deduplication, inconsistent authorization/audit behavior in lower-level governance mutation helpers, and the lack of a demonstrated retention/backup/restore lifecycle.
 
 ## Ten-area status
 
 | Area | Status | Evidence / gap |
 |---|---|---|
-| 1. Data collection | Partial | `eva_dataset_agent/src/collector.py` scans only `workspace/incoming`; it creates a report but does not register imported files with Data Governance. RAG upload and URL ingestion do register governed records. |
+| 1. Data collection | Partial — handoff implemented, verification pending | `eva_dataset_agent/src/collector.py` scans only `workspace/incoming`. Default scan remains non-registering; `--register-governed` explicitly requires owner/workspace/actor IDs and optionally accepts classification. Eligible candidates are registered through `register_import`, receive independent Data IDs and `pending` training approval, and produce governance audit events. Same-path records are detected within the selected owner/workspace on sequential runs. Symlink/non-regular files are rejected. New tests are in `tests/test_eva_dataset_collector.py`; local execution is pending. |
 | 2. Data classification | Partial | Governance supports public/internal/confidential/restricted and records classification changes. The low-level `set_classification` function does not itself check actor authorization. |
 | 3. Validation and deduplication | Partial | Collector checks basic schemas and row hashes, but deduplication is only within a single file scan. Semantic validation is shallow; no cross-file/global deduplication flow was found in the inspected collector. |
 | 4. Local storage | Partial | Governance metadata is stored in SQLite; RAG sources are retained under a local persistent document directory. A complete governed storage policy covering quotas, storage tiers, and lifecycle transitions was not found in inspected paths. |
@@ -81,7 +81,7 @@ DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the
 
 ## Recommended implementation order
 
-1. Add a governed collector handoff: validate → classify → register Data ID → pending approval → audit.
+1. Verify the new governed collector handoff locally; then address database-level idempotency for concurrent runs and cross-file deduplication.
 2. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
 3. Complete source deletion and governance retirement only after backup/restore, retention, and irreversible-delete approval policies are implemented.
 4. Design backup/restore and retention policies before enabling purge or irreversible deletion.
@@ -91,4 +91,4 @@ DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the
 
 This audit inspected the collector, identity store, governance package exports, RAG upload/URL-ingest/reconciliation/deletion paths, Deep Learning label-review/approval/start paths, and the governance identity tests. Search results did not provide a complete repository-wide inventory for backup/retention functions. Therefore, “not found” means not established in the inspected paths, not proof that no implementation exists anywhere in the repository.
 
-The latest 25-pass result covers only `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`; it is not a full repository suite. The RAG deletion-governance changes have not yet been executed locally.
+The latest user-reported 27-pass result covers `tests/test_rag_document_deletion_governance.py`, `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`, before the new collector-to-governance handoff tests were added. The new handoff tests and the complete affected test set still require local execution; this is not a full repository suite.
