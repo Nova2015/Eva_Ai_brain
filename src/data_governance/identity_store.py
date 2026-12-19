@@ -194,6 +194,8 @@ def _initialize(conn: sqlite3.Connection) -> None:
            ON data_items(owner_id, workspace_id, source_path_key)
            WHERE source_path_key IS NOT NULL"""
     )
+    # Release the migration write lock before the caller performs its operation.
+    conn.commit()
 
 
 def _audit(
