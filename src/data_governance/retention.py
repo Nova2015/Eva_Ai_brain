@@ -125,7 +125,7 @@ def set_retention_policy(
         raise ValueError("policy_version must be a positive integer")
     if time_basis not in _TIME_BASES:
         raise ValueError("time_basis must be imported_at or updated_at")
-    effective = _parse_utc(effective_at, "effective_at") if effective_at else datetime.now(timezone.utc)
+    effective = _parse_utc(effective_at, "effective_at") if effective_at is not None else datetime.now(timezone.utc)
     effective_text = effective.isoformat()
     created_at = _now()
     policy_id = str(uuid.uuid4())
@@ -366,7 +366,7 @@ def evaluate_retention_eligibility(
 ) -> dict[str, Any]:
     """Evaluate expiry and recovery readiness without authorizing or performing deletion."""
     data_id = _required(data_id, "data_id")
-    evaluated_at = _parse_utc(evaluation_time, "evaluation_time") if evaluation_time else datetime.now(timezone.utc)
+    evaluated_at = _parse_utc(evaluation_time, "evaluation_time") if evaluation_time is not None else datetime.now(timezone.utc)
 
     with _connect() as conn:
         conn.execute("BEGIN")
