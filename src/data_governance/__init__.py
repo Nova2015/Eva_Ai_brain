@@ -4,7 +4,10 @@ This package provides persistent identity and audit primitives. It does not
 move, upload, expose, or delete user files.
 """
 
-from .backup import (\n    create_governance_database_backup,\n    verify_governance_database_backup,\n)
+from .backup import (
+    create_governance_database_backup,
+    verify_governance_database_backup,
+)
 
 from .identity_store import (
     authorize_data_action,
@@ -28,7 +31,8 @@ from .identity_store import (
 )
 
 __all__ = [
-    "create_governance_database_backup",\n    "verify_governance_database_backup",
+    "create_governance_database_backup",
+    "verify_governance_database_backup",
     "authorize_data_action",
     "CLASSIFICATIONS",
     "sha256_file",
