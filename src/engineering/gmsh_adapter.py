@@ -141,6 +141,10 @@ def build_gmsh_mesh_script(
             workspace_id=workspace_id,
             actor_id=actor_id,
             classification="confidential",
+            permissions={
+                "read": [owner_id], "write": [owner_id],
+                "execute": [owner_id], "delete": [],
+            },
         )
     except Exception:
         script_path.unlink(missing_ok=True)
