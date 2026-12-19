@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - feat/calculix-linear-static-stress-validation
       - feat/freecad-step-export-secure
       - feat/topology-3d-boundary-surface
 
