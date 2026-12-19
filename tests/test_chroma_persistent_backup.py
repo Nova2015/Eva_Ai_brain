@@ -212,3 +212,73 @@ def test_chroma_backup_verification_rejects_unlisted_extra_file(tmp_path, monkey
 
     with pytest.raises(ValueError, match="unlisted or missing"):
         verify_chroma_persistent_backup(result["backup_path"])
+
+
+
+def test_chroma_restore_copies_verified_store_and_opens_staged_collection(tmp_path, monkeypatch):
+    _fake_chromadb(monkeypatch, count=19)
+    source = _source(tmp_path)
+    backup = tmp_path / "backup"
+    backup_result = _create(source, backup)
+    destination = tmp_path / "restore" / "chroma-stage"
+
+    result = restore_chroma_persistent_backup_to_staging(
+        backup, destination, actor_id="operator-1", approved=True,
+        expected_manifest_sha256=backup_result["manifest_sha256"],
+    )
+
+    assert result["ok"] is True
+    assert result["restore_type"] == "chroma_persistent_staging"
+    assert result["report"]["cutover_performed"] is False
+    assert result["report"]["live_chroma_modified"] is False
+    assert (destination / "chroma" / "chroma.sqlite3").read_bytes() == (
+        source / "chroma.sqlite3"
+    ).read_bytes()
+    assert result["report"]["chroma"]["collection_count"] == 19
+    assert not (destination / ".restore_incomplete").exists()
+
+
+def test_chroma_restore_requires_approval_and_never_overwrites(tmp_path, monkeypatch):
+    _fake_chromadb(monkeypatch)
+    source = _source(tmp_path)
+    backup = tmp_path / "backup"
+    _create(source, backup)
+    destination = tmp_path / "restore-stage"
+
+    with pytest.raises(PermissionError, match="approval"):
+        restore_chroma_persistent_backup_to_staging(
+            backup, destination, actor_id="operator-1", approved=False,
+        )
+    destination.mkdir()
+    marker = destination / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        restore_chroma_persistent_backup_to_staging(
+            backup, destination, actor_id="operator-1", approved=True,
+        )
+    assert marker.read_text(encoding="utf-8") == "keep"
+
+
+def test_chroma_restore_rejects_collection_count_mismatch_and_cleans_staging(
+    tmp_path, monkeypatch,
+):
+    _fake_chromadb(monkeypatch, count=19)
+    source = _source(tmp_path)
+    backup = tmp_path / "backup"
+    _create(source, backup)
+
+    monkeypatch.setitem(
+        sys.modules, "chromadb",
+        SimpleNamespace(
+            PersistentClient=lambda **kwargs: SimpleNamespace(
+                get_collection=lambda name: SimpleNamespace(count=lambda: 20)
+            )
+        ),
+    )
+    destination = tmp_path / "restore-stage"
+    with pytest.raises(RuntimeError, match="collection count"):
+        restore_chroma_persistent_backup_to_staging(
+            backup, destination, actor_id="operator-1", approved=True,
+        )
+    assert not destination.exists()
+    assert list(tmp_path.glob(".restore-stage.restore-*")) == []
