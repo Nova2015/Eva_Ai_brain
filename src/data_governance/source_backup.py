@@ -153,8 +153,8 @@ def create_governed_source_file_backup(
     backup_root.mkdir(mode=0o700)
     artifact_relative = PurePosixPath("sources") / data_id / source.name
     artifact_path = backup_root.joinpath(*artifact_relative.parts)
-    artifact_path.parent.mkdir(parents=True, mode=0o700)
     try:
+        artifact_path.parent.mkdir(parents=True, mode=0o700)
         copied_sha256, copied_size = _copy_verified_source(
             source, artifact_path, expected_sha256, expected_size
         )
