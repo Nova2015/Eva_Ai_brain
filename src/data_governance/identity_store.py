@@ -383,10 +383,43 @@ def get_record(data_id: str) -> Optional[dict[str, Any]]:
     return _row_dict(row)
 
 
+def _require_scoped_write_access(
+    conn: sqlite3.Connection,
+    data_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> sqlite3.Row:
+    """Return a scoped record only when actor has its explicit write capability."""
+    for field, value in (
+        ("data_id", data_id),
+        ("owner_id", owner_id),
+        ("workspace_id", workspace_id),
+        ("actor_id", actor_id),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field} is required")
+    row = conn.execute(
+        """SELECT * FROM data_items
+           WHERE data_id=? AND owner_id=? AND workspace_id=?""",
+        (data_id, owner_id, workspace_id),
+    ).fetchone()
+    if row is None:
+        raise KeyError(f"Unknown governed Data ID: {data_id}")
+    permissions = json.loads(row["permissions_json"])
+    principals = permissions.get("write", []) if isinstance(permissions, dict) else []
+    if not isinstance(principals, list) or actor_id not in principals:
+        raise PermissionError("Actor is not authorized to modify this governed Data ID")
+    return row
+
+
 def update_location(
     data_id: str,
     new_file_path: str | os.PathLike[str],
     *,
+    owner_id: str,
+    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
     """Update a moved/renamed file's location while preserving its Data ID."""
@@ -394,9 +427,10 @@ def update_location(
     if not path.is_file():
         raise ValueError("new_file_path must point to a regular file")
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM data_items WHERE data_id = ?", (data_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown Data ID: {data_id}")
+        row = _require_scoped_write_access(
+            conn, data_id, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+        )
         old_path = row["file_path"]
         conn.execute(
             "UPDATE data_items SET file_path=?, file_name=?, updated_at=? WHERE data_id=?",
@@ -468,13 +502,16 @@ def recover_location(
 def record_revision(
     data_id: str,
     *,
+    owner_id: str,
+    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
     """Record a new content version if the registered file's bytes changed."""
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown Data ID: {data_id}")
+        row = _require_scoped_write_access(
+            conn, data_id, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+        )
         path = Path(row["file_path"])
         if not path.is_file():
             raise FileNotFoundError(f"Registered file is missing: {path}")
@@ -568,14 +605,17 @@ def set_classification(
     data_id: str,
     classification: str,
     *,
+    owner_id: str,
+    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported classification: {classification}")
     with _connect() as conn:
-        row = conn.execute("SELECT classification FROM data_items WHERE data_id=?", (data_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown Data ID: {data_id}")
+        row = _require_scoped_write_access(
+            conn, data_id, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+        )
         previous = row["classification"]
         conn.execute("UPDATE data_items SET classification=?, updated_at=? WHERE data_id=?",
                      (classification, _now(), data_id))
