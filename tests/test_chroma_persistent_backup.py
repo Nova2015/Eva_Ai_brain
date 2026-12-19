@@ -13,6 +13,7 @@ import chroma_backup
 from chroma_backup import (
     create_chroma_persistent_backup,
     verify_chroma_persistent_backup,
+    restore_chroma_persistent_backup_to_staging,
 )
 from chroma_maintenance import chroma_lock_path, chroma_write_lock
 
@@ -220,7 +221,9 @@ def test_chroma_restore_copies_verified_store_and_opens_staged_collection(tmp_pa
     source = _source(tmp_path)
     backup = tmp_path / "backup"
     backup_result = _create(source, backup)
-    destination = tmp_path / "restore" / "chroma-stage"
+    restore_parent = tmp_path / "restore"
+    restore_parent.mkdir()
+    destination = restore_parent / "chroma-stage"
 
     result = restore_chroma_persistent_backup_to_staging(
         backup, destination, actor_id="operator-1", approved=True,
