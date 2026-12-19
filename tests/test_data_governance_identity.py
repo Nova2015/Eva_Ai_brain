@@ -140,7 +140,10 @@ def test_content_change_creates_new_version(tmp_path, monkeypatch):
     assert unchanged["version"] == 1
 
     source.write_text("revision two", encoding="utf-8")
-    changed = record_revision(record["data_id"], actor_id="user-1")
+    changed = record_revision(
+        record["data_id"], owner_id="user-1",
+        workspace_id="workspace-1", actor_id="user-1",
+    )
     assert changed["changed"] is True
     assert changed["version"] == 2
     assert [v["version"] for v in list_versions(record["data_id"])] == [1, 2]
