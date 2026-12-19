@@ -226,6 +226,10 @@ def verify_chroma_persistent_backup(
     manifest = json.loads(raw.decode("utf-8"))
     if manifest.get("format") != FORMAT or manifest.get("manifest_version") != MANIFEST_VERSION:
         raise ValueError("Unsupported Chroma backup manifest format")
+    if (manifest.get("backup_type") != "chroma_persistent_snapshot"
+            or not isinstance(manifest.get("backup_id"), str)
+            or not manifest.get("backup_id")):
+        raise ValueError("Chroma backup identity metadata is invalid")
     if manifest.get("complete") is not True:
         raise ValueError("Chroma backup is incomplete")
     approval = manifest.get("approval") or {}
@@ -239,7 +243,16 @@ def verify_chroma_persistent_backup(
     expected_paths = set()
     total_size = 0
     for item in listed:
-        relative = _safe_relative_path((item or {}).get("path"))
+        if not isinstance(item, dict):
+            raise ValueError("Invalid artifact entry in Chroma manifest")
+        relative = _safe_relative_path(item.get("path"))
+        digest_value = item.get("sha256")
+        size_value = item.get("size_bytes")
+        if (not isinstance(digest_value, str) or len(digest_value) != 64
+                or any(char not in "0123456789abcdef" for char in digest_value)
+                or not isinstance(size_value, int) or isinstance(size_value, bool)
+                or size_value < 0):
+            raise ValueError("Invalid artifact hash or size in Chroma manifest")
         key = relative.as_posix()
         if key in expected_paths:
             raise ValueError("Duplicate artifact path in Chroma manifest")
