@@ -376,6 +376,7 @@ def record_material_analysis(
     if not isinstance(action, str) or action not in {
         "dfm_analysis_completed", "tolerance_analysis_completed",
         "fea_deck_prepared", "material_usage_recorded",
+        "fea_stress_safety_assessment_completed",
     }:
         raise ValueError("Unsupported material audit action")
     if not isinstance(details, dict):
