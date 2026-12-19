@@ -195,8 +195,8 @@ def _governance_api():
     root_text = str(repository_root)
     if root_text not in sys.path:
         sys.path.insert(0, root_text)
-    from src.data_governance import list_records, register_import, sha256_file
-    return list_records, register_import, sha256_file
+    from src.data_governance import register_import, sha256_file
+    return register_import, sha256_file
 
 
 def _safe_incoming_file(path):
@@ -269,14 +269,7 @@ def main():
 
     if args.register_governed:
         try:
-            list_records, register_import, sha256_file = _governance_api()
-            existing = list_records(
-                owner_id=args.owner_id, workspace_id=args.workspace_id
-            )
-            registered_paths = {
-                os.path.normcase(str(Path(record["file_path"]).resolve()))
-                for record in existing
-            }
+            register_import, sha256_file = _governance_api()
         except Exception as exc:
             raise SystemExit(
                 f"Governance initialization failed; no files registered: "
@@ -289,14 +282,6 @@ def main():
             }:
                 continue
             safe_path = path.resolve(strict=True)
-            canonical_path = os.path.normcase(str(safe_path))
-            if canonical_path in registered_paths:
-                item["governance_status"] = "ALREADY_REGISTERED"
-                item["governance_error"] = (
-                    "This exact source path already has a Data ID in this owner/workspace; "
-                    "use the governed revision workflow for changed content."
-                )
-                continue
             try:
                 record = register_import(
                     safe_path,
@@ -307,12 +292,14 @@ def main():
                     classification=args.classification,
                     content_sha256=sha256_file(safe_path),
                     content_size_bytes=safe_path.stat().st_size,
+                    deduplicate_source_path=True,
                 )
-                item["governance_status"] = "REGISTERED"
+                item["governance_status"] = (
+                    "REGISTERED" if record["registration_created"] else "ALREADY_REGISTERED"
+                )
                 item["data_id"] = record["data_id"]
                 item["classification"] = record["classification"]
                 item["training_approval"] = record["training_approval"]
-                registered_paths.add(canonical_path)
             except Exception as exc:
                 item["governance_status"] = "ERROR"
                 item["governance_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
