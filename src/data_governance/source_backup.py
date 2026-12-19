@@ -293,6 +293,8 @@ def verify_governed_source_file_backup(
         "ok": True,
         "backup_id": manifest.get("backup_id"),
         "data_id": scope["data_id"],
+        "owner_id": scope["owner_id"],
+        "workspace_id": scope["workspace_id"],
         "version": scope["version"],
         "artifact_path": str(resolved_artifact),
         "size_bytes": actual_size,
