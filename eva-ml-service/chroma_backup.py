@@ -106,45 +106,46 @@ def create_chroma_persistent_backup(
     _reject_symlink_components(target.parent)
     if target.exists() or target.is_symlink():
         raise FileExistsError(f"Backup destination already exists: {target}")
-    if os.path.commonpath((str(source), str(target))) == str(source):
-        raise ValueError("Backup destination must not be inside the live Chroma directory")
+    common = os.path.commonpath((str(source), str(target)))
+    if common in (str(source), str(target)):
+        raise ValueError("Backup destination and live Chroma directory must not contain one another")
 
-    # Capture the installed package version and confirm the named collection
-    # can be opened before publishing any snapshot.
-    import chromadb
-    chroma_version = importlib.metadata.version("chromadb")
-    client = chromadb.PersistentClient(path=str(source))
-    collection = client.get_collection(name=collection_name)
-    collection_count = int(collection.count())
-
-    backup_id = uuid.uuid4().hex
-    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.incomplete-", dir=target.parent))
-    manifest_path = staging / MANIFEST_NAME
-    manifest = {
-        "format": FORMAT,
-        "manifest_version": MANIFEST_VERSION,
-        "backup_id": backup_id,
-        "backup_type": "chroma_persistent_snapshot",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "complete": False,
-        "approval": {"approved": True, "actor_id": actor_id.strip()},
-        "source": {"directory_name": source.name},
-        "chroma": {
-            "collection_name": collection_name,
-            "collection_count_at_snapshot": collection_count,
-            "chromadb_version": chroma_version,
-        },
-        "quiescence": {
-            "mechanism": "cross_process_atomic_directory_lock",
-            "scope": "EVA ML Service Chroma writer paths using chroma_write_lock",
-        },
-        "artifact": {"files": [], "file_count": 0, "total_size_bytes": 0},
-    }
-    _write_manifest(manifest_path, manifest)
-
-    # Every EVA service writer takes this same exclusive lock around mutation.
-    # A crashed process leaves the lock directory behind and blocks backup.
+    # The collection count and every copied byte are captured while all
+    # service-managed writers are excluded by the same cross-process lock.
     with chroma_write_lock(source, timeout=lock_timeout):
+        import chromadb
+        chroma_version = importlib.metadata.version("chromadb")
+        client = chromadb.PersistentClient(path=str(source))
+        collection = client.get_collection(name=collection_name)
+        collection_count = int(collection.count())
+
+        backup_id = uuid.uuid4().hex
+        staging = Path(tempfile.mkdtemp(
+            prefix=f".{target.name}.incomplete-", dir=target.parent
+        ))
+        manifest_path = staging / MANIFEST_NAME
+        manifest = {
+            "format": FORMAT,
+            "manifest_version": MANIFEST_VERSION,
+            "backup_id": backup_id,
+            "backup_type": "chroma_persistent_snapshot",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "complete": False,
+            "approval": {"approved": True, "actor_id": actor_id.strip()},
+            "source": {"directory_name": source.name},
+            "chroma": {
+                "collection_name": collection_name,
+                "collection_count_at_snapshot": collection_count,
+                "chromadb_version": chroma_version,
+            },
+            "quiescence": {
+                "mechanism": "cross_process_atomic_directory_lock",
+                "scope": "EVA ML Service Chroma writer paths using chroma_write_lock",
+            },
+            "artifact": {"files": [], "file_count": 0, "total_size_bytes": 0},
+        }
+        _write_manifest(manifest_path, manifest)
+
         files = []
         total_size = 0
         for source_file in _walk_regular_files(source):
@@ -157,11 +158,15 @@ def create_chroma_persistent_backup(
             if (before.st_size, before.st_mtime_ns, before.st_ino) != (
                 after.st_size, after.st_mtime_ns, after.st_ino
             ):
-                raise RuntimeError(f"Chroma source changed during snapshot: {relative.as_posix()}")
+                raise RuntimeError(
+                    f"Chroma source changed during snapshot: {relative.as_posix()}"
+                )
             size = target_file.stat().st_size
             digest = _sha256(target_file)
             if size != before.st_size or digest != _sha256(source_file):
-                raise RuntimeError(f"Chroma snapshot verification failed: {relative.as_posix()}")
+                raise RuntimeError(
+                    f"Chroma snapshot verification failed: {relative.as_posix()}"
+                )
             files.append({
                 "path": relative.as_posix(),
                 "size_bytes": size,
@@ -179,8 +184,8 @@ def create_chroma_persistent_backup(
         manifest["complete"] = True
         manifest_sha256 = _write_manifest(manifest_path, manifest)
 
-    # Publish only after all copied files have been hashed and checked.
-    os.rename(staging, target)
+        # Publish only after every file has been copied and independently hashed.
+        os.rename(staging, target)
     return {
         "ok": True,
         "backup_type": "chroma_persistent_snapshot",
@@ -248,7 +253,7 @@ def verify_chroma_persistent_backup(
     actual_paths = {
         path.relative_to(root).as_posix()
         for path in _walk_regular_files(root)
-        if path.name != MANIFEST_NAME
+        if path.relative_to(root).as_posix() != MANIFEST_NAME
     }
     if actual_paths != expected_paths:
         raise ValueError("Chroma backup contains unlisted or missing files")
