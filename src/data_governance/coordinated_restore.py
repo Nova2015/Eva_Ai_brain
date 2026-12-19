@@ -109,6 +109,7 @@ def restore_coordinated_recovery_to_staging(
         )
 
         source_results = []
+        (staging / "governed_sources").mkdir(mode=0o700)
         for index, (entry, backup) in enumerate(source_backups):
             # Use an ordinal directory rather than an untrusted Data ID.
             source_results.append(
