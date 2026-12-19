@@ -320,8 +320,8 @@ def register_import(
                  json.dumps(permission_data, sort_keys=True), project_id,
                  component_id, actor_id, now, source_key),
             )
-        except sqlite3.IntegrityError:
-            if source_key is None:
+        except sqlite3.IntegrityError as exc:
+            if source_key is None or "data_items.owner_id" not in str(exc):
                 raise
             existing = conn.execute(
                 """SELECT * FROM data_items
