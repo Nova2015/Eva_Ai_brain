@@ -247,6 +247,8 @@ def main():
 
     if not INCOMING.exists():
         raise SystemExit(f"Incoming folder not found: {INCOMING}")
+    if INCOMING.is_symlink() or not INCOMING.is_dir():
+        raise SystemExit(f"Incoming root must be a real directory, not a symlink: {INCOMING}")
 
     files = sorted(
         p for p in INCOMING.rglob("*")
