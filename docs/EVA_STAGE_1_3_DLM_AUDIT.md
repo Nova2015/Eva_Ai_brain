@@ -26,8 +26,8 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
 | 5. Approval management | Partial | Imports begin with training approval pending. The Deep Learning API verifies owner/workspace, label review, source version, and SHA-256 before dispatch. Lower-level approval helpers rely on callers for authorization. |
 | 6. RAG and memory integration | Partial | RAG upload and URL ingestion register Data IDs and classification; retry reuses the Data ID; reconciliation compares governance, files, and index. URL-ingest audit scope mismatch is fixed in `c43147b`; regression test `tests/test_rag_url_ingest_audit.py` passed. |
 | 7. Training dataset preparation | Partial | Label review and explicit approval exist; current worker API accepts reviewed tabular classification/regression datasets. A general approved-dataset promotion pipeline across all supported data types was not established by this inspection. |
-| 8. Versioning and backup | Partial | Content revisions and version history are recorded. A complete backup/restore process for governed source files, SQLite metadata, and RAG indexes was not found in inspected paths. |
-| 9. Retention and deletion | Incomplete | Orphan RAG chunk cleanup requires explicit approval and records a reconciliation event. The legacy unapproved RAG DELETE endpoint is now disabled (HTTP 410). A new governed Data ID endpoint supports explicitly approved index-only deletion and records request/completion audit events. Source deletion and governance retirement are deliberately rejected until their separate lifecycle policies are implemented. No retention/expiry/purge workflow was found in inspected paths. |
+| 8. Versioning and backup | Partial | Content revisions and version history are recorded. A coordinated backup/restore implementation is not yet present. A design has now been documented in `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md`; it identifies SQLite, source files, persistent Chroma, and the non-persistent in-memory vectorless chunks, and defines fail-closed snapshot/restore invariants. |
+| 9. Retention and deletion | Incomplete | Orphan RAG chunk cleanup requires explicit approval and records a reconciliation event. The legacy unapproved RAG DELETE endpoint is now disabled (HTTP 410). A new governed Data ID endpoint supports explicitly approved index-only deletion and records request/completion audit events. Source deletion and governance retirement are deliberately rejected until their separate lifecycle policies are implemented. No retention/expiry/purge workflow is enabled. The new design explicitly keeps purge disabled until end-to-end backup/restore and a separate irreversible-delete approval contract are verified. |
 | 10. Audit and source tracking | Partial | Governance and reconciliation audit tables exist, with idempotency support. URL-ingest audit scope mismatch is fixed; audit coverage remains inconsistent across other operations. |
 
 ## Findings requiring attention
@@ -83,16 +83,17 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - Regression tests cover allowed owner writes, unauthorized actors, wrong owner/workspace scope, and no-mutation guarantees after denial.
    - The API signatures changed: callers must now pass `owner_id` and `workspace_id`. All discovered direct test callers were updated; repository-wide caller verification and local tests remain pending.
 
-8. **Backup, restore, and retention lifecycle are not established**
-   - Version metadata is present, but inspected governance/RAG paths do not demonstrate coordinated backup/restore of source files, SQLite governance state, and vector indexes.
-   - No expiry, retention-policy evaluation, or approved purge workflow was found in the inspected paths.
+8. **Backup, restore, and retention — DESIGN DOCUMENTED; IMPLEMENTATION OPEN**
+   - Added `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md` describing the storage inventory, SQLite online backup, governed source snapshots, Chroma writer quiescence, manifest/hash verification, restore-to-staging, and fail-closed behavior.
+   - Important discovery: vectorless RAG chunks are held only in process memory and are not recoverable after process exit. The design requires this limitation to be explicit until durable persistence is implemented.
+   - No backup/restore operation has been enabled or executed. Retention, source purge, and Governance retirement remain disabled.
 
 ## Recommended implementation order
 
 1. Run the latest collector/governance tests and the new cross-file analyzer regression tests locally; then strengthen semantic validation.
 2. Run local verification for the new scoped governance mutation contracts; then inventory and update any external callers affected by the required owner/workspace arguments.
 3. Complete source deletion and governance retirement only after backup/restore, retention, and irreversible-delete approval policies are implemented.
-4. Design backup/restore and retention policies before enabling purge or irreversible deletion.
+4. Implement and locally verify the backup/restore design in `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md`; keep retention and purge disabled until end-to-end recovery is proven.
 5. Add cross-file deduplication and stronger semantic validation.
 
 ## Scope and limitations
