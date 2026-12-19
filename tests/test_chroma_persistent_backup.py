@@ -188,3 +188,27 @@ def test_service_chroma_add_is_guarded_by_shared_lock():
     source = (SERVICE_DIR / "hybrid_rag_v2.py").read_text(encoding="utf-8")
     assert "from chroma_maintenance import chroma_write_lock" in source
     assert "with chroma_write_lock(CHROMA_DIR):" in source
+
+
+
+def test_chroma_backup_verification_rejects_path_traversal(tmp_path, monkeypatch):
+    _fake_chromadb(monkeypatch)
+    source = _source(tmp_path)
+    result = _create(source, tmp_path / "backup")
+    manifest_path = Path(result["manifest_path"])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["artifact"]["files"][0]["path"] = "../outside.bin"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unsafe artifact path"):
+        verify_chroma_persistent_backup(result["backup_path"])
+
+
+def test_chroma_backup_verification_rejects_unlisted_extra_file(tmp_path, monkeypatch):
+    _fake_chromadb(monkeypatch)
+    source = _source(tmp_path)
+    result = _create(source, tmp_path / "backup")
+    (Path(result["backup_path"]) / "unexpected.bin").write_bytes(b"extra")
+
+    with pytest.raises(ValueError, match="unlisted or missing"):
+        verify_chroma_persistent_backup(result["backup_path"])
