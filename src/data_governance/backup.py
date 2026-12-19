@@ -207,16 +207,22 @@ def verify_governance_database_backup(
     Without that pinned digest, the manifest checksum relationship verifies
     artifact integrity but is not a cryptographic signature/authenticity proof.
     """
-    backup = Path(backup_path).expanduser().resolve(strict=True)
-    if backup.is_symlink() or not backup.is_file():
-        raise ValueError("Backup artifact must be a regular, non-symlink file")
-    manifest_file = (
-        Path(manifest_path).expanduser().resolve(strict=True)
+    backup_input = Path(backup_path).expanduser()
+    if backup_input.is_symlink():
+        raise ValueError("Backup artifact must not be a symlink")
+    backup = backup_input.resolve(strict=True)
+    if not backup.is_file():
+        raise ValueError("Backup artifact must be a regular file")
+    manifest_input = (
+        Path(manifest_path).expanduser()
         if manifest_path is not None
-        else _manifest_path(backup).resolve(strict=True)
+        else _manifest_path(backup)
     )
-    if manifest_file.is_symlink() or not manifest_file.is_file():
-        raise ValueError("Backup manifest must be a regular, non-symlink file")
+    if manifest_input.is_symlink():
+        raise ValueError("Backup manifest must not be a symlink")
+    manifest_file = manifest_input.resolve(strict=True)
+    if not manifest_file.is_file():
+        raise ValueError("Backup manifest must be a regular file")
 
     manifest_bytes = manifest_file.read_bytes()
     manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
