@@ -34,7 +34,9 @@ def _governance_backup(tmp_path, monkeypatch):
 def test_governance_restore_creates_verified_isolated_staging_copy(tmp_path, monkeypatch):
     live_db, backup, backup_result, record = _governance_backup(tmp_path, monkeypatch)
     before = live_db.read_bytes()
-    destination = tmp_path / "restore" / "governance-stage"
+    restore_parent = tmp_path / "restore"
+    restore_parent.mkdir()
+    destination = restore_parent / "governance-stage"
 
     result = restore_governance_database_to_staging(
         backup, destination, actor_id="operator-1", approved=True,
@@ -91,7 +93,9 @@ def test_governed_source_restore_copies_one_file_without_registering_or_mutating
         actor_id="owner-1", approved=True,
     )
     before = source.read_bytes()
-    destination = tmp_path / "restore" / "source-stage"
+    restore_parent = tmp_path / "restore"
+    restore_parent.mkdir()
+    destination = restore_parent / "source-stage"
 
     result = restore_governed_source_file_to_staging(
         backup_result["backup_path"], destination,
