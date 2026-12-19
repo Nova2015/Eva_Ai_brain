@@ -26,6 +26,7 @@ def _prepare_governed_gmsh_job(tmp_path, monkeypatch):
         step, source="test:step", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1",
         classification="confidential",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
     script = gmsh_adapter.build_gmsh_mesh_script(
         data_id=source["data_id"], owner_id="owner-1", workspace_id="cad",
