@@ -114,6 +114,38 @@ def test_register_governed_does_not_register_same_source_path_twice(tmp_path, mo
     assert report["files"][0]["governance_status"] == "ALREADY_REGISTERED"
 
 
+def test_register_governed_rejects_changed_bytes_at_existing_source_path(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from src.data_governance import list_records
+
+    _prepare_incoming(tmp_path, monkeypatch)
+    _governance_db(tmp_path, monkeypatch)
+    argv = [
+        "collector", "--register-governed",
+        "--owner-id", "owner-a", "--workspace-id", "workspace-a",
+        "--actor-id", "actor-a",
+    ]
+    monkeypatch.setattr("sys.argv", argv)
+    collector.main()
+
+    source = collector.INCOMING / "sample.json"
+    source.write_text(
+        '{"instruction": "changed", "output": "different"}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        collector.main()
+
+    assert exc.value.code == 2
+    records = list_records(owner_id="owner-a", workspace_id="workspace-a")
+    assert len(records) == 1
+    report = json.loads((collector.REPORTS / "incoming_scan_report.json").read_text())
+    assert report["files"][0]["governance_status"] == "ERROR"
+    assert "governed revision workflow" in report["files"][0]["governance_error"]
+
+
 def test_register_governed_rejects_symlinked_incoming_file(tmp_path, monkeypatch):
     import os
     import pytest
