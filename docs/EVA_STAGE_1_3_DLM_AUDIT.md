@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest user-reported targeted test result:** 33 passed for the governed deletion, collector, identity, and URL-ingest tests before the concurrent source-path idempotency changes; the new concurrency tests are awaiting local execution
+**Latest user-reported targeted test result:** 36 passed for governed deletion, collector, identity, and URL-ingest tests, including concurrent source-path idempotency. Cross-file analyzer correction is implemented; local verification is pending
 
 ## Executive summary
 
@@ -21,7 +21,7 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
 |---|---|---|
 | 1. Data collection | Partial — handoff implemented, verification pending | `eva_dataset_agent/src/collector.py` scans only `workspace/incoming`. Default scan remains non-registering; `--register-governed` explicitly requires owner/workspace/actor IDs and optionally accepts classification. Eligible candidates are registered through `register_import`, receive independent Data IDs and `pending` training approval, and produce governance audit events. Same-path registration is enforced by a SQLite unique index scoped to owner/workspace/canonical path, so concurrent collector processes converge on one Data ID. Repeated registration with unchanged bytes reuses the record; changed bytes are rejected for the governed revision workflow. Symlink/non-regular files are rejected. Concurrency and scope regression tests are in `tests/test_data_governance_identity.py`; local execution is pending. |
 | 2. Data classification | Partial | Governance supports public/internal/confidential/restricted and records classification changes. The low-level `set_classification` function does not itself check actor authorization. |
-| 3. Validation and deduplication | Partial | Collector checks basic schemas and row hashes, but deduplication is only within a single file scan. Semantic validation is shallow; no cross-file/global deduplication flow was found in the inspected collector. |
+| 3. Validation and deduplication | Partial | Collector checks basic schemas and row hashes. The read-only quality analyzer now distinguishes same-file repeats from cross-file duplicate occurrences and records source-file provenance by SHA-256, including unique cross-file groups. This is analysis only, not automatic merge/deletion or persistent governance relationship creation. Semantic validation remains shallow. |
 | 4. Local storage | Partial | Governance metadata is stored in SQLite; RAG sources are retained under a local persistent document directory. A complete governed storage policy covering quotas, storage tiers, and lifecycle transitions was not found in inspected paths. |
 | 5. Approval management | Partial | Imports begin with training approval pending. The Deep Learning API verifies owner/workspace, label review, source version, and SHA-256 before dispatch. Lower-level approval helpers rely on callers for authorization. |
 | 6. RAG and memory integration | Partial | RAG upload and URL ingestion register Data IDs and classification; retry reuses the Data ID; reconciliation compares governance, files, and index. URL-ingest audit scope mismatch is fixed in `c43147b`; regression test `tests/test_rag_url_ingest_audit.py` passed. |
@@ -72,9 +72,10 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - CLI example: `python eva_dataset_agent/src/collector.py --register-governed --owner-id OWNER --workspace-id WORKSPACE --actor-id ACTOR --classification internal`.
    - Regression coverage includes scan-only DB isolation, required identity, registration metadata/audit, sequential duplicate detection, symlink rejection, dry-run conflict, concurrent same-path registration, changed-content rejection, and owner/workspace isolation. Local test execution of the latest changes is pending.
 
-6. **Deduplication and validation are limited**
-   - Hash deduplication is local to one file scan; repeated content across files or runs is not reconciled.
-   - Schema matching and non-empty checks are insufficient for semantic data quality.
+6. **Cross-file duplicate analysis — IMPLEMENTED; LOCAL VERIFICATION PENDING**
+   - `quality_analyzer.py` maps each SHA-256 digest to its source-file set. Repeated rows within one file increment only `duplicate_records`; occurrences found in another file increment `cross_file_duplicates`.
+   - Per-file results retain the other source files and overlapping occurrence counts. The report also emits unique cross-file duplicate hash groups with all source-file paths.
+   - This remains non-destructive analysis: it does not merge/delete files, change Data IDs, or write duplicate relationships into Governance. Semantic validation remains shallow.
 
 7. **Low-level governance mutation helpers are inconsistently scoped**
    - `set_classification`, `update_location`, and `record_revision` do not enforce owner/workspace authorization internally.
@@ -86,7 +87,7 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
 
 ## Recommended implementation order
 
-1. Verify the governed collector handoff and database-level concurrent idempotency locally; then address cross-file content deduplication.
+1. Run the latest collector/governance tests and the new cross-file analyzer regression tests locally; then strengthen semantic validation.
 2. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
 3. Complete source deletion and governance retirement only after backup/restore, retention, and irreversible-delete approval policies are implemented.
 4. Design backup/restore and retention policies before enabling purge or irreversible deletion.
