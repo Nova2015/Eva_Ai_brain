@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
@@ -115,6 +115,7 @@ def inspect_file(path, global_hashes, split_hashes):
         "empty_records": 0,
         "duplicate_records": 0,
         "cross_file_duplicates": 0,
+        "cross_file_duplicate_sources": {},
         "short_records_under_20_chars": 0,
         "long_records_over_12000_chars": 0,
         "total_characters": 0,
@@ -187,9 +188,16 @@ def inspect_file(path, global_hashes, split_hashes):
                 stats["duplicate_records"] += 1
             local_hashes.add(digest)
 
-            if digest in global_hashes:
+            # A repeat within this file is local, not cross-file duplication.
+            file_key = stats["file"]
+            source_files = global_hashes.setdefault(digest, set())
+            other_files = sorted(source_files - {file_key})
+            if other_files:
                 stats["cross_file_duplicates"] += 1
-            global_hashes.add(digest)
+                source_counts = stats["cross_file_duplicate_sources"]
+                for source_file in other_files:
+                    source_counts[source_file] = source_counts.get(source_file, 0) + 1
+            source_files.add(file_key)
 
             if split:
                 local_split_hashes.add(digest)
@@ -205,6 +213,7 @@ def inspect_file(path, global_hashes, split_hashes):
     stats["language_estimates"] = dict(stats["language_estimates"])
     stats["schema_counts"] = dict(stats["schema_counts"])
     stats["missing_metadata"] = sorted(set(stats["missing_metadata"]))
+    stats["cross_file_duplicate_sources"] = dict(sorted(stats["cross_file_duplicate_sources"].items()))
     return stats
 
 def score_file(item):
@@ -244,7 +253,8 @@ def main():
 
     REPORTS.mkdir(parents=True, exist_ok=True)
 
-    global_hashes = set()
+    # Map each content digest to the incoming-relative source files containing it.
+    global_hashes = {}
     split_hashes = {}
     results = [
         inspect_file(p, global_hashes, split_hashes)
@@ -274,6 +284,11 @@ def main():
 
     total_records = sum(x["records"] for x in results)
     total_valid = sum(x["valid_records"] for x in results)
+    cross_file_duplicate_groups = [
+        {"sha256": digest, "source_files": sorted(source_files)}
+        for digest, source_files in sorted(global_hashes.items())
+        if len(source_files) > 1
+    ]
 
     report = {
         "agent": "EVA Dataset Quality Analyzer",
@@ -287,6 +302,8 @@ def main():
         "malformed_records": sum(x["malformed_records"] for x in results),
         "duplicate_records": sum(x["duplicate_records"] for x in results),
         "cross_file_duplicates": sum(x["cross_file_duplicates"] for x in results),
+        "unique_cross_file_duplicate_hashes": len(cross_file_duplicate_groups),
+        "cross_file_duplicate_groups": cross_file_duplicate_groups,
         "split_overlap": split_overlap,
         "files": results,
         "limitations": [
