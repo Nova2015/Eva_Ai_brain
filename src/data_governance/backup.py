@@ -89,6 +89,7 @@ def create_governance_database_backup(
     source_conn = None
     backup_conn = None
     published_database = False
+    published_manifest = False
     try:
         source_uri = f"file:{quote(str(source))}?mode=ro"
         source_conn = sqlite3.connect(source_uri, uri=True, timeout=30)
@@ -155,6 +156,7 @@ def create_governance_database_backup(
         os.link(temporary, target)
         published_database = True
         os.link(manifest_temporary, manifest_target)
+        published_manifest = True
         temporary.unlink()
         manifest_temporary.unlink()
         manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
@@ -178,6 +180,11 @@ def create_governance_database_backup(
             backup_conn.close()
         if source_conn is not None:
             source_conn.close()
+        if published_manifest:
+            try:
+                manifest_target.unlink(missing_ok=True)
+            except OSError:
+                pass
         if published_database:
             try:
                 target.unlink(missing_ok=True)
@@ -247,6 +254,16 @@ def verify_governance_database_backup(
         raise ValueError("Unsupported backup manifest version")
     if manifest.get("complete") is not True:
         raise ValueError("Backup manifest does not mark this snapshot complete")
+    if manifest.get("backup_type") != "governance_sqlite_only":
+        raise ValueError("Unsupported Governance backup type")
+    if not isinstance(manifest.get("backup_id"), str) or not manifest["backup_id"].strip():
+        raise ValueError("Backup manifest has invalid backup ID")
+    if not isinstance(manifest.get("created_at_utc"), str):
+        raise ValueError("Backup manifest has invalid creation timestamp")
+    try:
+        datetime.fromisoformat(manifest["created_at_utc"])
+    except ValueError as exc:
+        raise ValueError("Backup manifest has invalid creation timestamp") from exc
     artifact = manifest.get("artifact")
     approval = manifest.get("approval")
     if not isinstance(artifact, dict) or not isinstance(approval, dict):
