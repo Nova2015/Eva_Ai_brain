@@ -740,8 +740,8 @@ def authorize_data_action(
         ).fetchone()
     if row is None:
         return False
-    if row["owner_id"] == actor_id:
-        return True
+    # Ownership does not implicitly grant every capability. Owners receive
+    # only the default read/write ACL; execute and delete require explicit grants.
     permissions = json.loads(row["permissions_json"])
     principals = permissions.get(action, [])
     if not isinstance(principals, list):
