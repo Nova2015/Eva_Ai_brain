@@ -195,8 +195,8 @@ def _governance_api():
     root_text = str(repository_root)
     if root_text not in sys.path:
         sys.path.insert(0, root_text)
-    from src.data_governance import CLASSIFICATIONS, list_records, register_import
-    return CLASSIFICATIONS, list_records, register_import
+    from src.data_governance import list_records, register_import, sha256_file
+    return list_records, register_import, sha256_file
 
 
 def _safe_incoming_file(path):
@@ -267,7 +267,7 @@ def main():
 
     if args.register_governed:
         try:
-            _, list_records, register_import = _governance_api()
+            list_records, register_import, sha256_file = _governance_api()
             existing = list_records(
                 owner_id=args.owner_id, workspace_id=args.workspace_id
             )
@@ -286,7 +286,8 @@ def main():
                 "CANDIDATE", "DOCUMENT_CANDIDATE"
             }:
                 continue
-            canonical_path = os.path.normcase(str(path.resolve(strict=True)))
+            safe_path = path.resolve(strict=True)
+            canonical_path = os.path.normcase(str(safe_path))
             if canonical_path in registered_paths:
                 item["governance_status"] = "ALREADY_REGISTERED"
                 item["governance_error"] = (
@@ -296,12 +297,14 @@ def main():
                 continue
             try:
                 record = register_import(
-                    path,
+                    safe_path,
                     source="eva_dataset_agent",
                     owner_id=args.owner_id,
                     workspace_id=args.workspace_id,
                     actor_id=args.actor_id,
                     classification=args.classification,
+                    content_sha256=sha256_file(safe_path),
+                    content_size_bytes=safe_path.stat().st_size,
                 )
                 item["governance_status"] = "REGISTERED"
                 item["data_id"] = record["data_id"]
