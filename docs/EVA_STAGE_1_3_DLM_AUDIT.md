@@ -2,14 +2,18 @@
 
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
-**Audit type:** Read-only source inspection  
-**Code changes:** None
+**Audit type:** Source inspection plus targeted regression tests  
+**Latest verified test result:** 23 passed (identity governance and RAG URL-ingest audit)
 
 ## Executive summary
 
 The repository has meaningful governance foundations: stable Data IDs, SHA-256 integrity metadata, version records, explicit training approval, owner/workspace checks in key API flows, RAG reconciliation, and an append-only audit trail.
 
-DLM is not yet a complete end-to-end lifecycle. The largest gaps are the lack of a demonstrated retention/backup/restore lifecycle, the incoming collector's lack of governance registration, incomplete cross-file validation/deduplication, and inconsistent authorization/audit behavior in lower-level governance and RAG deletion paths.
+Two previously identified high-priority defects have now been fixed and regression-tested:
+- RAG URL ingestion now supplies the required owner/workspace scope to its governance audit event.
+- Owner status no longer bypasses the ACL for execute/delete; default owner permissions remain read/write, while execute/delete require explicit ACL grants.
+
+DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the incoming collector's lack of governance registration, its dry-run still writing a report, incomplete cross-file validation/deduplication, inconsistent authorization/audit behavior in lower-level governance and RAG deletion paths, and the lack of a demonstrated retention/backup/restore lifecycle.
 
 ## Ten-area status
 
@@ -20,30 +24,37 @@ DLM is not yet a complete end-to-end lifecycle. The largest gaps are the lack of
 | 3. Validation and deduplication | Partial | Collector checks basic schemas and row hashes, but deduplication is only within a single file scan. Semantic validation is shallow; no cross-file/global deduplication flow was found in the inspected collector. |
 | 4. Local storage | Partial | Governance metadata is stored in SQLite; RAG sources are retained under a local persistent document directory. A complete governed storage policy covering quotas, storage tiers, and lifecycle transitions was not found in inspected paths. |
 | 5. Approval management | Partial | Imports begin with training approval pending. The Deep Learning API verifies owner/workspace, label review, source version, and SHA-256 before dispatch. Lower-level approval helpers rely on callers for authorization. |
-| 6. RAG and memory integration | Partial | RAG upload and URL ingestion register Data IDs and classification; retry reuses the Data ID; reconciliation compares governance, files, and index. One URL-ingest audit call omits required `owner_id` and `workspace_id` arguments to `record_governance_event`, which can fail after indexing. |
+| 6. RAG and memory integration | Partial | RAG upload and URL ingestion register Data IDs and classification; retry reuses the Data ID; reconciliation compares governance, files, and index. URL-ingest audit scope mismatch is fixed in `c43147b`; regression test `tests/test_rag_url_ingest_audit.py` passed. |
 | 7. Training dataset preparation | Partial | Label review and explicit approval exist; current worker API accepts reviewed tabular classification/regression datasets. A general approved-dataset promotion pipeline across all supported data types was not established by this inspection. |
 | 8. Versioning and backup | Partial | Content revisions and version history are recorded. A complete backup/restore process for governed source files, SQLite metadata, and RAG indexes was not found in inspected paths. |
 | 9. Retention and deletion | Incomplete | Orphan RAG chunk cleanup requires explicit approval and records a reconciliation event. The ordinary RAG document-delete endpoint removes index chunks only, has no explicit approval/audit step, and does not delete the governed source file or record. No retention/expiry/purge workflow was found in inspected paths. |
-| 10. Audit and source tracking | Partial | Governance and reconciliation audit tables exist, with idempotency support. Audit coverage is inconsistent across operations; the URL-ingest audit call is currently missing required scope arguments. |
+| 10. Audit and source tracking | Partial | Governance and reconciliation audit tables exist, with idempotency support. URL-ingest audit scope mismatch is fixed; audit coverage remains inconsistent across other operations. |
 
 ## Findings requiring attention
 
-### High priority
+### Fixed and regression-tested
 
-1. **Owner authorization bypass for execute/delete capabilities**
-   - `authorize_data_action` returns `True` for the owner for every action, including `execute` and `delete`, even when the default ACL contains only read/write.
-   - This conflicts with an explicit capability matrix / default-deny policy. Owner privilege semantics need an explicit product decision and tests.
+1. **Owner authorization bypass for execute/delete capabilities — FIXED**
+   - `authorize_data_action` previously returned `True` for owners regardless of the action ACL.
+   - Commit `dd71f8d` removed that unconditional bypass. All actions now consult their ACL list.
+   - Default import ACL grants the owner read/write; execute/delete require explicit ACL entries.
+   - Regression tests were added in `tests/test_data_governance_identity.py`.
+   - Verification: `23 passed` across `tests/test_data_governance_identity.py` and `tests/test_rag_url_ingest_audit.py`.
+   - Important boundary: ACL authorization is only an access-control gate; it does not itself implement a separate one-use execution/deletion approval token.
 
-2. **RAG URL-ingest audit call has a required-argument mismatch**
-   - `record_governance_event` requires `owner_id` and `workspace_id`.
-   - The URL-ingest route calls it with only Data ID, action, actor, and details. This can raise a `TypeError` after the source has been retained and indexed, returning an error despite successful ingestion.
+2. **RAG URL-ingest audit call scope mismatch — FIXED**
+   - The URL-ingest route now supplies `owner_id`, `workspace_id`, and authenticated `actor_id` to `record_governance_event`.
+   - AST regression test verifies the required scope arguments.
+   - Verification: included in the 23 passing targeted tests.
+
+### High priority — still open
 
 3. **Ordinary RAG deletion is not a governed lifecycle operation**
    - `DELETE /document/{doc_id}` authenticates the user but does not request explicit approval or write a governance/reconciliation audit event.
    - It removes index chunks, not the governed source file or governance record.
    - `delete_indexed_document` catches vector-store deletion exceptions and can still return `ok: true`; vectorless chunks may already have been removed. Partial deletion needs explicit result semantics.
 
-### Medium priority
+### Medium priority — still open
 
 4. **Collector dry-run still writes a report**
    - `--dry-run` changes the report mode label but the command still creates the reports directory and writes `incoming_scan_report.json`.
@@ -66,16 +77,15 @@ DLM is not yet a complete end-to-end lifecycle. The largest gaps are the lack of
 
 ## Recommended implementation order
 
-1. Fix and test the URL-ingest audit call; add an integration test proving ingestion succeeds and the scoped audit event is recorded.
-2. Define owner semantics for read/write/execute/delete, then harden `authorize_data_action` and direct mutation helpers with tests.
-3. Make collector dry-run genuinely read-only and add collector tests.
-4. Add a governed collector handoff: validate → classify → register Data ID → pending approval → audit.
-5. Define deletion states and explicit approval; distinguish index-only removal from source deletion and governance-record retirement. Make partial index-delete failures visible.
-6. Design backup/restore and retention policies before implementing purge or irreversible deletion.
-7. Add cross-file deduplication and stronger semantic validation.
+1. Make collector dry-run genuinely read-only and add collector tests.
+2. Add a governed collector handoff: validate → classify → register Data ID → pending approval → audit.
+3. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
+4. Define deletion states and explicit approval; distinguish index-only removal from source deletion and governance-record retirement. Make partial index-delete failures visible.
+5. Design backup/restore and retention policies before implementing purge or irreversible deletion.
+6. Add cross-file deduplication and stronger semantic validation.
 
 ## Scope and limitations
 
 This audit inspected the collector, identity store, governance package exports, RAG upload/URL-ingest/reconciliation/deletion paths, Deep Learning label-review/approval/start paths, and the governance identity tests. Search results did not provide a complete repository-wide inventory for backup/retention functions. Therefore, “not found” means not established in the inspected paths, not proof that no implementation exists anywhere in the repository.
 
-No source code, tests, database files, or user data were modified by this audit.
+The collector dry-run behavior is a source-inspection finding and has not yet been changed or tested. The 23-pass result covers only the two named test files, not the full repository suite.
