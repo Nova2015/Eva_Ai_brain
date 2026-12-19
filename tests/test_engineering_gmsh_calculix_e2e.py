@@ -187,6 +187,30 @@ def test_real_governed_step_to_gmsh_to_calculix_end_to_end(tmp_path, monkeypatch
     assert solver_result["solver_execution_performed"] is True
     assert solver_result["machine_started"] is False
     assert solver_result["outputs"]["completion_marker"] == "Job finished"
+
+    # Verify real solver result summaries, not only artifact presence.
+    result_summary = solver_result["outputs"]["result_summary"]
+    displacement = result_summary["displacement"]
+    assert displacement["status"] == "parsed"
+    assert displacement["node_count"] > 0
+    assert displacement["maximum_displacement_magnitude"] > 0
+    assert displacement["unit"] == "consistent_with_input_deck"
+
+    stress = result_summary["stress"]
+    assert stress["status"] == "parsed"
+    assert stress["node_count"] > 0
+    assert stress["maximum_von_mises_stress"] > 0
+    assert stress["stress_basis"] == "averaged_nodal"
+    assert stress["unit"] == "consistent_with_input_deck"
+
+    force_balance = result_summary["force_balance"]
+    assert force_balance["status"] == "balanced"
+    assert force_balance["node_count"] > 0
+    assert force_balance["relative_residual"] <= force_balance["relative_tolerance"]
+    assert force_balance["force_semantics"] == (
+        "RF_external_forces_reactions_plus_applied_nodal_loads"
+    )
+    assert result_summary["engineering_result_validation"] == "screening_not_certified"
     assert {Path(item["name"]).suffix for item in solver_result["outputs"]["artifacts"]} >= {
         ".dat", ".frd", ".sta", ".log",
     }

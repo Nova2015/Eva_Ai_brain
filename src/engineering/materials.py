@@ -17,7 +17,7 @@ from . import tool_registry
 
 _ALLOWED_PROPERTIES = frozenset({
     "density", "elastic_modulus", "shear_modulus", "poisson_ratio",
-    "tensile_strength", "yield_strength", "compressive_strength",
+    "tensile_strength", "yield_strength", "allowable_stress", "compressive_strength",
     "elongation", "hardness", "impact_strength", "fatigue_strength",
     "thermal_conductivity", "specific_heat", "thermal_expansion",
     "glass_transition_temperature", "melting_temperature",
@@ -30,6 +30,7 @@ _PROPERTY_UNITS = {
     "shear_modulus": {"Pa", "kPa", "MPa", "GPa", "N/mm2", "N/mm^2"},
     "tensile_strength": {"Pa", "kPa", "MPa", "GPa", "N/mm2", "N/mm^2"},
     "yield_strength": {"Pa", "kPa", "MPa", "GPa", "N/mm2", "N/mm^2"},
+    "allowable_stress": {"Pa", "kPa", "MPa", "GPa", "N/mm2", "N/mm^2"},
     "compressive_strength": {"Pa", "kPa", "MPa", "GPa", "N/mm2", "N/mm^2"},
     "fatigue_strength": {"Pa", "kPa", "MPa", "GPa", "N/mm2", "N/mm^2"},
     "poisson_ratio": {"-", "1", "dimensionless"},
@@ -136,7 +137,7 @@ def _validate_properties(properties: dict[str, Any]) -> dict[str, dict[str, Any]
             raise ValueError("poisson_ratio must be between -1 and 0.5 for this isotropic registry")
         if name in {
             "density", "elastic_modulus", "shear_modulus", "tensile_strength",
-            "yield_strength", "compressive_strength", "fatigue_strength",
+            "yield_strength", "allowable_stress", "compressive_strength", "fatigue_strength",
             "thermal_conductivity", "specific_heat", "melt_flow_index",
         } and value <= 0:
             raise ValueError(f"{name} must be positive")
@@ -376,6 +377,8 @@ def record_material_analysis(
     if not isinstance(action, str) or action not in {
         "dfm_analysis_completed", "tolerance_analysis_completed",
         "fea_deck_prepared", "material_usage_recorded",
+        "fea_stress_safety_assessment_completed",
+        "fea_allowable_stress_screening_completed",
     }:
         raise ValueError("Unsupported material audit action")
     if not isinstance(details, dict):

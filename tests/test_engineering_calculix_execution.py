@@ -27,7 +27,7 @@ def _deck_text():
         "*SOLID SECTION, ELSET=EALL, MATERIAL=EVA_MATERIAL\n"
         "*STEP\n*STATIC\n*BOUNDARY\n1, 1, 3, 0\n2, 2, 3, 0\n3, 3, 3, 0\n"
         "*CLOAD\n2, 1, 100\n"
-        "*NODE PRINT, NSET=NALL\nU\n*EL PRINT, ELSET=EALL\nS,E\n"
+        "*NODE PRINT, NSET=NALL\nU,RF\n*EL PRINT, ELSET=EALL\nS,E\n"
         "*NODE FILE\nU\n*EL FILE\nS,E\n*END STEP\n"
     )
 
@@ -90,9 +90,37 @@ def _install_fake_docker(tmp_path, monkeypatch, image=_IMAGE):
 
 def _write_valid_outputs(output_dir):
     (output_dir / "model.dat").write_text(
-        "EVA CalculiX analysis results\n", encoding="utf-8"
+        "EVA CalculiX analysis results\n"
+        "forces (fx,fy,fz) for set NALL and time  0.1000000E+01\n"
+        "\n"
+        "         1  1.000000E+02  0.000000E+00  0.000000E+00\n"
+        "         2 -1.000000E+02  0.000000E+00  0.000000E+00\n\n", encoding="utf-8"
     )
-    (output_dir / "model.frd").write_text("1C\n", encoding="ascii")
+    (output_dir / "model.frd").write_text(
+        "    1C\n -4  DISP        4    1\n"
+        " -5  D1          1    2    1    0\n"
+        " -5  D2          1    2    2    0\n"
+        " -5  D3          1    2    3    0\n"
+        " -5  ALL         1    2    0    0    1ALL\n"
+        + "".join(
+            f" -1{node_id:10d}" + "".join(f"{value:12.5E}" for value in vector) + "\n"
+            for node_id, vector in ((1, (0.0, 0.0, 0.0, 0.0)), (2, (0.1, 0.2, 0.0, 0.2236)))
+        )
+        + " -3\n"
+        + " -4  STRESS      6    1\n"
+        + " -5  SXX         1    4    1    1\n"
+        + " -5  SYY         1    4    2    2\n"
+        + " -5  SZZ         1    4    3    3\n"
+        + " -5  SXY         1    4    1    2\n"
+        + " -5  SYZ         1    4    2    3\n"
+        + " -5  SZX         1    4    3    1\n"
+        + "".join(
+            f" -1{node_id:10d}" + "".join(f"{value:12.5E}" for value in tensor) + "\n"
+            for node_id, tensor in ((1, (10.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+                                    (2, (0.0, 0.0, 0.0, 0.0, 0.0, 5.0)))
+        )
+        + " -3\n9999\n", encoding="ascii"
+    )
     (output_dir / "model.sta").write_text("STEP INC ATTEMPT COMPLETED\n", encoding="ascii")
 
 
@@ -351,6 +379,103 @@ def test_calculix_timeout_kills_container_and_preserves_failure_state(
     assert docker.is_file()
 
 
+def test_calculix_output_validator_parses_nodal_displacement_summary(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    result = calculix_execution._validate_calculix_outputs(output, digest)
+
+    displacement = result["result_summary"]["displacement"]
+    assert displacement["status"] == "parsed"
+    assert displacement["node_count"] == 2
+    assert displacement["maximum_displacement_node_id"] == 2
+    assert displacement["maximum_displacement_magnitude"] == pytest.approx(0.2236068)
+    assert result["result_summary"]["engineering_result_validation"] == "screening_not_certified"
+
+
+def test_calculix_output_validator_parses_nodal_von_mises_stress(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    result = calculix_execution._validate_calculix_outputs(output, digest)
+    stress = result["result_summary"]["stress"]
+
+    assert stress["status"] == "parsed"
+    assert stress["node_count"] == 2
+    assert stress["maximum_von_mises_node_id"] == 1
+    assert stress["maximum_von_mises_stress"] == pytest.approx(10.0)
+    assert stress["stress_basis"] == "averaged_nodal"
+
+    validation = result["result_summary"]["stress_validation"]
+    assert validation["status"] == "validated_screening"
+    assert validation["maximum_von_mises_stress"] == pytest.approx(10.0)
+    assert validation["recomputed_von_mises_stress"] == pytest.approx(10.0)
+    assert validation["assessment"] == "no_allowable_stress_provided"
+    assert validation["engineering_result_validation"] == "screening_not_certified"
+    assert validation["engineering_approval"] == "not_granted"
+    assert result["result_summary"]["engineering_result_validation"] == "screening_not_certified"
+
+
+def test_calculix_output_validator_rejects_unbalanced_force_resultant(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    (output / "model.dat").write_text(
+        "forces (fx,fy,fz) for set NALL and time  0.1000000E+01\n"
+        "         1  1.000000E+02  0.000000E+00  0.000000E+00\n"
+        "         2 -9.000000E+01  0.000000E+00  0.000000E+00\n\n",
+        encoding="ascii",
+    )
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+    with pytest.raises(ValueError, match="global equilibrium tolerance"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_output_validator_requires_rf_output(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    (output / "model.dat").write_text("EVA CalculiX analysis results\\n", encoding="ascii")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+    with pytest.raises(ValueError, match="missing nodal RF output"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_output_validator_rejects_frd_without_complete_stress_block(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    frd = output / "model.frd"
+    content = frd.read_text(encoding="ascii")
+    content = content[:content.index(" -4  STRESS")]
+    frd.write_text(content + "9999\n", encoding="ascii")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="missing a complete nodal STRESS block"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_output_validator_rejects_frd_without_nodal_displacement_block(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    (output / "model.frd").write_text("    1C\n9999\n", encoding="ascii")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="missing a complete nodal DISP block"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
 def test_calculix_output_validator_rejects_missing_or_unexpected_files(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
@@ -433,6 +558,35 @@ def test_calculix_solver_log_requires_completion_and_finite_output(tmp_path):
     log.write_text("Solver terminated without completion\\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Job finished marker"):
         calculix_execution._validate_calculix_solver_log(log)
+
+
+def test_calculix_solver_log_reports_warnings_without_claiming_convergence(tmp_path):
+    log = tmp_path / "solver.log"
+    log.write_text("CalculiX warning: reduced time increment\\nJob finished\\n", encoding="utf-8")
+    result = calculix_execution._validate_calculix_solver_log(log, return_code=0)
+    assert result["solver_status"] == "completed_with_warnings"
+    assert result["warning_count"] == 1
+    assert result["convergence_claim"] == "not_established_by_stdout"
+
+
+@pytest.mark.parametrize("message", [
+    "THE ANALYSIS HAS NOT BEEN COMPLETED",
+    "Too many increments",
+    "No convergence",
+    "Failed to converge",
+])
+def test_calculix_solver_log_rejects_incomplete_analysis_markers(tmp_path, message):
+    log = tmp_path / "solver.log"
+    log.write_text(message + "\\nJob finished\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="incomplete or unconverged"):
+        calculix_execution._validate_calculix_solver_log(log)
+
+
+def test_calculix_solver_log_rejects_nonzero_process_return_code(tmp_path):
+    log = tmp_path / "solver.log"
+    log.write_text("Job finished\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="did not exit successfully"):
+        calculix_execution._validate_calculix_solver_log(log, return_code=1)
 
 
 def test_calculix_workflow_adapter_is_executable_but_never_machine_start():
@@ -1383,3 +1537,92 @@ def test_calculix_api_execute_consumes_approval_and_rejects_replay(
     replay = client.post("/engineering/fea/calculix/execute", json=execute_payload)
     assert replay.status_code == 403, replay.text
     assert len(launches) == 1
+
+
+def _write_modal_outputs(output_dir):
+    (output_dir / "model.dat").write_text(
+        " CalculiX modal report\n"
+        " E I G E N V A L U E O U T P U T\n"
+        " header 1\nheader 2\nheader 3\nheader 4\nheader 5\n"
+        " 1 1.0E+04 1.0E+02 1.5915E+01 0.0E+00\n"
+        " 2 4.0E+04 2.0E+02 3.1831E+01 0.0E+00\n\n",
+        encoding="ascii",
+    )
+    def block(scale):
+        lines = [" -4  DISP        4    1", " -5  D1          1    2    1    0",
+                 " -5  D2          1    2    2    0", " -5  D3          1    2    3    0"]
+        for node_id in range(1, 5):
+            lines.append(
+                f" -1{node_id:10d}{0.0:12.5E}{scale * node_id:12.5E}{0.0:12.5E}"
+            )
+        lines.append(" -3")
+        return "\n".join(lines) + "\n"
+    (output_dir / "model.frd").write_text(
+        "    1C\n" + block(0.01) + block(0.02) + "9999\n", encoding="ascii"
+    )
+    (output_dir / "model.eig").write_bytes(b"CalculiX binary eigenmode storage")
+
+
+def test_calculix_modal_output_validator_parses_dat_frd_and_eig_without_sta(tmp_path):
+    output = tmp_path / "modal-output"
+    output.mkdir()
+    deck_text = "*HEADING\nmodal fixture\n"
+    (output / "model.inp").write_text(deck_text, encoding="ascii")
+    digest = hashlib.sha256(deck_text.encode("ascii")).hexdigest()
+    _write_modal_outputs(output)
+
+    result = calculix_execution._validate_calculix_outputs(
+        output, digest, analysis_type="modal_frequency", requested_modes=2,
+    )
+    summary = result["result_summary"]
+    assert result["status"] == "validated"
+    assert summary["frequencies"]["mode_count"] == 2
+    assert summary["mode_shapes"]["mode_count"] == 2
+    assert summary["engineering_result_validation"] == "parsed_not_certified"
+    assert {Path(item["name"]).suffix for item in result["artifacts"]} == {
+        ".dat", ".frd", ".eig",
+    }
+
+
+def test_calculix_modal_output_validator_requires_eig_storage_file(tmp_path):
+    output = tmp_path / "modal-output"
+    output.mkdir()
+    deck_text = "*HEADING\nmodal fixture\n"
+    (output / "model.inp").write_text(deck_text, encoding="ascii")
+    digest = hashlib.sha256(deck_text.encode("ascii")).hexdigest()
+    _write_modal_outputs(output)
+    (output / "model.eig").unlink()
+
+    with pytest.raises(ValueError, match="non-empty .dat, .frd and .eig"):
+        calculix_execution._validate_calculix_outputs(
+            output, digest, analysis_type="modal_frequency",
+        )
+
+
+def test_calculix_output_validator_includes_approved_allowable_stress_screening(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    deck_text = _deck_text()
+    (output / "model.inp").write_text(deck_text, encoding="utf-8")
+    digest = hashlib.sha256(deck_text.encode()).hexdigest()
+
+    material = {
+        "material_id": "mat-approved-1",
+        "properties": {
+            "yield_strength": {"value": 250, "unit": "MPa"},
+            "allowable_stress": {"value": 20, "unit": "MPa"},
+        },
+    }
+
+    result = calculix_execution._validate_calculix_outputs(
+        output, digest, material_record=material,
+    )
+    summary = result["result_summary"]
+
+    assert summary["material_safety"]["factor_of_safety"] == pytest.approx(25.0)
+    assert summary["material_allowable_stress"]["status"] == "assessed_screening"
+    assert summary["material_allowable_stress"]["allowable_stress_mpa"] == 20.0
+    assert summary["material_allowable_stress"]["factor_of_safety_against_allowable"] == pytest.approx(2.0)
+    assert summary["material_allowable_stress"]["design_acceptance"] == "not_granted"
+    assert summary["material_allowable_stress"]["engineering_approval"] == "not_granted"

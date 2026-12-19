@@ -246,7 +246,7 @@ def build_calculix_static_deck(
         # PRINT requests create the ASCII .dat results; FILE requests create
         # the FRD results. Keep both so downstream validation has real data.
         "*NODE PRINT, NSET=NALL",
-        "U",
+        "U,RF",
         "*EL PRINT, ELSET=EALL",
         "S,E",
         "*NODE FILE",

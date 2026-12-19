@@ -203,3 +203,47 @@ def test_material_registry_api_is_authenticated_and_owner_scoped(tmp_path, monke
         user_id="reviewer-1",
     )
     assert approved["status"] == "approved"
+
+
+def test_allowable_stress_property_accepts_supported_units(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+
+    material = materials.register_material(
+        name="Example Steel",
+        family="metal",
+        grade="S355-EXAMPLE",
+        source_reference="local://test-fixture/allowable-stress",
+        properties={"allowable_stress": {"value": 180, "unit": "MPa"}},
+        owner_id="owner-1",
+        workspace_id="cad",
+        actor_id="owner-1",
+        reviewer_id="reviewer-1",
+    )
+
+    assert material["properties"]["allowable_stress"] == {
+        "value": 180.0,
+        "unit": "MPa",
+    }
+
+
+@pytest.mark.parametrize(
+    "value, unit",
+    [(0, "MPa"), (-10, "MPa"), (180, "psi"), (float("nan"), "MPa")],
+)
+def test_allowable_stress_rejects_invalid_values(
+    tmp_path, monkeypatch, value, unit
+):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+
+    with pytest.raises(ValueError):
+        materials.register_material(
+            name="Example Steel",
+            family="metal",
+            grade="S355-EXAMPLE",
+            source_reference="local://test-fixture/allowable-stress",
+            properties={"allowable_stress": {"value": value, "unit": unit}},
+            owner_id="owner-1",
+            workspace_id="cad",
+            actor_id="owner-1",
+            reviewer_id="reviewer-1",
+        )

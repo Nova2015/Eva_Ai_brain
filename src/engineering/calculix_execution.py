@@ -1,6 +1,6 @@
 """Approval-gated, offline Docker execution for governed CalculiX input decks.
 
-Only EVA-generated, validated linear-static decks are accepted. The solver runs in a
+Only EVA-generated, validated linear-static, modal-frequency and linear-buckling decks are accepted. The solver runs in a
 digest-pinned container with no network, a read-only root filesystem, bounded resources,
 and a single writable output mount. This module never starts a physical machine.
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -67,7 +68,8 @@ def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor
         raise KeyError("Governed CalculiX input deck was not found")
     if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
         raise PermissionError("CalculiX deck is outside the requested owner/workspace scope")
-    if record.get("source") != "engineering_generated:calculix_deck":
+    source = record.get("source")
+    if source not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck", "engineering_generated:calculix_buckling_deck"}:
         raise PermissionError("Only EVA-generated CalculiX input decks may be executed")
     permissions = record.get("permissions")
     execute_principals = permissions.get("execute", []) if isinstance(permissions, dict) else None
@@ -84,6 +86,59 @@ def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor
     if not validation.get("ok"):
         raise ValueError("CalculiX input validation failed: " + "; ".join(validation.get("issues", [])))
     return record, path, validation
+
+
+def _read_modal_requested_modes(deck_path: Path) -> int:
+    """Read the requested mode count from a validated EVA modal input deck."""
+    in_frequency = False
+    try:
+        with deck_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                stripped = line.strip()
+                upper = stripped.upper()
+                if upper.startswith("*FREQUENCY"):
+                    in_frequency = True
+                    continue
+                if in_frequency and upper.startswith("*"):
+                    break
+                if in_frequency and stripped and not stripped.startswith("**"):
+                    try:
+                        value = int(stripped.split(",", 1)[0].strip())
+                    except ValueError as exc:
+                        raise ValueError("CalculiX modal deck has an invalid requested mode count") from exc
+                    if not 1 <= value <= 50:
+                        raise ValueError("CalculiX modal deck requested mode count is outside 1..50")
+                    return value
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX modal deck could not be read for its requested mode count") from exc
+    raise ValueError("CalculiX modal deck is missing its *FREQUENCY mode count")
+
+def _read_buckling_requested_factors(deck_path: Path) -> int:
+    """Read the bounded factor count from an EVA-generated *BUCKLE deck."""
+    in_buckle = False
+    try:
+        with deck_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                stripped = line.strip()
+                upper = stripped.upper()
+                if upper.startswith("*BUCKLE"):
+                    in_buckle = True
+                    continue
+                if in_buckle and upper.startswith("*"):
+                    break
+                if in_buckle and stripped and not stripped.startswith("**"):
+                    try:
+                        value = int(stripped.split(",", 1)[0].strip())
+                    except ValueError as exc:
+                        raise ValueError("CalculiX buckling deck has an invalid requested factor count") from exc
+                    if not 1 <= value <= 50:
+                        raise ValueError("CalculiX buckling deck factor count is outside 1..50")
+                    return value
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX buckling deck could not be read for its requested factor count") from exc
+    raise ValueError("CalculiX buckling deck is missing its *BUCKLE factor count")
+
+
 
 
 def stage_calculix_job(
@@ -108,6 +163,26 @@ def stage_calculix_job(
         if digest != record["sha256"]:
             raise PermissionError("Staged CalculiX deck hash does not match its governed source")
         staged_input.chmod(0o400)
+        material_id = None
+        unit_system = None
+        if record.get("source") == "engineering_generated:calculix_deck":
+            sidecar = source_path.with_suffix(".json")
+            if sidecar.exists() or sidecar.is_symlink():
+                if sidecar.is_symlink() or not sidecar.is_file() or sidecar.stat().st_size > 1024 * 1024:
+                    raise PermissionError("CalculiX material sidecar is missing, unsafe, or oversized")
+                try:
+                    sidecar_data = json.loads(sidecar.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise ValueError("CalculiX material sidecar is invalid") from exc
+                if (not isinstance(sidecar_data, dict)
+                    or sidecar_data.get("deck_data_id") != deck_data_id
+                    or sidecar_data.get("sha256") != digest
+                    or sidecar_data.get("unit_system") != "mm-N-MPa"
+                    or not isinstance(sidecar_data.get("material_id"), str)
+                    or not sidecar_data["material_id"].strip()):
+                    raise PermissionError("CalculiX material sidecar does not match the governed deck")
+                material_id = sidecar_data["material_id"]
+                unit_system = sidecar_data["unit_system"]
         manifest = {
             "job_id": job_id,
             "deck_data_id": deck_data_id,
@@ -118,8 +193,17 @@ def stage_calculix_job(
             "output_directory": str(output_dir),
             "input_filename": "model.inp",
             "deck_sha256": digest,
+            "material_id": material_id,
+            "unit_system": unit_system,
             "node_count": validation.get("node_count"),
             "element_count": validation.get("element_count"),
+            "analysis_type": (
+                "modal_frequency" if record.get("source") == "engineering_generated:calculix_modal_deck"
+                else "linear_buckling" if record.get("source") == "engineering_generated:calculix_buckling_deck"
+                else "linear_static"
+            ),
+            "requested_modes": _read_modal_requested_modes(source_path) if record.get("source") == "engineering_generated:calculix_modal_deck" else None,
+            "requested_factors": _read_buckling_requested_factors(source_path) if record.get("source") == "engineering_generated:calculix_buckling_deck" else None,
             "status": "staged_not_executed",
         }
         manifest_path = job_root / "staged_job.json"
@@ -188,7 +272,7 @@ def _validate_deck_for_execution_permission(
     if record is None:
         raise KeyError("Governed CalculiX input deck was not found")
     if (
-        record.get("source") != "engineering_generated:calculix_deck"
+        record.get("source") not in {"engineering_generated:calculix_deck", "engineering_generated:calculix_modal_deck", "engineering_generated:calculix_buckling_deck"}
         or record.get("owner_id") != owner_id
         or record.get("workspace_id") != workspace_id
     ):
@@ -327,13 +411,16 @@ def build_calculix_execution_identity(staged_job: dict[str, Any], image_digest: 
     if not _HASH.fullmatch(staged_job["deck_sha256"]):
         raise ValueError("CalculiX deck SHA-256 is invalid")
     canonical = json.dumps({
-        "schema": "eva-calculix-docker-v1",
+        "schema": "eva-calculix-docker-v2",
+        "analysis_type": staged_job.get("analysis_type", "linear_static"),
         "image": image_digest,
         "job_id": staged_job["job_id"],
         "deck_data_id": staged_job["deck_data_id"],
         "deck_sha256": staged_job["deck_sha256"],
         "owner_id": staged_job["owner_id"],
         "workspace_id": staged_job["workspace_id"],
+        "material_id": staged_job.get("material_id"),
+        "unit_system": staged_job.get("unit_system"),
     }, sort_keys=True, separators=(",", ":"))
     return "eva-calculix-v1:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -398,7 +485,211 @@ def _verify_local_image(docker: Path, image_digest: str) -> None:
             raise PermissionError("Local Docker RepoDigest differs from the approved CalculiX image")
 
 
-def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> dict[str, Any]:
+def _parse_calculix_frd_displacements(frd_path: Path) -> dict[str, Any]:
+    """Parse the final ASCII FRD DISP block using CalculiX fixed-width records."""
+    components: list[str] = []
+    displacements: dict[int, tuple[float, float, float]] = {}
+    active = False
+    block_closed = False
+    try:
+        with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .frd result contains an oversized record")
+                record = line[1:3] if len(line) >= 3 else ""
+                if record == "-4":
+                    active = line[5:13].strip().upper() == "DISP"
+                    if active:
+                        components = []
+                        displacements = {}
+                        block_closed = False
+                elif active and record == "-5":
+                    components.append(line[5:13].strip().upper())
+                elif active and record == "-1":
+                    if len(line) < 49:
+                        raise ValueError("CalculiX DISP record is truncated")
+                    try:
+                        node_id = int(line[3:13].strip())
+                        values = tuple(
+                            float(line[offset:offset + 12].replace("D", "E"))
+                            for offset in (13, 25, 37)
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("CalculiX DISP record contains invalid fixed-width values") from exc
+                    if node_id <= 0 or node_id in displacements:
+                        raise ValueError("CalculiX DISP block contains an invalid or duplicate node ID")
+                    if not all(math.isfinite(value) for value in values):
+                        raise ValueError("CalculiX DISP block contains non-finite displacement values")
+                    displacements[node_id] = values
+                elif active and record == "-3":
+                    block_closed = True
+                    active = False
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX .frd displacement results could not be read") from exc
+
+    if not block_closed or components[:3] != ["D1", "D2", "D3"] or not displacements:
+        raise ValueError("CalculiX .frd result is missing a complete nodal DISP block")
+    magnitudes = {
+        node_id: math.sqrt(values[0] ** 2 + values[1] ** 2 + values[2] ** 2)
+        for node_id, values in displacements.items()
+    }
+    max_node = max(magnitudes, key=magnitudes.get)
+    return {
+        "status": "parsed",
+        "node_count": len(displacements),
+        "components": components[:3],
+        "maximum_displacement_magnitude": magnitudes[max_node],
+        "maximum_displacement_node_id": max_node,
+        "unit": "consistent_with_input_deck",
+    }
+
+
+def _parse_calculix_frd_stresses(frd_path: Path) -> dict[str, Any]:
+    """Parse the final averaged nodal STRESS block and calculate von Mises stress."""
+    expected_components = ["SXX", "SYY", "SZZ", "SXY", "SYZ", "SZX"]
+    components: list[str] = []
+    stresses: dict[int, tuple[float, float, float, float, float, float]] = {}
+    active = False
+    block_closed = False
+    try:
+        with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .frd result contains an oversized record")
+                record = line[1:3] if len(line) >= 3 else ""
+                if record == "-4":
+                    active = line[5:13].strip().upper() == "STRESS"
+                    if active:
+                        components = []
+                        stresses = {}
+                        block_closed = False
+                elif active and record == "-5":
+                    components.append(line[5:13].strip().upper())
+                elif active and record == "-1":
+                    if len(line) < 85:
+                        raise ValueError("CalculiX STRESS record is truncated")
+                    try:
+                        node_id = int(line[3:13].strip())
+                        values = tuple(
+                            float(line[offset:offset + 12].replace("D", "E"))
+                            for offset in (13, 25, 37, 49, 61, 73)
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("CalculiX STRESS record contains invalid fixed-width values") from exc
+                    if node_id <= 0 or node_id in stresses:
+                        raise ValueError("CalculiX STRESS block contains an invalid or duplicate node ID")
+                    if not all(math.isfinite(value) for value in values):
+                        raise ValueError("CalculiX STRESS block contains non-finite stress values")
+                    stresses[node_id] = values
+                elif active and record == "-3":
+                    block_closed = True
+                    active = False
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX .frd stress results could not be read") from exc
+
+    if not block_closed or components[:6] != expected_components or not stresses:
+        raise ValueError("CalculiX .frd result is missing a complete nodal STRESS block")
+    mises = {
+        node_id: math.sqrt(
+            0.5 * (
+                (v[0] - v[1]) ** 2
+                + (v[1] - v[2]) ** 2
+                + (v[2] - v[0]) ** 2
+            )
+            + 3.0 * (v[3] ** 2 + v[4] ** 2 + v[5] ** 2)
+        )
+        for node_id, v in stresses.items()
+    }
+    max_node = max(mises, key=mises.get)
+    return {
+        "status": "parsed",
+        "node_count": len(stresses),
+        "components": expected_components,
+        "maximum_von_mises_stress": mises[max_node],
+        "maximum_von_mises_node_id": max_node,
+        "stress_tensor_components_at_maximum": list(stresses[max_node]),
+        "unit": "consistent_with_input_deck",
+        "stress_basis": "averaged_nodal",
+    }
+
+
+def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL") -> dict[str, Any]:
+    """Check global equilibrium from CalculiX nodal RF output for one complete set."""
+    header = re.compile(
+        rf"^\s*forces \(fx,fy,fz\) for set {re.escape(set_name)} and time\b",
+        re.IGNORECASE,
+    )
+    blocks = []
+    current = None
+    try:
+        with dat_path.open("r", encoding="ascii", errors="strict") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .dat force output contains an oversized record")
+                if header.search(line):
+                    if current:
+                        blocks.append(current)
+                    current = []
+                    continue
+                if current is None:
+                    continue
+                fields = line.split()
+                if not fields:
+                    # CalculiX .dat force blocks may contain a blank line between
+                    # the header and the first nodal row. Ignore leading blanks;
+                    # close a block only after at least one row was collected.
+                    if current:
+                        blocks.append(current)
+                        current = None
+                    continue
+                if len(fields) != 4:
+                    if current:
+                        blocks.append(current)
+                    current = None
+                    continue
+                try:
+                    node_id = int(fields[0])
+                    vector = tuple(float(value.replace("D", "E")) for value in fields[1:])
+                except ValueError:
+                    if current:
+                        blocks.append(current)
+                    current = None
+                    continue
+                if node_id <= 0 or any(row[0] == node_id for row in current):
+                    raise ValueError("CalculiX force output contains an invalid or duplicate node ID")
+                if not all(math.isfinite(value) for value in vector):
+                    raise ValueError("CalculiX force output contains non-finite values")
+                current.append((node_id, vector))
+            if current:
+                blocks.append(current)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError("CalculiX .dat force results could not be read") from exc
+    if not blocks or not blocks[-1]:
+        raise ValueError(f"CalculiX .dat result is missing nodal RF output for set {set_name}")
+    rows = blocks[-1]
+    resultant = tuple(sum(row[1][axis] for row in rows) for axis in range(3))
+    residual = math.sqrt(sum(value * value for value in resultant))
+    scale = sum(math.sqrt(sum(value * value for value in row[1])) for row in rows)
+    relative = residual / scale if scale > 0 else 0.0
+    tolerance = 1e-4
+    return {
+        "status": "balanced" if relative <= tolerance else "unbalanced",
+        "set_name": set_name,
+        "node_count": len(rows),
+        "resultant_force": list(resultant),
+        "resultant_magnitude": residual,
+        "relative_residual": relative,
+        "relative_tolerance": tolerance,
+        "unit": "consistent_with_input_deck",
+        "force_semantics": "RF_external_forces_reactions_plus_applied_nodal_loads",
+    }
+
+
+def _validate_calculix_outputs(
+    output_dir: Path, expected_input_sha256: str, *, analysis_type: str = "linear_static",
+    requested_modes: int = 1, requested_factors: int = 1,
+    material_record: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
     entries = list(output_dir.iterdir())
@@ -449,6 +740,97 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
             "size_bytes": size, "sha256": sha256_file(path),
         })
     by_suffix = {Path(a["name"]).suffix.lower(): a for a in artifacts}
+    if analysis_type == "linear_buckling":
+        if not {".dat", ".frd"}.issubset(by_suffix):
+            raise ValueError("CalculiX buckling analysis must produce non-empty .dat and .frd files")
+        dat_path = output_dir / "model.dat"
+        frd_path = output_dir / "model.frd"
+        try:
+            with dat_path.open("r", encoding="ascii", errors="strict") as stream:
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX buckling .dat contains oversized or non-finite output")
+                    if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
+                        raise ValueError("CalculiX buckling .dat contains a fatal solver error")
+            with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+                if not stream.readline(1024).lstrip().startswith("1C"):
+                    raise ValueError("CalculiX buckling .frd result has an invalid header")
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX buckling .frd contains oversized or non-finite output")
+            from .calculix_buckling_analysis import (
+                parse_calculix_buckling_factors,
+                validate_calculix_buckling_results,
+            )
+            factor_summary = parse_calculix_buckling_factors(
+                dat_path, requested_factors=requested_factors,
+            )
+            validation_summary = validate_calculix_buckling_results(
+                factor_summary,
+                expected_mode_count=requested_factors,
+            )
+            if validation_summary["status"] != "validated_screening":
+                raise ValueError(
+                    "CalculiX buckling results failed engineering screening: "
+                    + ", ".join(validation_summary["issues"])
+                )
+            return {
+                "status": "validated", "artifact_count": len(artifacts),
+                "total_size_bytes": total_bytes,
+                "result_summary": {
+                    "buckling_factors": factor_summary,
+                    "buckling_validation": validation_summary,
+                    "engineering_result_validation": "screening_not_certified",
+                },
+                "artifacts": artifacts,
+            }
+        except OSError as exc:
+            raise ValueError("CalculiX buckling result files could not be read") from exc
+    if analysis_type == "modal_frequency":
+        # CalculiX documents .dat and .frd for frequency results and .eig
+        # when STORAGE=YES; a .sta file is not a required modal deliverable.
+        if not {".dat", ".frd", ".eig"}.issubset(by_suffix):
+            raise ValueError("CalculiX modal analysis must produce non-empty .dat, .frd and .eig files")
+        dat_path = output_dir / "model.dat"
+        frd_path = output_dir / "model.frd"
+        try:
+            with dat_path.open("r", encoding="ascii", errors="replace") as stream:
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX modal .dat contains oversized or non-finite output")
+                    if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
+                        raise ValueError("CalculiX modal .dat contains a fatal solver error")
+            with frd_path.open("r", encoding="ascii", errors="strict") as stream:
+                if not stream.readline(1024).lstrip().startswith("1C"):
+                    raise ValueError("CalculiX modal .frd result has an invalid header")
+                for line in stream:
+                    if len(line) > 1024 * 1024 or _NONFINITE_OUTPUT.search(line):
+                        raise ValueError("CalculiX modal .frd contains oversized or non-finite output")
+            from .calculix_modal_analysis import (
+                parse_calculix_modal_frequencies, parse_calculix_modal_shapes,
+            )
+            frequency_summary = parse_calculix_modal_frequencies(
+                dat_path, requested_modes=requested_modes,
+            )
+            shape_summary = parse_calculix_modal_shapes(
+                frd_path, requested_modes=frequency_summary["mode_count"],
+            )
+            if shape_summary["mode_count"] != frequency_summary["mode_count"]:
+                raise ValueError("CalculiX modal .dat frequency count differs from .frd mode-shape count")
+            return {
+                "status": "validated", "artifact_count": len(artifacts),
+                "total_size_bytes": total_bytes,
+                "result_summary": {
+                    "frequencies": frequency_summary,
+                    "mode_shapes": shape_summary,
+                    "engineering_result_validation": "parsed_not_certified",
+                },
+                "artifacts": artifacts,
+            }
+        except OSError as exc:
+            raise ValueError("CalculiX modal result files could not be read") from exc
+    if analysis_type != "linear_static":
+        raise ValueError("Unsupported CalculiX analysis type")
     if not {".dat", ".frd", ".sta"}.issubset(by_suffix):
         raise ValueError("CalculiX must produce non-empty .dat, .frd and .sta result files")
     dat_path = output_dir / "model.dat"
@@ -474,6 +856,28 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
                     raise ValueError("CalculiX .frd result contains an oversized record")
                 if _NONFINITE_OUTPUT.search(line):
                     raise ValueError("CalculiX .frd result contains non-finite numerical values")
+        displacement_summary = _parse_calculix_frd_displacements(frd_path)
+        stress_summary = _parse_calculix_frd_stresses(frd_path)
+        from .calculix_stress_validation import validate_calculix_stress_results
+        stress_validation_summary = validate_calculix_stress_results(
+            stress_summary,
+        )
+        material_safety_summary = None
+        material_allowable_stress_summary = None
+        if material_record is not None:
+            from .calculix_material_safety import (
+                assess_calculix_allowable_stress,
+                assess_calculix_material_safety_factor,
+            )
+            material_safety_summary = assess_calculix_material_safety_factor(
+                stress_summary, material_record,
+            )
+            material_allowable_stress_summary = assess_calculix_allowable_stress(
+                stress_summary, material_record,
+            )
+        force_balance_summary = _parse_calculix_dat_force_balance(dat_path)
+        if force_balance_summary["status"] != "balanced":
+            raise ValueError("CalculiX nodal force resultant exceeds the global equilibrium tolerance")
         sta_path = output_dir / "model.sta"
         with sta_path.open("r", encoding="ascii", errors="replace") as stream:
             sta_head = stream.read(4096).upper()
@@ -489,27 +893,56 @@ def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> 
         "status": "validated",
         "artifact_count": len(artifacts),
         "total_size_bytes": total_bytes,
+        "result_summary": {
+            "displacement": displacement_summary,
+            "stress": stress_summary,
+            "stress_validation": stress_validation_summary,
+            "material_safety": material_safety_summary,
+            "material_allowable_stress": material_allowable_stress_summary,
+            "force_balance": force_balance_summary,
+            "engineering_result_validation": "screening_not_certified",
+        },
         "artifacts": artifacts,
     }
 
 
-def _validate_calculix_solver_log(log_path: Path) -> dict[str, Any]:
+def _validate_calculix_solver_log(log_path: Path, *, return_code: int = 0) -> dict[str, Any]:
+    """Validate solver termination and expose non-fatal diagnostics."""
     if log_path.is_symlink() or not log_path.is_file():
         raise PermissionError("CalculiX solver log must be a regular non-symlink file")
     size = log_path.stat().st_size
     if size <= 0 or size > _MAX_SOLVER_LOG_BYTES:
         raise ValueError("CalculiX solver log is empty or exceeds the 10 MiB limit")
+    if isinstance(return_code, bool) or not isinstance(return_code, int) or return_code != 0:
+        raise ValueError("CalculiX solver process did not exit successfully")
     content = log_path.read_text(encoding="utf-8", errors="replace")
-    if "job finished" not in content.casefold():
+    folded = content.casefold()
+    if "job finished" not in folded:
         raise ValueError("CalculiX stdout does not contain the successful Job finished marker")
-    if re.search(r"\*+\s*(?:error|fatal)", content, re.IGNORECASE):
+    if re.search(r"\*+\s*(?:error|fatal)|\b(?:fatal error|solver error)\b", content, re.IGNORECASE):
         raise ValueError("CalculiX stdout contains a fatal solver error")
+    incomplete_markers = (
+        "analysis has not been completed", "analysis was not completed",
+        "too many increments", "no convergence", "nonconvergence", "failed to converge",
+    )
+    if any(marker in folded for marker in incomplete_markers):
+        raise ValueError("CalculiX solver log reports an incomplete or unconverged analysis")
     if _NONFINITE_OUTPUT.search(content):
         raise ValueError("CalculiX stdout contains non-finite numerical values")
+    warning_lines = [
+        line.strip()[:500] for line in content.splitlines()
+        if re.search(r"\bwarning\b", line, re.IGNORECASE)
+    ]
     return {
         "name": "solver.log", "path": str(log_path.resolve(strict=True)),
         "size_bytes": size, "sha256": sha256_file(log_path),
         "completion_marker": "Job finished",
+        "process_return_code": return_code,
+        "solver_status": "completed_with_warnings" if warning_lines else "completed",
+        "warning_count": len(warning_lines),
+        "warnings": warning_lines[:50],
+        "warnings_truncated": len(warning_lines) > 50,
+        "convergence_claim": "not_established_by_stdout",
     }
 
 
@@ -591,6 +1024,14 @@ def run_calculix_job(
         raise PermissionError("Persisted CalculiX staging manifest is invalid") from exc
     if persisted != staged_job:
         raise PermissionError("Caller-supplied CalculiX manifest differs from the server-persisted manifest")
+    material_record = None
+    if staged_job.get("material_id") is not None:
+        if staged_job.get("analysis_type", "linear_static") != "linear_static" or staged_job.get("unit_system") != "mm-N-MPa":
+            raise PermissionError("Material safety assessment requires an mm-N-MPa linear-static deck")
+        from .materials import resolve_material_for_analysis
+        material_record = resolve_material_for_analysis(
+            staged_job["material_id"], owner_id=owner_id, workspace_id=workspace_id,
+        )
     staged_input = input_dir / "model.inp"
     if staged_input.is_symlink() or not staged_input.is_file() or sha256_file(staged_input) != record["sha256"]:
         raise PermissionError("Staged CalculiX input changed after staging")
@@ -707,8 +1148,28 @@ def run_calculix_job(
         output_dir.chmod(0o700)
         if return_code != 0:
             raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
-        solver_log = _validate_calculix_solver_log(log_path)
-        validated = _validate_calculix_outputs(output_dir, record["sha256"])
+        solver_log = _validate_calculix_solver_log(log_path, return_code=return_code)
+        validated = _validate_calculix_outputs(
+            output_dir, record["sha256"],
+            analysis_type=staged_job.get("analysis_type", "linear_static"),
+            requested_modes=staged_job.get("requested_modes") or 1,
+            requested_factors=staged_job.get("requested_factors") or 1,
+            material_record=material_record,
+        )
+        if material_record is not None:
+            from .materials import record_material_analysis
+            record_material_analysis(
+                staged_job["material_id"], owner_id=owner_id,
+                workspace_id=workspace_id, actor_id=actor_id,
+                action="fea_stress_safety_assessment_completed",
+                details=validated["result_summary"]["material_safety"],
+            )
+            record_material_analysis(
+                staged_job["material_id"], owner_id=owner_id,
+                workspace_id=workspace_id, actor_id=actor_id,
+                action="fea_allowable_stress_screening_completed",
+                details=validated["result_summary"]["material_allowable_stress"],
+            )
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
             if sha256_file(artifact_path) != artifact["sha256"]:
