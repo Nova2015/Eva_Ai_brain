@@ -579,13 +579,13 @@ def delete_indexed_document(doc_id: str, user_id: str = "default", workspace_id:
     return {"ok": True, "deleted": doc_id, "deleted_chunks": deleted_vectorless + deleted_vector}
 
 
-def delete_orphaned_data_id(
+def delete_indexed_data_id(
     data_id: str,
     *,
     user_id: str,
     workspace_id: str,
 ) -> Dict[str, Any]:
-    """Delete only chunks for one exact orphan Data ID in one owner/workspace scope."""
+    """Delete only index chunks for one exact Data ID in one owner/workspace scope."""
     global _vectorless_chunks
     if not all(isinstance(value, str) and value.strip() for value in
                (data_id, user_id, workspace_id)):
@@ -647,6 +647,18 @@ def delete_orphaned_data_id(
         "deleted_vectorless_chunks": before - len(_vectorless_chunks),
         "deleted_chunks": len(vector_ids) + before - len(_vectorless_chunks),
     }
+
+
+def delete_orphaned_data_id(
+    data_id: str,
+    *,
+    user_id: str,
+    workspace_id: str,
+) -> Dict[str, Any]:
+    """Backward-compatible wrapper for explicitly approved orphan cleanup."""
+    return delete_indexed_data_id(
+        data_id, user_id=user_id, workspace_id=workspace_id
+    )
 
 
 def _keyword_search_chunks(query: str, chunks: List[Dict[str, Any]], top_k: int = 8) -> List[Dict[str, Any]]:
