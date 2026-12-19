@@ -226,12 +226,13 @@ def main():
         },
     }
 
-    REPORTS.mkdir(parents=True, exist_ok=True)
     output = REPORTS / "incoming_scan_report.json"
-    output.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+    if not args.dry_run:
+        REPORTS.mkdir(parents=True, exist_ok=True)
+        output.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2),
+            encoding="utf-8"
+        )
 
     print("\n===== EVA DATASET AGENT =====")
     print("Mode:", report["mode"])
@@ -250,7 +251,10 @@ def main():
             f'records={item.get("records", 0)}'
         )
 
-    print("\nReport:", output)
+    if args.dry_run:
+        print("Report: not written (--dry-run is read-only)")
+    else:
+        print("\nReport:", output)
     print("Original incoming files were not modified.")
 
 if __name__ == "__main__":
