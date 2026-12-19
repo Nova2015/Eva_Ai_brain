@@ -44,8 +44,11 @@ def _reject_symlink_components(path: Path) -> None:
 def _safe_relative_path(value: Any) -> Path:
     if not isinstance(value, str) or not value:
         raise ValueError("Manifest artifact path is missing")
+    raw_parts = value.split("/")
     pure = PurePosixPath(value)
-    if pure.is_absolute() or any(part in ("", ".", "..") for part in pure.parts):
+    if (pure.is_absolute()
+            or any(part in ("", ".", "..") for part in raw_parts)
+            or ":" in raw_parts[0]):
         raise ValueError("Unsafe artifact path in Chroma manifest")
     if "\\" in value:
         raise ValueError("Unsafe artifact path separator in Chroma manifest")
@@ -150,6 +153,8 @@ def create_chroma_persistent_backup(
         total_size = 0
         for source_file in _walk_regular_files(source):
             relative = source_file.relative_to(source)
+            if relative.as_posix() in {MANIFEST_NAME, MANIFEST_NAME + ".tmp"}:
+                raise ValueError("Chroma source uses a reserved backup manifest filename")
             target_file = staging / relative
             target_file.parent.mkdir(parents=True, exist_ok=True)
             before = source_file.stat()
