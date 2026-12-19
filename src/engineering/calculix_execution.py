@@ -163,6 +163,26 @@ def stage_calculix_job(
         if digest != record["sha256"]:
             raise PermissionError("Staged CalculiX deck hash does not match its governed source")
         staged_input.chmod(0o400)
+        material_id = None
+        unit_system = None
+        if record.get("source") == "engineering_generated:calculix_deck":
+            sidecar = source_path.with_suffix(".json")
+            if sidecar.exists() or sidecar.is_symlink():
+                if sidecar.is_symlink() or not sidecar.is_file() or sidecar.stat().st_size > 1024 * 1024:
+                    raise PermissionError("CalculiX material sidecar is missing, unsafe, or oversized")
+                try:
+                    sidecar_data = json.loads(sidecar.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise ValueError("CalculiX material sidecar is invalid") from exc
+                if (not isinstance(sidecar_data, dict)
+                    or sidecar_data.get("deck_data_id") != deck_data_id
+                    or sidecar_data.get("sha256") != digest
+                    or sidecar_data.get("unit_system") != "mm-N-MPa"
+                    or not isinstance(sidecar_data.get("material_id"), str)
+                    or not sidecar_data["material_id"].strip()):
+                    raise PermissionError("CalculiX material sidecar does not match the governed deck")
+                material_id = sidecar_data["material_id"]
+                unit_system = sidecar_data["unit_system"]
         manifest = {
             "job_id": job_id,
             "deck_data_id": deck_data_id,
@@ -173,6 +193,8 @@ def stage_calculix_job(
             "output_directory": str(output_dir),
             "input_filename": "model.inp",
             "deck_sha256": digest,
+            "material_id": material_id,
+            "unit_system": unit_system,
             "node_count": validation.get("node_count"),
             "element_count": validation.get("element_count"),
             "analysis_type": (
@@ -397,6 +419,8 @@ def build_calculix_execution_identity(staged_job: dict[str, Any], image_digest: 
         "deck_sha256": staged_job["deck_sha256"],
         "owner_id": staged_job["owner_id"],
         "workspace_id": staged_job["workspace_id"],
+        "material_id": staged_job.get("material_id"),
+        "unit_system": staged_job.get("unit_system"),
     }, sort_keys=True, separators=(",", ":"))
     return "eva-calculix-v1:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -664,6 +688,7 @@ def _parse_calculix_dat_force_balance(dat_path: Path, *, set_name: str = "NALL")
 def _validate_calculix_outputs(
     output_dir: Path, expected_input_sha256: str, *, analysis_type: str = "linear_static",
     requested_modes: int = 1, requested_factors: int = 1,
+    material_record: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("CalculiX output directory is missing or unsafe")
@@ -837,6 +862,12 @@ def _validate_calculix_outputs(
         stress_validation_summary = validate_calculix_stress_results(
             stress_summary,
         )
+        material_safety_summary = None
+        if material_record is not None:
+            from .calculix_material_safety import assess_calculix_material_safety_factor
+            material_safety_summary = assess_calculix_material_safety_factor(
+                stress_summary, material_record,
+            )
         force_balance_summary = _parse_calculix_dat_force_balance(dat_path)
         if force_balance_summary["status"] != "balanced":
             raise ValueError("CalculiX nodal force resultant exceeds the global equilibrium tolerance")
@@ -859,6 +890,7 @@ def _validate_calculix_outputs(
             "displacement": displacement_summary,
             "stress": stress_summary,
             "stress_validation": stress_validation_summary,
+            "material_safety": material_safety_summary,
             "force_balance": force_balance_summary,
             "engineering_result_validation": "screening_not_certified",
         },
@@ -984,6 +1016,14 @@ def run_calculix_job(
         raise PermissionError("Persisted CalculiX staging manifest is invalid") from exc
     if persisted != staged_job:
         raise PermissionError("Caller-supplied CalculiX manifest differs from the server-persisted manifest")
+    material_record = None
+    if staged_job.get("material_id") is not None:
+        if staged_job.get("analysis_type", "linear_static") != "linear_static" or staged_job.get("unit_system") != "mm-N-MPa":
+            raise PermissionError("Material safety assessment requires an mm-N-MPa linear-static deck")
+        from .materials import resolve_material_for_analysis
+        material_record = resolve_material_for_analysis(
+            staged_job["material_id"], owner_id=owner_id, workspace_id=workspace_id,
+        )
     staged_input = input_dir / "model.inp"
     if staged_input.is_symlink() or not staged_input.is_file() or sha256_file(staged_input) != record["sha256"]:
         raise PermissionError("Staged CalculiX input changed after staging")
@@ -1106,7 +1146,16 @@ def run_calculix_job(
             analysis_type=staged_job.get("analysis_type", "linear_static"),
             requested_modes=staged_job.get("requested_modes") or 1,
             requested_factors=staged_job.get("requested_factors") or 1,
+            material_record=material_record,
         )
+        if material_record is not None:
+            from .materials import record_material_analysis
+            record_material_analysis(
+                staged_job["material_id"], owner_id=owner_id,
+                workspace_id=workspace_id, actor_id=actor_id,
+                action="fea_stress_safety_assessment_completed",
+                details=validated["result_summary"]["material_safety"],
+            )
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
             if sha256_file(artifact_path) != artifact["sha256"]:
