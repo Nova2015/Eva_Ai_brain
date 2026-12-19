@@ -77,9 +77,11 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - Per-file results retain the other source files and overlapping occurrence counts. The report also emits unique cross-file duplicate hash groups with all source-file paths.
    - This remains non-destructive analysis: it does not merge/delete files, change Data IDs, or write duplicate relationships into Governance. Semantic validation remains shallow.
 
-7. **Low-level governance mutation helpers are inconsistently scoped**
-   - `set_classification`, `update_location`, and `record_revision` do not enforce owner/workspace authorization internally.
-   - Some API routes add owner/workspace checks, but direct callers can bypass those route-level checks unless the helper contract is strengthened.
+7. **Low-level governance mutation authorization — IMPLEMENTED; LOCAL VERIFICATION PENDING**
+   - Added a shared internal guard that requires an exact Data ID, owner ID, workspace ID, and actor ID scope, then checks the actor's explicit `write` ACL before mutation.
+   - `set_classification`, `update_location`, and `record_revision` now require owner/workspace scope and enforce that guard inside the identity store; callers cannot rely solely on route-level authorization.
+   - Regression tests cover allowed owner writes, unauthorized actors, wrong owner/workspace scope, and no-mutation guarantees after denial.
+   - The API signatures changed: callers must now pass `owner_id` and `workspace_id`. All discovered direct test callers were updated; repository-wide caller verification and local tests remain pending.
 
 8. **Backup, restore, and retention lifecycle are not established**
    - Version metadata is present, but inspected governance/RAG paths do not demonstrate coordinated backup/restore of source files, SQLite governance state, and vector indexes.
@@ -88,7 +90,7 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
 ## Recommended implementation order
 
 1. Run the latest collector/governance tests and the new cross-file analyzer regression tests locally; then strengthen semantic validation.
-2. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
+2. Run local verification for the new scoped governance mutation contracts; then inventory and update any external callers affected by the required owner/workspace arguments.
 3. Complete source deletion and governance retirement only after backup/restore, retention, and irreversible-delete approval policies are implemented.
 4. Design backup/restore and retention policies before enabling purge or irreversible deletion.
 5. Add cross-file deduplication and stronger semantic validation.
