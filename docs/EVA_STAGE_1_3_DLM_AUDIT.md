@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest user-reported targeted test result:** 36 passed for governed deletion, collector, identity, and URL-ingest tests, including concurrent source-path idempotency. Cross-file analyzer correction is implemented; local verification is pending
+**Latest user-reported targeted test result:** 41 passed for the governance/RAG/collector test set before the SQLite backup implementation. New SQLite backup tests have been added; local execution is pending.
 
 ## Executive summary
 
@@ -84,9 +84,9 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - The API signatures changed: callers must now pass `owner_id` and `workspace_id`. All discovered direct test callers were updated; repository-wide caller verification and local tests remain pending.
 
 8. **Backup, restore, and retention — DESIGN DOCUMENTED; IMPLEMENTATION OPEN**
-   - Added `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md` describing the storage inventory, SQLite online backup, governed source snapshots, Chroma writer quiescence, manifest/hash verification, restore-to-staging, and fail-closed behavior.
+   - Added `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md` describing the storage inventory, SQLite online backup, governed source snapshots, Chroma writer quiescence, manifest/hash verification, restore-to-staging, and fail-closed behavior. First code slice: `src/data_governance/backup.py` adds explicit-approval SQLite online backup, `PRAGMA integrity_check`, SHA-256 metadata, and no-overwrite publication; tests are in `tests/test_governance_backup.py`.
    - Important discovery: vectorless RAG chunks are held only in process memory and are not recoverable after process exit. The design requires this limitation to be explicit until durable persistence is implemented.
-   - No backup/restore operation has been enabled or executed. Retention, source purge, and Governance retirement remain disabled.
+   - Only the SQLite backup primitive is implemented; it has not yet been locally tested or executed against the user's live database. It is not a full EVA backup. Restore, source/Chroma snapshots, retention, source purge, and Governance retirement remain disabled.
 
 ## Recommended implementation order
 
