@@ -3,6 +3,7 @@ name: EVA FreeCAD Runtime Verification
 on:
   push:
     branches:
+      - main
       - feat/freecad-runtime-execution
   pull_request:
     branches:
