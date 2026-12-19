@@ -1,0 +1,81 @@
+# EVA Stage 1.3 — Backup, Restore and Retention Design
+
+**Status:** Design approved for implementation planning; no backup or restore operation is enabled by this document.
+
+## 1. Storage inventory
+
+| Store | Current location / behavior | Durability |
+|---|---|---|
+| Governance metadata | SQLite at `EVA_DATA_GOVERNANCE_DB`, default `data/eva_data_governance.db` | Persistent |
+| RAG vector index | Chroma `PersistentClient` at `src/rag/data/chroma_db`, collection selected by `CHROMA_COLLECTION` (default `eva_knowledge`) | Persistent |
+| RAG vectorless chunks | Process-global `_vectorless_chunks` list | In-memory only; lost on process exit |
+| Governed source files | Paths recorded in Governance `data_items.file_path` and version history | External to the metadata DB; not copied by DB backup |
+
+A database-only copy is not a complete EVA recovery point. The source files and Chroma index must be captured in the same maintenance window and described by one manifest. Vectorless chunks are not recoverable after process termination with the current implementation.
+
+## 2. Safety invariants
+
+1. Backup is local-first. No cloud upload, remote storage, or external transfer is part of this workflow.
+2. Backup never mutates or deletes source files, Governance records, or RAG index entries.
+3. Backup destination must be outside the source roots and must not be a symlink or resolve inside a protected source root.
+4. Create a new immutable backup directory; never overwrite an existing backup.
+5. A backup is marked `complete` only after every required artifact is captured, hashed, and verified.
+6. SQLite must be captured with SQLite's online backup API (not by copying a live database file). Run `PRAGMA integrity_check` against the captured database.
+7. Chroma must be quiesced for a consistent snapshot. The application must enter maintenance mode / stop writers before its persistent directory is copied. Do not assume a live recursive copy is consistent.
+8. Source files are copied only after validating their recorded SHA-256 and size. Re-hash the copied files and compare before marking the backup complete.
+9. The manifest records schema/version metadata, timestamps, configured collection name, artifact paths, byte sizes, SHA-256 hashes, Data IDs, owner/workspace scope, and backup tool version. Do not put file contents or secrets in the manifest.
+10. Restore is a separate explicit operation. It must never overwrite live paths by default. Restore into a new staging root, verify every artifact and database integrity, then require a separately approved cutover.
+11. Restore must reject path traversal, symlink escapes, manifest tampering, missing artifacts, hash mismatches, unsupported schema versions, and incomplete backups.
+12. Retention/purge is out of scope until backup and restore have been tested end-to-end and a separate irreversible-delete approval contract exists.
+
+## 3. Backup workflow
+
+1. Require authenticated actor, owner/workspace scope, explicit backup approval, and a local destination.
+2. Acquire an exclusive maintenance lock; stop/deny RAG and Governance writers for the snapshot interval.
+3. Read scoped Governance records and version metadata.
+4. Create the SQLite snapshot using the online backup API; verify the snapshot with `integrity_check`.
+5. Copy each in-scope source file to a backup-owned source tree; reject missing, non-regular, or symlinked sources; verify source and copied SHA-256/size.
+6. Copy the Chroma persistence directory while writers remain quiesced. Record collection name and Chroma version. If Chroma is unavailable or the directory is missing, fail closed unless a future explicitly documented backup profile says otherwise.
+7. Generate a canonical manifest and hash it. Write a completion marker only after all checks pass.
+8. Release the maintenance lock. Preserve incomplete snapshots for diagnosis or quarantine; never present them as restorable.
+
+## 4. Restore workflow
+
+1. Require explicit restore approval and a backup ID/path.
+2. Validate manifest format/version and completion marker; verify manifest hash and every artifact hash before extraction.
+3. Reject absolute paths, traversal components, symlinks, duplicate destinations, and paths outside the new staging root.
+4. Restore SQLite into staging and run `PRAGMA integrity_check`; verify Data IDs, versions, and referenced source hashes.
+5. Restore Chroma into a separate staging directory and verify it can be opened and the configured collection can be read.
+6. Produce a restore validation report with missing/unmatched Data IDs, source files, and indexed Data IDs. Do not auto-delete or silently repair mismatches.
+7. Cut over only after a separate explicit approval and a fresh backup of the current live state. The initial implementation must not automatically replace live directories.
+
+## 5. Vectorless RAG limitation
+
+The current `_vectorless_chunks` structure is process memory only. A consistent backup cannot preserve it after process shutdown. Before claiming complete RAG recovery, either:
+- persist vectorless chunks in a durable local store with owner/workspace/Data ID metadata and backup support; or
+- explicitly mark vectorless memory as non-recoverable in each backup manifest and recovery report.
+
+The preferred long-term direction is a durable local store, with scoped access and audit semantics matching Chroma and Governance.
+
+## 6. Retention and deletion gate
+
+No automatic expiry, purge, source deletion, or Governance retirement is enabled by this design. Those features remain blocked until:
+- backup/restore passes end-to-end recovery tests;
+- retention periods and legal/operational holds are defined;
+- deletion approval is scoped to exact Data IDs and source hashes;
+- restore points are verified before irreversible deletion;
+- deletion and recovery actions are audited.
+
+## 7. Implementation sequence
+
+1. Add a read-only storage inventory and backup manifest schema.
+2. Implement SQLite online backup and integrity verification.
+3. Implement governed source-file snapshot and hash verification.
+4. Add a maintenance/quiescence contract for Chroma and snapshot the persistent index.
+5. Add restore-to-staging with strict path validation and artifact verification.
+6. Add end-to-end tests using temporary roots and disposable SQLite/Chroma stores.
+7. Only after local verification, consider enabling approved backup execution. Retention and purge remain a separate later stage.
+
+## 8. Current implementation status
+
+This is a design document only. No backup, restore, source deletion, Chroma mutation, or retention action has been executed or enabled.
