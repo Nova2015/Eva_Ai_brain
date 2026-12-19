@@ -40,9 +40,8 @@ def _data_id() -> str:
 
 def _source_path_key(file_path: str | os.PathLike[str]) -> str:
     """Return a platform-aware key for one canonical absolute source path."""
-    expanded = os.path.expanduser(os.fspath(file_path))
-    normalized = os.path.normpath(os.path.abspath(expanded))
-    return os.path.normcase(normalized)
+    canonical = Path(file_path).expanduser().resolve(strict=False)
+    return os.path.normcase(os.path.normpath(str(canonical)))
 
 
 def sha256_file(file_path: str | os.PathLike[str]) -> str:
