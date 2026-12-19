@@ -167,9 +167,11 @@ def register_import(
     content_sha256: Optional[str] = None,
     content_size_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Register a local file, optionally using bytes already verified by the caller."""
+    """Register a local file after verifying any caller-supplied content metadata."""
     path = Path(file_path).expanduser()
-    if content_sha256 is None or content_size_bytes is None:
+    if (content_sha256 is None) != (content_size_bytes is None):
+        raise ValueError("content_sha256 and content_size_bytes must be provided together")
+    if content_sha256 is None and content_size_bytes is None:
         path = path.resolve(strict=True)
         if not path.is_file():
             raise ValueError("file_path must point to a regular file")
@@ -195,8 +197,30 @@ def register_import(
             or content_size_bytes < 0
         ):
             raise ValueError("content_size_bytes must be a non-negative integer")
-        digest = content_sha256.lower()
-        size = content_size_bytes
+        expected_digest = content_sha256.lower()
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(str(path), flags)
+        except OSError as exc:
+            raise ValueError("file_path must point to an existing regular non-symlink file") from exc
+        try:
+            opened_info = os.fstat(descriptor)
+            if not stat.S_ISREG(opened_info.st_mode):
+                raise ValueError("file_path must point to a regular file, not a link")
+            actual_digest = hashlib.sha256()
+            actual_size = 0
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    actual_digest.update(chunk)
+                    actual_size += len(chunk)
+            if actual_digest.hexdigest() != expected_digest or actual_size != content_size_bytes:
+                raise ValueError(
+                    "Supplied content SHA-256 or size does not match the current file bytes"
+                )
+            digest = actual_digest.hexdigest()
+            size = actual_size
+        finally:
+            os.close(descriptor)
 
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported classification: {classification}")

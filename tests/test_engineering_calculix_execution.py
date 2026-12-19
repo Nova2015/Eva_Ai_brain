@@ -1,0 +1,461 @@
+import hashlib
+import os
+import shutil
+import io
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.data_governance import get_record, register_import
+from src.engineering import calculix_execution, execution_adapters, execution_policy, tool_registry
+
+
+_IMAGE = "registry.example/eva-calculix@sha256:" + "a" * 64
+
+
+def _deck_text():
+    return (
+        "*HEADING\nEVA CalculiX fixture\n"
+        "*NODE\n"
+        "1, 0, 0, 0\n2, 10, 0, 0\n3, 0, 10, 0\n4, 0, 0, 10\n"
+        "*NSET, NSET=NALL\n1, 2, 3, 4\n"
+        "*ELEMENT, TYPE=C3D4, ELSET=EALL\n1, 1, 2, 3, 4\n"
+        "*MATERIAL, NAME=EVA_MATERIAL\n*ELASTIC\n210000, 0.3\n"
+        "*SOLID SECTION, ELSET=EALL, MATERIAL=EVA_MATERIAL\n"
+        "*STEP\n*STATIC\n*BOUNDARY\n1, 1, 3, 0\n2, 2, 3, 0\n3, 3, 3, 0\n"
+        "*CLOAD\n2, 1, 100\n"
+        "*NODE PRINT, NSET=NALL\nU\n*EL PRINT, ELSET=EALL\nS,E\n"
+        "*NODE FILE\nU\n*EL FILE\nS,E\n*END STEP\n"
+    )
+
+
+@pytest.fixture
+def governed_deck(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_ENGINEERING_DB", str(tmp_path / "engineering.db"))
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    monkeypatch.setenv("EVA_ENGINEERING_SANDBOX_DIR", str(tmp_path / "sandbox"))
+    path = tmp_path / "bracket.inp"
+    path.write_text(_deck_text(), encoding="utf-8")
+    record = register_import(
+        path, source="engineering_generated:calculix_deck", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", classification="confidential",
+    )
+    return path, record
+
+
+def _stage(governed_deck):
+    _, record = governed_deck
+    return calculix_execution.stage_calculix_job(
+        record["data_id"], owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+    )
+
+
+def _approve(governed_deck, staged, image=_IMAGE):
+    _, record = governed_deck
+    identity = calculix_execution.build_calculix_execution_identity(staged, image)
+    return execution_policy.approve_execution(
+        record["data_id"], tool_id="calculix", owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", approved=True,
+        execution_identity=identity,
+    )
+
+
+def _install_fake_docker(tmp_path, monkeypatch, image=_IMAGE):
+    docker = tmp_path / "docker"
+    docker.write_text("docker cli placeholder", encoding="utf-8")
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id, **kwargs: {"tool_id": tool_id, "executable_path": str(docker.resolve())},
+    )
+    monkeypatch.setattr(
+        calculix_execution.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=(image if args[0][-1] == "{{.Id}}" else json.dumps([image])),
+            stderr="",
+        ),
+    )
+    return docker
+
+
+def _write_valid_outputs(output_dir):
+    (output_dir / "model.dat").write_text(
+        "EVA CalculiX analysis results\n", encoding="utf-8"
+    )
+    (output_dir / "model.frd").write_text("1C\n", encoding="ascii")
+    (output_dir / "model.sta").write_text("STEP INC ATTEMPT COMPLETED\n", encoding="ascii")
+
+
+def test_calculix_stage_preserves_governed_deck_hash_and_scope(governed_deck):
+    path, record = governed_deck
+    staged = _stage(governed_deck)
+    staged_path = Path(staged["input_directory"]) / "model.inp"
+    assert staged["status"] == "staged_not_executed"
+    assert staged["deck_data_id"] == record["data_id"]
+    assert staged["deck_sha256"] == record["sha256"]
+    assert hashlib.sha256(staged_path.read_bytes()).hexdigest() == record["sha256"]
+    assert staged_path.stat().st_mode & 0o777 == 0o400
+    assert calculix_execution.load_staged_calculix_job(
+        staged["job_id"], deck_data_id=record["data_id"],
+        owner_id="owner-1", workspace_id="cad",
+    ) == staged
+    assert path.read_bytes() == staged_path.read_bytes()
+
+
+def test_calculix_stage_rejects_wrong_owner_and_tampered_governed_deck(governed_deck):
+    path, record = governed_deck
+    with pytest.raises(PermissionError, match="authenticated data owner"):
+        calculix_execution.stage_calculix_job(
+            record["data_id"], owner_id="owner-1", workspace_id="cad", actor_id="operator",
+        )
+    path.write_text(_deck_text() + "** tampered\n", encoding="utf-8")
+    with pytest.raises(PermissionError, match="SHA-256 changed"):
+        calculix_execution.stage_calculix_job(
+            record["data_id"], owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        )
+
+
+def test_calculix_identity_is_bound_to_job_deck_and_pinned_image(governed_deck):
+    staged = _stage(governed_deck)
+    identity = calculix_execution.build_calculix_execution_identity(staged, _IMAGE)
+    assert identity.startswith("eva-calculix-v1:")
+    assert identity != calculix_execution.build_calculix_execution_identity(
+        staged, "registry.example/eva-calculix@sha256:" + "b" * 64
+    )
+    with pytest.raises(ValueError, match="immutable sha256"):
+        calculix_execution.build_calculix_execution_identity(staged, "latest")
+
+
+def test_calculix_docker_argv_is_offline_hardened_and_shell_free(tmp_path):
+    docker = tmp_path / "docker"
+    docker.write_text("stub", encoding="utf-8")
+    output = tmp_path / "output"
+    output.mkdir()
+    argv = calculix_execution.build_calculix_sandbox_argv(
+        docker_executable=str(docker), image_digest=_IMAGE,
+        output_directory=output, job_id="calculix-" + "1" * 32,
+    )
+    assert argv[0] == str(docker.resolve())
+    assert "--network=none" in argv
+    assert "--read-only" in argv
+    assert "--cap-drop=ALL" in argv
+    assert "--security-opt=no-new-privileges" in argv
+    assert "--pids-limit=128" in argv
+    assert "--memory=4g" in argv
+    assert "--cpus=2" in argv
+    assert "--pull=never" in argv
+    assert "--user=1000:1000" in argv
+    assert "--workdir=/output" in argv
+    assert argv[-3:] == ["ccx", "-i", "model"]
+    assert not any("docker.sock" in arg for arg in argv)
+
+
+@pytest.mark.parametrize("image", [
+    "registry.example/eva-calculix:latest",
+    "registry.example/eva-calculix",
+    "registry.example/eva-calculix@sha256:short",
+    "sha256:" + "a" * 63,
+])
+def test_calculix_sandbox_rejects_mutable_or_invalid_image(tmp_path, image):
+    docker = tmp_path / "docker"
+    docker.write_text("stub", encoding="utf-8")
+    output = tmp_path / "output"
+    output.mkdir()
+    with pytest.raises(ValueError, match="immutable sha256"):
+        calculix_execution.build_calculix_sandbox_argv(
+            docker_executable=str(docker), image_digest=image,
+            output_directory=output, job_id="calculix-" + "1" * 32,
+        )
+
+
+def test_calculix_execution_consumes_approval_and_registers_validated_outputs(
+    governed_deck, tmp_path, monkeypatch
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    docker = _install_fake_docker(tmp_path, monkeypatch)
+    launch = {}
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            launch["argv"] = argv
+            launch["kwargs"] = kwargs
+            self.stdout = io.BytesIO(b"CalculiX solver output\nJob finished\n")
+            cid_file = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
+            cid_file.write_text("e" * 64, encoding="ascii")
+
+        def wait(self, timeout):
+            _write_valid_outputs(Path(staged["output_directory"]))
+            return 0
+
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", FakeProcess)
+    result = calculix_execution.run_calculix_job(
+        staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+        deck_data_id=record["data_id"], owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", timeout_seconds=30,
+    )
+    assert result["status"] == "completed"
+    assert result["solver_execution_performed"] is True
+    assert result["machine_started"] is False
+    assert result["outputs"]["status"] == "validated"
+    assert {Path(a["name"]).suffix for a in result["outputs"]["artifacts"]} == {
+        ".dat", ".frd", ".sta", ".log",
+    }
+    assert result["outputs"]["completion_marker"] == "Job finished"
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
+    assert all(get_record(a["data_id"])["sha256"] == a["sha256"]
+               for a in result["outputs"]["artifacts"])
+    assert all(get_record(a["data_id"])["classification"] == record["classification"]
+               for a in result["outputs"]["artifacts"])
+    assert launch["kwargs"]["shell"] is False
+    assert "--network=none" in launch["argv"]
+    assert "--pull=never" in launch["argv"]
+    assert "--cidfile=" + str(Path(staged["job_directory"]) / "container.cid") in launch["argv"]
+    with pytest.raises(PermissionError, match="already consumed"):
+        execution_policy.consume_execution_approval(
+            approval["approval_id"], record["data_id"], tool_id="calculix",
+            owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+            execution_identity=calculix_execution.build_calculix_execution_identity(staged, _IMAGE),
+        )
+    assert docker.is_file()
+
+
+def test_calculix_wrong_local_image_identity_does_not_consume_approval(
+    governed_deck, tmp_path, monkeypatch
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    docker = tmp_path / "docker"
+    docker.write_text("placeholder", encoding="utf-8")
+    monkeypatch.setattr(
+        tool_registry, "resolve_tool",
+        lambda tool_id, **kwargs: {"tool_id": tool_id, "executable_path": str(docker.resolve())},
+    )
+    monkeypatch.setattr(
+        calculix_execution.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="[]", stderr=""),
+    )
+    with pytest.raises(PermissionError, match="RepoDigest differs"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1",
+        )
+    consumed = execution_policy.consume_execution_approval(
+        approval["approval_id"], record["data_id"], tool_id="calculix",
+        owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
+        execution_identity=calculix_execution.build_calculix_execution_identity(staged, _IMAGE),
+    )
+    assert consumed["status"] == "consumed"
+
+
+def test_calculix_timeout_kills_container_and_preserves_failure_state(
+    governed_deck, tmp_path, monkeypatch
+):
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged)
+    docker = _install_fake_docker(tmp_path, monkeypatch)
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout=json.dumps([_IMAGE]), stderr="")
+
+    monkeypatch.setattr(calculix_execution.subprocess, "run", fake_run)
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            self.stdout = io.BytesIO(b"")
+            cid = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("--cidfile=")))
+            cid.write_text("f" * 64, encoding="ascii")
+            self.wait_calls = 0
+
+        def wait(self, timeout):
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                raise subprocess.TimeoutExpired("docker", timeout)
+            return -9
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(calculix_execution.subprocess, "Popen", FakeProcess)
+    with pytest.raises(TimeoutError, match="exceeded"):
+        calculix_execution.run_calculix_job(
+            staged, image_digest=_IMAGE, approval_id=approval["approval_id"],
+            deck_data_id=record["data_id"], owner_id="owner-1",
+            workspace_id="cad", actor_id="owner-1", timeout_seconds=1,
+        )
+    assert len(calls) == 2
+    assert calls[-1][1:3] == ["rm", "--force"]
+    assert Path(staged["output_directory"]).stat().st_mode & 0o777 == 0o700
+    assert docker.is_file()
+
+
+def test_calculix_output_validator_rejects_missing_or_unexpected_files(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    digest = hashlib.sha256((output / "model.inp").read_bytes()).hexdigest()
+    assert calculix_execution._validate_calculix_outputs(output, digest)["status"] == "validated"
+    (output / "unexpected.txt").write_text("unexpected", encoding="utf-8")
+    with pytest.raises(ValueError, match="unexpected output"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_output_validator_ignores_empty_optional_sidecars_only(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    (output / "model.12d").write_bytes(b"")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+    result = calculix_execution._validate_calculix_outputs(output, digest)
+    assert result["status"] == "validated"
+    assert "model.12d" not in {item["name"] for item in result["artifacts"]}
+
+    (output / "model.dat").write_bytes(b"")
+    with pytest.raises(ValueError, match="output is empty"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_output_validator_accepts_only_validated_spooles_sidecar(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    sidecar = output / "spooles.out"
+    sidecar.write_text("SPOOLES solver completed\\n", encoding="utf-8")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+    result = calculix_execution._validate_calculix_outputs(output, digest)
+    assert "spooles.out" in {item["name"] for item in result["artifacts"]}
+
+    sidecar.write_text("FATAL solver error\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="SPOOLES log contains a fatal solver error"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+    sidecar.unlink()
+    (output / "untrusted.out").write_text("unexpected", encoding="utf-8")
+    with pytest.raises(ValueError, match="unexpected output"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_output_validator_rejects_changed_input_and_missing_completion(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text("changed", encoding="utf-8")
+    with pytest.raises(PermissionError, match="modified"):
+        calculix_execution._validate_calculix_outputs(output, "0" * 64)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    (output / "model.dat").write_text("*ERROR solver failed", encoding="utf-8")
+    with pytest.raises(ValueError, match="fatal solver error"):
+        calculix_execution._validate_calculix_outputs(output, hashlib.sha256(_deck_text().encode()).hexdigest())
+
+
+def test_calculix_outputs_reject_non_finite_solver_values_even_after_job_finished(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    (output / "model.inp").write_text(_deck_text(), encoding="utf-8")
+    with (output / "model.frd").open("a", encoding="ascii") as handle:
+        handle.write("NaN\\n")
+    digest = hashlib.sha256(_deck_text().encode()).hexdigest()
+    with pytest.raises(ValueError, match="non-finite numerical values"):
+        calculix_execution._validate_calculix_outputs(output, digest)
+
+
+def test_calculix_solver_log_requires_completion_and_finite_output(tmp_path):
+    log = tmp_path / "solver.log"
+    log.write_text(chr(10).join(["Job finished", "NaN", ""]), encoding="utf-8")
+    with pytest.raises(ValueError, match="non-finite numerical values"):
+        calculix_execution._validate_calculix_solver_log(log)
+    log.write_text("Solver terminated without completion\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Job finished marker"):
+        calculix_execution._validate_calculix_solver_log(log)
+
+
+def test_calculix_workflow_adapter_is_executable_but_never_machine_start():
+    for job_type in ("fea_solve", "analysis"):
+        adapter = execution_adapters.resolve_execution_adapter("calculix", job_type)
+        assert adapter["handler_status"] == "implemented"
+        assert adapter["handler_route"] == "/engineering/fea/calculix/execute"
+        assert adapter["approval_model"] == "one_use_artifact_hash_and_pinned_image_identity"
+        assert adapter["launch_allowed"] is False
+        assert adapter["machine_start_allowed"] is False
+        assert adapter["runtime_tools"] == ["docker"]
+        assert adapter["runtime_tool_id"] == "docker"
+
+
+
+@pytest.mark.skipif(
+    not os.getenv("EVA_CALCULIX_E2E_IMAGE"),
+    reason="real Docker E2E image is built only by the dedicated GitHub Actions job",
+)
+def test_real_calculix_docker_execution_end_to_end(governed_deck):
+    image_id = os.environ["EVA_CALCULIX_E2E_IMAGE"]
+    assert calculix_execution.execution_policy._IMAGE_ID.fullmatch(image_id)
+    docker_path = shutil.which("docker")
+    assert docker_path, "Docker CLI must be available for the real CalculiX E2E test"
+
+    tool_registry.list_tools()
+    tool_registry.validate_tool_installation(
+        "docker", executable_path=docker_path, actor_id="owner-1",
+        version="GitHub Actions Docker Engine",
+    )
+    tool_registry.set_tool_enabled(
+        "docker", enabled=True, actor_id="owner-1", approved=True,
+    )
+
+    _, record = governed_deck
+    staged = _stage(governed_deck)
+    approval = _approve(governed_deck, staged, image=image_id)
+    result = calculix_execution.run_calculix_job(
+        staged, image_digest=image_id, approval_id=approval["approval_id"],
+        deck_data_id=record["data_id"], owner_id="owner-1",
+        workspace_id="cad", actor_id="owner-1", timeout_seconds=180,
+    )
+
+    assert result["status"] == "completed"
+    assert result["execution_performed"] is True
+    assert result["solver_execution_performed"] is True
+    assert result["machine_started"] is False
+    assert result["return_code"] == 0
+    assert result["outputs"]["completion_marker"] == "Job finished"
+    assert {Path(item["name"]).suffix for item in result["outputs"]["artifacts"]} >= {
+        ".dat", ".frd", ".sta", ".log",
+    }
+    assert all(item["classification"] == record["classification"]
+               for item in result["outputs"]["artifacts"])
+    assert all(get_record(item["data_id"])["sha256"] == item["sha256"]
+               for item in result["outputs"]["artifacts"])
+
+    cid_file = Path(staged["job_directory"]) / "container.cid"
+    assert cid_file.is_file()
+    container_id = cid_file.read_text(encoding="ascii").strip()
+    inspect = subprocess.run(
+        [docker_path, "inspect", container_id],
+        shell=False, check=False, capture_output=True, text=True, timeout=15,
+    )
+    assert inspect.returncode != 0, "CalculiX container must be removed after execution"
+
+def test_calculix_execution_api_requires_authentication(governed_deck):
+    from fastapi import HTTPException
+    from src.engineering import routes
+
+    _, record = governed_deck
+    request = routes.CalculixExecuteRequest(
+        job_id="calculix-" + "1" * 32, deck_data_id=record["data_id"],
+        workspace_id="cad", image_digest=_IMAGE, approval_id="EVA-EXEC-test",
+        timeout_seconds=10,
+    )
+    with pytest.raises(HTTPException) as exc:
+        routes.engineering_execute_calculix_job(request, user_id="anonymous")
+    assert exc.value.status_code == 401

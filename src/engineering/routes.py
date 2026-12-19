@@ -1,8 +1,9 @@
 """Authenticated API for EVA engineering tools and governed local CAD execution.
 
-Machine start is prohibited. FreeCAD execution is restricted to approved local CLI macros.
+Machine start is prohibited. CAD and FEA solver execution is separately approval-gated.
 """
 from typing import Any, Optional, Union
+import subprocess
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
@@ -11,10 +12,12 @@ from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 StrictNumber = Union[StrictFloat, StrictInt]
 
 from ..auth_dependency import get_user_id
-from . import report, blender_adapter, calculix_adapter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
+from . import execution_adapters, report, blender_adapter, calculix_adapter, calculix_execution, calculix_mesh_converter, dfm, execution_policy, freecad_adapter, gmsh_adapter, job_manager, manufacturing, materials, mcp_gateway, runner_leases, tolerance_analysis, tool_registry, validation_service, workflow_engine
 
 
 router = APIRouter(prefix="/engineering", tags=["Engineering Suite"])
+
+from .topology_routes import router as topology_router
 
 
 def _authenticated(user_id: str) -> str:
@@ -215,10 +218,43 @@ class CalculixStaticDeckRequest(BaseModel):
     approved: StrictBool
 
 
+class CalculixMeshConversionRequest(BaseModel):
+    mesh_data_id: str
+    model_name: str
+    material_id: str
+    workspace_id: str
+    boundary_conditions: list[dict[str, Any]]
+    concentrated_loads: list[dict[str, Any]]
+    unit_system: str
+    approved: StrictBool
+
+
 class GmshStageRequest(BaseModel):
     script_data_id: str
     source_data_id: str
     workspace_id: str
+
+class CalculixStageRequest(BaseModel):
+    deck_data_id: str
+    workspace_id: str
+
+
+class CalculixExecutionApprovalRequest(BaseModel):
+    job_id: str
+    deck_data_id: str
+    workspace_id: str
+    image_digest: str
+    approved: StrictBool
+
+
+class CalculixExecuteRequest(BaseModel):
+    job_id: str
+    deck_data_id: str
+    workspace_id: str
+    image_digest: str
+    approval_id: str
+    timeout_seconds: StrictInt = 1800
+
 
 
 class GmshExecutionApprovalRequest(BaseModel):
@@ -238,6 +274,18 @@ class GmshExecuteRequest(BaseModel):
     image_digest: str
     approval_id: str
     timeout_seconds: StrictInt = 900
+
+
+class TopologyOptimizationApprovalRequest(BaseModel):
+    request_data_id: str
+    workspace_id: str
+    approved: StrictBool
+
+
+class TopologyOptimizationExecuteRequest(BaseModel):
+    request_data_id: str
+    workspace_id: str
+    approval_id: str
 
 
 class MaterialApprovalRequest(BaseModel):
@@ -525,6 +573,16 @@ def engineering_fail_job(
     return {"ok": True, "job": job, "execution_performed": False}
 
 
+@router.get("/execution-adapters")
+def engineering_execution_adapters(user_id: str = Depends(get_user_id)):
+    _authenticated(user_id)
+    return {
+        "adapters": execution_adapters.list_execution_adapters(),
+        "execution_enabled": False,
+        "machine_start_allowed": False,
+    }
+
+
 @router.get("/workflows")
 def engineering_workflows(user_id: str = Depends(get_user_id)):
     _authenticated(user_id)
@@ -556,6 +614,41 @@ def engineering_validate_workflow(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return {"ok": True, "validation": result, "execution_performed": False}
+
+
+@router.get("/workflows/{workflow_id}/readiness")
+def engineering_workflow_readiness(
+    workflow_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    _authenticated(user_id)
+    try:
+        result = workflow_engine.assess_workflow_readiness(workflow_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering workflow not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "readiness": result}
+
+
+@router.get("/workflows/runs/{workflow_run_id}")
+def engineering_workflow_run_status(
+    workflow_run_id: str,
+    workflow_id: str,
+    workspace_id: str,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        result = workflow_engine.get_workflow_run_status(
+            workflow_id, workflow_run_id,
+            owner_id=actor_id, workspace_id=workspace_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Engineering workflow run not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "workflow_run": result}
 
 
 @router.post("/workflows/{workflow_id}/instantiate")
@@ -1195,6 +1288,119 @@ def engineering_build_calculix_deck(
         "engineering_approval": "not_granted",
     }
 
+
+@router.post("/fea/calculix/mesh-to-deck")
+def engineering_convert_gmsh_mesh_to_calculix_deck(
+    req: CalculixMeshConversionRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        manifest = calculix_mesh_converter.build_calculix_deck_from_gmsh_mesh(
+            mesh_data_id=req.mesh_data_id,
+            model_name=req.model_name,
+            material_id=req.material_id,
+            owner_id=actor_id,
+            workspace_id=req.workspace_id,
+            actor_id=actor_id,
+            boundary_conditions=req.boundary_conditions,
+            concentrated_loads=req.concentrated_loads,
+            unit_system=req.unit_system,
+            approved=req.approved,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed Gmsh mesh or approved material not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "input_deck": manifest,
+        "solver_execution_performed": False,
+        "engineering_approval": "not_granted",
+    }
+
+
+@router.post("/fea/calculix/stage")
+def engineering_stage_calculix_job(
+    req: CalculixStageRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        staged = calculix_execution.stage_calculix_job(
+            req.deck_data_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Governed CalculiX deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "staged_job": staged, "solver_execution_performed": False}
+
+
+@router.post("/fea/calculix/approve")
+def engineering_approve_calculix_execution(
+    req: CalculixExecutionApprovalRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        staged = calculix_execution.load_staged_calculix_job(
+            req.job_id, deck_data_id=req.deck_data_id,
+            owner_id=actor_id, workspace_id=req.workspace_id,
+        )
+        identity = calculix_execution.build_calculix_execution_identity(
+            staged, req.image_digest
+        )
+        approval = execution_policy.approve_execution(
+            req.deck_data_id, tool_id="calculix", owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+            approved=req.approved, execution_identity=identity,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Staged CalculiX job or governed deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "approval": approval, "execution_identity": identity,
+            "solver_execution_performed": False}
+
+
+@router.post("/fea/calculix/execute")
+def engineering_execute_calculix_job(
+    req: CalculixExecuteRequest,
+    user_id: str = Depends(get_user_id),
+):
+    actor_id = _authenticated(user_id)
+    try:
+        staged = calculix_execution.load_staged_calculix_job(
+            req.job_id, deck_data_id=req.deck_data_id,
+            owner_id=actor_id, workspace_id=req.workspace_id,
+        )
+        result = calculix_execution.run_calculix_job(
+            staged, image_digest=req.image_digest, approval_id=req.approval_id,
+            deck_data_id=req.deck_data_id, owner_id=actor_id,
+            workspace_id=req.workspace_id, actor_id=actor_id,
+            timeout_seconds=req.timeout_seconds,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Staged CalculiX job or governed deck not found")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"ok": True, "result": result, "machine_started": False}
+
+
 # Material registration requires an assigned independent reviewer before approval.
 
 @router.get("/workflows/{workflow_id}/report", response_class=HTMLResponse)
@@ -1211,3 +1417,6 @@ def engineering_workflow_report(
     if not jobs:
         raise HTTPException(status_code=404, detail="No jobs found for this workflow")
     return HTMLResponse(report.build_workflow_report(jobs, title=f"Workflow {workflow_id}"))
+
+
+router.include_router(topology_router)

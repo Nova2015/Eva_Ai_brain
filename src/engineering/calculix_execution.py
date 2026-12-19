@@ -1,0 +1,597 @@
+"""Approval-gated, offline Docker execution for governed CalculiX input decks.
+
+Only EVA-generated, validated linear-static decks are accepted. The solver runs in a
+digest-pinned container with no network, a read-only root filesystem, bounded resources,
+and a single writable output mount. This module never starts a physical machine.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+from ..data_governance import (
+    authorize_data_action, get_record, record_governance_event,
+    register_import, sha256_file,
+)
+from . import execution_policy, tool_registry
+from .domain_validation import validate_calculix_input
+
+
+_JOB_ID = re.compile(r"^calculix-[0-9a-f]{32}$")
+_HASH = re.compile(r"^[0-9a-f]{64}$")
+_NONFINITE_OUTPUT = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:nan|[+-]?inf(?:inity)?)(?![A-Za-z0-9_])")
+_MAX_INPUT_BYTES = 256 * 1024 * 1024
+_MAX_OUTPUT_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_SOLVER_LOG_BYTES = 10 * 1024 * 1024
+_IMAGE_INSPECT_TIMEOUT = 15
+_CLEANUP_TIMEOUT = 15
+_DEFAULT_TIMEOUT = 1800
+_MAX_TIMEOUT = 7200
+_ALLOWED_OUTPUT_SUFFIXES = {
+    ".dat", ".frd", ".sta", ".cvg", ".12d", ".eig", ".mas",
+    ".forces", ".rout", ".inp",
+}
+
+
+def _sandbox_root() -> Path:
+    configured = Path(os.getenv(
+        "EVA_ENGINEERING_SANDBOX_DIR",
+        str(Path(__file__).resolve().parents[2] / "data" / "engineering" / "sandbox"),
+    )).expanduser()
+    if configured.is_symlink():
+        raise PermissionError("CalculiX sandbox root must not be a symlink")
+    configured.mkdir(parents=True, exist_ok=True)
+    root = configured.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("CalculiX sandbox root must be a directory")
+    return root
+
+
+def _governed_deck(deck_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str):
+    if actor_id != owner_id:
+        raise PermissionError("Only the authenticated data owner may execute a CalculiX deck")
+    if not all(isinstance(v, str) and v.strip() for v in
+               (deck_data_id, owner_id, workspace_id, actor_id)):
+        raise ValueError("Governed deck Data ID and owner/workspace scope are required")
+    record = get_record(deck_data_id)
+    if record is None:
+        raise KeyError("Governed CalculiX input deck was not found")
+    if record.get("owner_id") != owner_id or record.get("workspace_id") != workspace_id:
+        raise PermissionError("CalculiX deck is outside the requested owner/workspace scope")
+    if record.get("source") != "engineering_generated:calculix_deck":
+        raise PermissionError("Only EVA-generated CalculiX input decks may be executed")
+    if not authorize_data_action(
+        deck_data_id, actor_id=actor_id, workspace_id=workspace_id, action="execute"
+    ):
+        raise PermissionError("Execute permission is required for the governed CalculiX deck")
+    path = Path(record["file_path"])
+    if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".inp":
+        raise PermissionError("CalculiX deck must be a regular, non-symlink .inp file")
+    if path.stat().st_size <= 0 or path.stat().st_size > _MAX_INPUT_BYTES:
+        raise ValueError("CalculiX input deck is empty or exceeds the 256 MiB limit")
+    if sha256_file(path) != record.get("sha256"):
+        raise PermissionError("Governed CalculiX deck SHA-256 changed")
+    validation = validate_calculix_input(path)
+    if not validation.get("ok"):
+        raise ValueError("CalculiX input validation failed: " + "; ".join(validation.get("issues", [])))
+    return record, path, validation
+
+
+def stage_calculix_job(
+    deck_data_id: str, *, owner_id: str, workspace_id: str, actor_id: str,
+) -> dict[str, Any]:
+    """Copy a governed .inp deck into an isolated, persistent staging directory."""
+    record, source_path, validation = _governed_deck(
+        deck_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
+    )
+    root = _sandbox_root()
+    job_id = "calculix-" + uuid.uuid4().hex
+    job_root = Path(tempfile.mkdtemp(prefix=job_id + "-", dir=str(root)))
+    try:
+        input_dir = job_root / "input"
+        output_dir = job_root / "output"
+        input_dir.mkdir(mode=0o700)
+        output_dir.mkdir(mode=0o700)
+        staged_input = input_dir / "model.inp"
+        with source_path.open("rb") as src, staged_input.open("xb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        digest = sha256_file(staged_input)
+        if digest != record["sha256"]:
+            raise PermissionError("Staged CalculiX deck hash does not match its governed source")
+        staged_input.chmod(0o400)
+        manifest = {
+            "job_id": job_id,
+            "deck_data_id": deck_data_id,
+            "owner_id": owner_id,
+            "workspace_id": workspace_id,
+            "job_directory": str(job_root),
+            "input_directory": str(input_dir),
+            "output_directory": str(output_dir),
+            "input_filename": "model.inp",
+            "deck_sha256": digest,
+            "node_count": validation.get("node_count"),
+            "element_count": validation.get("element_count"),
+            "status": "staged_not_executed",
+        }
+        manifest_path = job_root / "staged_job.json"
+        with manifest_path.open("x", encoding="utf-8", newline="\n") as handle:
+            json.dump(manifest, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        manifest_path.chmod(0o400)
+        record_governance_event(
+            deck_data_id, "calculix_job_staged",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": job_id, "deck_sha256": digest},
+        )
+        return manifest
+    except Exception:
+        shutil.rmtree(job_root, ignore_errors=True)
+        raise
+
+
+def load_staged_calculix_job(
+    job_id: str, *, deck_data_id: str, owner_id: str, workspace_id: str,
+) -> dict[str, Any]:
+    """Load the server-side manifest; never accept caller-supplied filesystem paths."""
+    if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
+        raise ValueError("Invalid CalculiX job ID")
+    if not all(isinstance(v, str) and v.strip() for v in
+               (deck_data_id, owner_id, workspace_id)):
+        raise ValueError("Deck Data ID and owner/workspace scope are required")
+    root = _sandbox_root()
+    matches = [p for p in root.glob(job_id + "-*") if p.is_dir() and not p.is_symlink()]
+    if len(matches) != 1:
+        raise KeyError("Staged CalculiX job was not found")
+    job_root = matches[0].resolve(strict=True)
+    if job_root.parent != root:
+        raise PermissionError("Staged CalculiX job is outside the configured sandbox")
+    manifest_path = job_root / "staged_job.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("Staged CalculiX manifest is missing or unsafe")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("Staged CalculiX manifest is invalid") from exc
+    expected = {
+        "job_id": job_id, "deck_data_id": deck_data_id,
+        "owner_id": owner_id, "workspace_id": workspace_id,
+        "job_directory": str(job_root),
+        "input_directory": str(job_root / "input"),
+        "output_directory": str(job_root / "output"),
+        "input_filename": "model.inp", "status": "staged_not_executed",
+    }
+    if not isinstance(manifest, dict) or any(manifest.get(k) != v for k, v in expected.items()):
+        raise PermissionError("Staged CalculiX manifest does not match the requested scope")
+    if not isinstance(manifest.get("deck_sha256"), str) or not _HASH.fullmatch(manifest["deck_sha256"]):
+        raise ValueError("Staged CalculiX deck SHA-256 is invalid")
+    return manifest
+
+
+def build_calculix_execution_identity(staged_job: dict[str, Any], image_digest: str) -> str:
+    required = ("job_id", "deck_data_id", "deck_sha256", "owner_id", "workspace_id")
+    if not isinstance(staged_job, dict) or any(
+        not isinstance(staged_job.get(k), str) or not staged_job[k].strip() for k in required
+    ):
+        raise ValueError("A complete staged CalculiX manifest is required")
+    if not execution_policy._is_immutable_image_ref(image_digest):
+        raise ValueError("CalculiX image must use an immutable sha256 identity")
+    if not _HASH.fullmatch(staged_job["deck_sha256"]):
+        raise ValueError("CalculiX deck SHA-256 is invalid")
+    canonical = json.dumps({
+        "schema": "eva-calculix-docker-v1",
+        "image": image_digest,
+        "job_id": staged_job["job_id"],
+        "deck_data_id": staged_job["deck_data_id"],
+        "deck_sha256": staged_job["deck_sha256"],
+        "owner_id": staged_job["owner_id"],
+        "workspace_id": staged_job["workspace_id"],
+    }, sort_keys=True, separators=(",", ":"))
+    return "eva-calculix-v1:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_calculix_sandbox_argv(
+    *, docker_executable: str, image_digest: str,
+    output_directory: str | os.PathLike[str], job_id: str,
+) -> list[str]:
+    if not execution_policy._is_immutable_image_ref(image_digest):
+        raise ValueError("CalculiX sandbox image must use an immutable sha256 identity")
+    if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
+        raise ValueError("Invalid CalculiX job ID")
+    executable_path = Path(docker_executable).expanduser()
+    if executable_path.is_symlink() or not executable_path.is_file():
+        raise PermissionError("Validated Docker executable must be a regular non-symlink file")
+    executable = executable_path.resolve(strict=True)
+    output = Path(output_directory).expanduser()
+    if output.is_symlink():
+        raise ValueError("CalculiX output directory must not be a symlink")
+    output = output.resolve(strict=True)
+    if not output.is_dir():
+        raise ValueError("CalculiX output mount must be an existing directory")
+    if any("," in str(p) or any(ord(ch) < 32 for ch in str(p)) for p in (output,)):
+        raise ValueError("CalculiX output mount path contains unsupported characters")
+    return [
+        str(executable), "run", "--rm", "--pull=never",
+        "--network=none", "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--pids-limit=128",
+        "--memory=4g", "--cpus=2", "--user=1000:1000",
+        "--tmpfs=/tmp:rw,noexec,nosuid,size=128m",
+        "--workdir=/output",
+        "--mount", f"type=bind,src={output},dst=/output",
+        image_digest, "ccx", "-i", "model",
+    ]
+
+
+def _verify_local_image(docker: Path, image_digest: str) -> None:
+    if not execution_policy._is_immutable_image_ref(image_digest):
+        raise ValueError("CalculiX image must use an immutable sha256 identity")
+    if execution_policy._IMAGE_ID.fullmatch(image_digest):
+        fmt, expected = "{{.Id}}", image_digest
+        kind = "Image ID"
+    else:
+        fmt, expected = "{{json .RepoDigests}}", image_digest
+        kind = "RepoDigest"
+    inspected = subprocess.run(
+        [str(docker), "image", "inspect", image_digest, "--format", fmt],
+        shell=False, check=False, capture_output=True, text=True,
+        timeout=_IMAGE_INSPECT_TIMEOUT,
+    )
+    if inspected.returncode != 0:
+        raise RuntimeError("Pinned CalculiX image is not available locally; image pulls are disabled")
+    if kind == "Image ID":
+        if inspected.stdout.strip() != expected:
+            raise PermissionError("Local Docker image ID differs from the approved CalculiX image")
+    else:
+        try:
+            digests = json.loads(inspected.stdout)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError("Docker returned an invalid CalculiX image identity response") from exc
+        if not isinstance(digests, list) or expected not in digests:
+            raise PermissionError("Local Docker RepoDigest differs from the approved CalculiX image")
+
+
+def _validate_calculix_outputs(output_dir: Path, expected_input_sha256: str) -> dict[str, Any]:
+    if output_dir.is_symlink() or not output_dir.is_dir():
+        raise ValueError("CalculiX output directory is missing or unsafe")
+    entries = list(output_dir.iterdir())
+    if not entries:
+        raise ValueError("CalculiX produced no output files")
+    input_path = output_dir / "model.inp"
+    if input_path.is_symlink() or not input_path.is_file():
+        raise PermissionError("CalculiX output directory is missing its staged input deck")
+    if sha256_file(input_path) != expected_input_sha256:
+        raise PermissionError("CalculiX modified its read-only input deck")
+    artifacts = []
+    total_bytes = 0
+    for path in entries:
+        if path.is_symlink() or not path.is_file():
+            raise PermissionError("CalculiX produced a non-regular or symlink output")
+        if path.name == "model.inp":
+            continue
+        is_spooles_log = path.name == "spooles.out"
+        if not is_spooles_log and (
+            path.stem != "model" or path.suffix.lower() not in _ALLOWED_OUTPUT_SUFFIXES - {".inp"}
+        ):
+            raise ValueError("CalculiX produced an unexpected output file: " + path.name)
+        size = path.stat().st_size
+        suffix = path.suffix.lower()
+        if size == 0 and (is_spooles_log or suffix not in {".dat", ".frd", ".sta"}):
+            # CalculiX may emit empty optional sidecar files (for example .12d).
+            # They carry no result data and are deliberately not registered.
+            continue
+        if size <= 0 or size > _MAX_OUTPUT_BYTES:
+            raise ValueError("CalculiX output is empty or exceeds the 2 GiB per-file limit: " + path.name)
+        total_bytes += size
+        if total_bytes > _MAX_OUTPUT_BYTES:
+            raise ValueError("CalculiX outputs exceed the 2 GiB total limit")
+        if is_spooles_log:
+            try:
+                with path.open("r", encoding="utf-8", errors="replace") as stream:
+                    for line in stream:
+                        if len(line) > 1024 * 1024:
+                            raise ValueError("CalculiX SPOOLES log contains an oversized line")
+                        if re.search(r"\b(?:error|fatal)\b", line, re.IGNORECASE):
+                            raise ValueError("CalculiX SPOOLES log contains a fatal solver error")
+                        if _NONFINITE_OUTPUT.search(line):
+                            raise ValueError("CalculiX SPOOLES log contains non-finite numerical values")
+            except OSError as exc:
+                raise ValueError("CalculiX SPOOLES log could not be read") from exc
+        artifacts.append({
+            "name": path.name, "path": str(path.resolve(strict=True)),
+            "size_bytes": size, "sha256": sha256_file(path),
+        })
+    by_suffix = {Path(a["name"]).suffix.lower(): a for a in artifacts}
+    if not {".dat", ".frd", ".sta"}.issubset(by_suffix):
+        raise ValueError("CalculiX must produce non-empty .dat, .frd and .sta result files")
+    dat_path = output_dir / "model.dat"
+    try:
+        with dat_path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .dat result contains an oversized line")
+                if re.search(r"\*+\s*(?:error|fatal)", line, re.IGNORECASE):
+                    raise ValueError("CalculiX .dat result contains a fatal solver error")
+                if _NONFINITE_OUTPUT.search(line):
+                    raise ValueError("CalculiX .dat result contains non-finite numerical values")
+    except OSError as exc:
+        raise ValueError("CalculiX .dat result could not be read") from exc
+    frd_path = output_dir / "model.frd"
+    try:
+        with frd_path.open("r", encoding="ascii", errors="replace") as stream:
+            frd_head = stream.readline(1024).lstrip()
+            if not frd_head.startswith("1C"):
+                raise ValueError("CalculiX .frd result has an invalid header")
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("CalculiX .frd result contains an oversized record")
+                if _NONFINITE_OUTPUT.search(line):
+                    raise ValueError("CalculiX .frd result contains non-finite numerical values")
+        sta_path = output_dir / "model.sta"
+        with sta_path.open("r", encoding="ascii", errors="replace") as stream:
+            sta_head = stream.read(4096).upper()
+            if "STEP" not in sta_head or not re.search(r"\bINC\b", sta_head):
+                raise ValueError("CalculiX .sta result has an invalid status header")
+            stream.seek(0)
+            for line in stream:
+                if _NONFINITE_OUTPUT.search(line):
+                    raise ValueError("CalculiX .sta result contains non-finite numerical values")
+    except OSError as exc:
+        raise ValueError("CalculiX result files could not be read") from exc
+    return {
+        "status": "validated",
+        "artifact_count": len(artifacts),
+        "total_size_bytes": total_bytes,
+        "artifacts": artifacts,
+    }
+
+
+def _validate_calculix_solver_log(log_path: Path) -> dict[str, Any]:
+    if log_path.is_symlink() or not log_path.is_file():
+        raise PermissionError("CalculiX solver log must be a regular non-symlink file")
+    size = log_path.stat().st_size
+    if size <= 0 or size > _MAX_SOLVER_LOG_BYTES:
+        raise ValueError("CalculiX solver log is empty or exceeds the 10 MiB limit")
+    content = log_path.read_text(encoding="utf-8", errors="replace")
+    if "job finished" not in content.casefold():
+        raise ValueError("CalculiX stdout does not contain the successful Job finished marker")
+    if re.search(r"\*+\s*(?:error|fatal)", content, re.IGNORECASE):
+        raise ValueError("CalculiX stdout contains a fatal solver error")
+    if _NONFINITE_OUTPUT.search(content):
+        raise ValueError("CalculiX stdout contains non-finite numerical values")
+    return {
+        "name": "solver.log", "path": str(log_path.resolve(strict=True)),
+        "size_bytes": size, "sha256": sha256_file(log_path),
+        "completion_marker": "Job finished",
+    }
+
+
+def _stop_calculix_container(
+    process: subprocess.Popen, docker: Path, cid_file: Path, reason: str,
+) -> None:
+    try:
+        process.kill()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    if cid_file.is_symlink() or not cid_file.is_file():
+        raise RuntimeError(f"CalculiX {reason}; container ID unavailable for cleanup")
+    container_id = cid_file.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        raise RuntimeError(f"CalculiX {reason}; Docker returned an invalid container ID")
+    try:
+        cleanup = subprocess.run(
+            [str(docker), "rm", "--force", container_id],
+            shell=False, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=_CLEANUP_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"CalculiX {reason}; container cleanup failed") from exc
+    if cleanup.returncode != 0:
+        raise RuntimeError(f"CalculiX {reason}; container cleanup failed")
+
+
+def run_calculix_job(
+    staged_job: dict[str, Any], *, image_digest: str, approval_id: str,
+    deck_data_id: str, owner_id: str, workspace_id: str, actor_id: str,
+    timeout_seconds: int = _DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= _MAX_TIMEOUT:
+        raise ValueError("CalculiX timeout must be between 1 and 7200 seconds")
+    expected_scope = {
+        "deck_data_id": deck_data_id, "owner_id": owner_id, "workspace_id": workspace_id,
+    }
+    if any(staged_job.get(k) != v for k, v in expected_scope.items()):
+        raise PermissionError("Staged CalculiX job does not match the approved deck scope")
+    record, source_path, validation = _governed_deck(
+        deck_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
+    )
+    if staged_job.get("deck_sha256") != record["sha256"]:
+        raise PermissionError("Governed CalculiX deck changed after staging")
+    root = _sandbox_root()
+    job_root = Path(staged_job["job_directory"])
+    input_dir = Path(staged_job["input_directory"])
+    output_dir = Path(staged_job["output_directory"])
+    if any(p.is_symlink() for p in (job_root, input_dir, output_dir)):
+        raise PermissionError("CalculiX staging directories cannot be symlinks")
+    job_root, input_dir, output_dir = (
+        p.resolve(strict=True) for p in (job_root, input_dir, output_dir)
+    )
+    if (
+        job_root.parent != root or not job_root.name.startswith(staged_job["job_id"] + "-")
+        or input_dir.parent != job_root or output_dir.parent != job_root
+        or input_dir == output_dir
+    ):
+        raise PermissionError("CalculiX staging directories do not match the configured sandbox")
+    persisted_manifest = job_root / "staged_job.json"
+    if persisted_manifest.is_symlink() or not persisted_manifest.is_file():
+        raise PermissionError("Persisted CalculiX staging manifest is missing or unsafe")
+    try:
+        persisted = json.loads(persisted_manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PermissionError("Persisted CalculiX staging manifest is invalid") from exc
+    if persisted != staged_job:
+        raise PermissionError("Caller-supplied CalculiX manifest differs from the server-persisted manifest")
+    staged_input = input_dir / "model.inp"
+    if staged_input.is_symlink() or not staged_input.is_file() or sha256_file(staged_input) != record["sha256"]:
+        raise PermissionError("Staged CalculiX input changed after staging")
+    if list(output_dir.iterdir()):
+        raise ValueError("CalculiX output directory must be empty before execution")
+    cid_file = job_root / "container.cid"
+    if cid_file.exists() or cid_file.is_symlink():
+        raise ValueError("CalculiX Docker container ID file already exists")
+
+    docker_tool = tool_registry.resolve_tool("docker")
+    docker = Path(docker_tool["executable_path"])
+    if docker.is_symlink() or not docker.is_file():
+        raise PermissionError("Validated Docker executable is no longer a regular file")
+    docker = docker.resolve(strict=True)
+    _verify_local_image(docker, image_digest)
+    refreshed_tool = tool_registry.resolve_tool("docker")
+    if Path(refreshed_tool["executable_path"]).resolve(strict=True) != docker:
+        raise PermissionError("Validated Docker executable changed during preflight")
+    argv = build_calculix_sandbox_argv(
+        docker_executable=str(docker), image_digest=image_digest,
+        output_directory=output_dir, job_id=staged_job["job_id"],
+    )
+    argv[3:3] = ["--cidfile=" + str(cid_file), "--label=eva.calculix.job=" + staged_job["job_id"]]
+    identity = build_calculix_execution_identity(staged_job, image_digest)
+    consume = execution_policy.consume_execution_approval
+    consume(
+        approval_id, deck_data_id, tool_id="calculix",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        execution_identity=identity,
+    )
+    record_governance_event(
+        deck_data_id, "calculix_execution_started",
+        owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+        details={"job_id": staged_job["job_id"], "image_digest": image_digest,
+                 "timeout_seconds": timeout_seconds, "deck_sha256": record["sha256"]},
+    )
+    try:
+        output_input = output_dir / "model.inp"
+        with staged_input.open("rb") as src, output_input.open("xb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        if sha256_file(output_input) != record["sha256"]:
+            raise PermissionError("Container input copy does not match the governed CalculiX deck")
+        output_input.chmod(0o444)
+        # The isolated container runs as UID/GID 1000. The job root remains
+        # owner-only, so temporarily make only this bind-mounted child writable.
+        output_dir.chmod(0o777)
+        log_path = job_root / "solver.log"
+        if log_path.exists() or log_path.is_symlink():
+            raise ValueError("CalculiX solver log path already exists")
+        with log_path.open("xb") as log_handle:
+            process = subprocess.Popen(
+                argv, shell=False, cwd=str(job_root), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            log_limit_hit = threading.Event()
+            stream_errors: list[BaseException] = []
+
+            def pump_solver_output():
+                written = 0
+                try:
+                    while True:
+                        chunk = process.stdout.read(64 * 1024)
+                        if not chunk:
+                            break
+                        remaining = _MAX_SOLVER_LOG_BYTES - written
+                        if len(chunk) > remaining:
+                            if remaining > 0:
+                                log_handle.write(chunk[:remaining])
+                            log_limit_hit.set()
+                            try:
+                                process.kill()
+                            except OSError:
+                                pass
+                            break
+                        log_handle.write(chunk)
+                        written += len(chunk)
+                    log_handle.flush()
+                except BaseException as exc:
+                    stream_errors.append(exc)
+                finally:
+                    try:
+                        process.stdout.close()
+                    except OSError:
+                        pass
+
+            stream_thread = threading.Thread(target=pump_solver_output, daemon=True)
+            stream_thread.start()
+            try:
+                return_code = process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                _stop_calculix_container(process, docker, cid_file, "timed out")
+                stream_thread.join(timeout=5)
+                raise TimeoutError(f"CalculiX execution exceeded {timeout_seconds} seconds") from exc
+            stream_thread.join(timeout=5)
+            if stream_thread.is_alive():
+                _stop_calculix_container(process, docker, cid_file, "solver log capture did not finish")
+                raise RuntimeError("CalculiX solver log capture did not finish")
+            if log_limit_hit.is_set():
+                _stop_calculix_container(process, docker, cid_file, "solver log exceeded its size limit")
+                raise ValueError("CalculiX solver log exceeded the 10 MiB limit")
+            if stream_errors:
+                raise RuntimeError("CalculiX solver output capture failed") from stream_errors[0]
+        output_dir.chmod(0o700)
+        if return_code != 0:
+            raise RuntimeError(f"CalculiX Docker runner exited with code {return_code}")
+        solver_log = _validate_calculix_solver_log(log_path)
+        validated = _validate_calculix_outputs(output_dir, record["sha256"])
+        registered = []
+        for artifact in [*validated["artifacts"], solver_log]:
+            artifact_path = Path(artifact["path"])
+            if sha256_file(artifact_path) != artifact["sha256"]:
+                raise PermissionError("CalculiX result changed before governance registration")
+            imported = register_import(
+                artifact_path,
+                source=f"engineering_generated:calculix_result:{staged_job['job_id']}",
+                owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+                classification=record["classification"],
+                content_sha256=artifact["sha256"],
+                content_size_bytes=artifact["size_bytes"],
+            )
+            if sha256_file(artifact_path) != artifact["sha256"]:
+                raise PermissionError("CalculiX result changed during governance registration")
+            registered.append({
+                **artifact, "data_id": imported["data_id"],
+                "classification": record["classification"],
+            })
+        result = {
+            "job_id": staged_job["job_id"], "status": "completed",
+            "execution_performed": True, "solver_execution_performed": True,
+            "machine_started": False, "return_code": return_code,
+            "deck_data_id": deck_data_id, "deck_sha256": record["sha256"],
+            "validation": validation,
+            "outputs": {**validated, "artifact_count": len(registered), "total_size_bytes": validated["total_size_bytes"] + solver_log["size_bytes"], "completion_marker": solver_log["completion_marker"], "artifacts": registered},
+        }
+        record_governance_event(
+            deck_data_id, "calculix_execution_completed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"],
+                     "output_data_ids": [a["data_id"] for a in registered]},
+        )
+        return result
+    except Exception as exc:
+        record_governance_event(
+            deck_data_id, "calculix_execution_failed",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
+        )
+        raise
+    finally:
+        # Re-lock the bind mount even after timeout, log overflow, or solver failure.
+        output_dir.chmod(0o700)

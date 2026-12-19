@@ -66,6 +66,14 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
         actor_id="worker-1",
     )
     assert claimed["job"]["status"] == "running"
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    artifact_root = tmp_path / "artifacts"
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    artifact = artifact_dir / "model.step"
+    artifact.write_bytes(b"verified model output")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     completed = runner_leases.complete_runner_job(
         job["job_id"],
         owner_id="owner-1",
@@ -75,12 +83,14 @@ def test_engineering_job_requires_enabled_validated_tool_and_approval(tmp_path, 
         lease_token=claimed["lease_token"],
         actor_id="worker-1",
         output_manifest={
-            "artifacts": [{"name": "model.step", "sha256": "a" * 64}],
+            "artifacts": [{"name": "model.step", "sha256": digest}],
             "results": {"result": "model_updated"},
         },
+        verify_dir=artifact_dir,
     )
     assert completed["status"] == "succeeded"
     assert completed["output_manifest"]["results"]["result"] == "model_updated"
+    assert completed["output_manifest"]["artifacts"][0]["data_id"].startswith("EVA-DATA-")
 
 
 def test_job_is_bound_to_selected_machine_no_automatic_failover(tmp_path, monkeypatch):
@@ -319,11 +329,16 @@ def test_engineering_job_cannot_downgrade_governed_source_classification(tmp_pat
 
 def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkeypatch):
     _enable_tool(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
     job = job_manager.create_job(
         job_type="analysis", tool_id="freecad", owner_id="owner-1",
         workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
         input_manifest={"operation": "mesh_validation"}, requires_approval=False,
     )
+    artifact_root = tmp_path / "artifacts"
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
     claimed = runner_leases.claim_runner_job(
         job["job_id"],
         owner_id="owner-1",
@@ -343,9 +358,10 @@ def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkey
             lease_token=claimed["lease_token"],
             actor_id="worker-1",
             output_manifest={},
+            verify_dir=artifact_dir,
         )
 
-    artifact = tmp_path / "mesh.msh"
+    artifact = artifact_dir / "mesh.msh"
     artifact.write_bytes(b"verified mesh bytes")
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     manifest = {"artifacts": [{"name": "mesh.msh", "sha256": digest}]}
@@ -360,7 +376,7 @@ def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkey
             lease_token=claimed["lease_token"],
             actor_id="worker-1",
             output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": "a" * 64}]},
-            verify_dir=tmp_path,
+            verify_dir=artifact_dir,
         )
 
     completed = runner_leases.complete_runner_job(
@@ -372,7 +388,7 @@ def test_job_completion_validates_artifacts_and_verifies_sha256(tmp_path, monkey
         lease_token=claimed["lease_token"],
         actor_id="worker-1",
         output_manifest=manifest,
-        verify_dir=tmp_path,
+        verify_dir=artifact_dir,
     )
     assert completed["status"] == "succeeded"
 
@@ -384,6 +400,10 @@ def test_job_completion_rejects_unsafe_artifact_names(tmp_path, monkeypatch):
         workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
         input_manifest={}, requires_approval=False,
     )
+    artifact_root = tmp_path / "artifacts"
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
     claimed = runner_leases.claim_runner_job(
         job["job_id"],
         owner_id="owner-1",
@@ -404,6 +424,7 @@ def test_job_completion_rejects_unsafe_artifact_names(tmp_path, monkeypatch):
             output_manifest={
                 "artifacts": [{"name": "../escape.msh", "sha256": "a" * 64}]
             },
+            verify_dir=artifact_dir,
         )
 
 
@@ -446,3 +467,122 @@ def test_legacy_job_claim_and_completion_are_disabled():
             actor_id="runner-a",
             output_manifest={"artifacts": []},
         )
+
+def test_verified_job_outputs_are_registered_as_governed_data_ids(tmp_path, monkeypatch):
+    from src.data_governance import get_record, list_audit_events
+
+    _enable_tool(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    job = job_manager.create_job(
+        job_type="analysis", tool_id="freecad", owner_id="owner-1",
+        workspace_id="cad", machine_id="machine-b", actor_id="owner-1",
+        input_manifest={"operation": "mesh_validation"},
+        classification="private", requires_approval=False,
+    )
+    artifact_root = tmp_path / "artifacts"
+    artifact_dir = artifact_root / job["job_id"]
+    artifact_dir.mkdir(parents=True)
+    artifact = artifact_dir / "mesh.msh"
+    artifact.write_bytes(b"verified engineering mesh")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
+
+    claimed = runner_leases.claim_runner_job(
+        job["job_id"], owner_id="owner-1", workspace_id="cad",
+        machine_id="machine-b", runner_id="runner-1", actor_id="owner-1",
+    )
+    completed = runner_leases.complete_runner_job(
+        job["job_id"], owner_id="owner-1", workspace_id="cad",
+        machine_id="machine-b", runner_id="runner-1",
+        lease_token=claimed["lease_token"], actor_id="owner-1",
+        output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": digest}]},
+        verify_dir=job_manager.resolve_job_artifact_dir(
+            job["job_id"], owner_id="owner-1", workspace_id="cad"
+        ),
+    )
+
+    output_artifact = completed["output_manifest"]["artifacts"][0]
+    assert output_artifact["sha256"] == digest
+    assert output_artifact["data_id"].startswith("EVA-DATA-")
+    assert output_artifact["classification"] == "confidential"
+    record = get_record(output_artifact["data_id"])
+    assert record["owner_id"] == "owner-1"
+    assert record["workspace_id"] == "cad"
+    assert record["sha256"] == digest
+    assert record["classification"] == "confidential"
+    events = list_audit_events(output_artifact["data_id"])
+    assert events[0]["action"] == "import_registered"
+    job_events = job_manager.list_job_events(
+        job["job_id"], owner_id="owner-1", workspace_id="cad"
+    )
+    completion_event = next(event for event in job_events if event["action"] == "job_completed")
+    assert output_artifact["data_id"] in completion_event["details"]["artifact_data_ids"]
+
+def test_engineering_job_completion_api_returns_governed_output_data_ids(tmp_path, monkeypatch):
+    from src.data_governance import get_record
+    from src.engineering import routes
+
+    _enable_tool(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    created = routes.engineering_create_job(
+        routes.EngineeringJobRequest(
+            job_type="analysis", tool_id="freecad", workspace_id="cad",
+            machine_id="machine-b", input_manifest={"operation": "mesh_check"},
+            classification="internal", requires_approval=False,
+        ),
+        user_id="owner-1",
+    )
+    job_id = created["job"]["job_id"]
+    claimed = routes.engineering_claim_job(
+        job_id, workspace_id="cad",
+        req=routes.JobClaimRequest(machine_id="machine-b", runner_id="runner-api"),
+        user_id="owner-1",
+    )
+    artifact_root = tmp_path / "api-artifacts"
+    artifact_dir = artifact_root / job_id
+    artifact_dir.mkdir(parents=True)
+    artifact = artifact_dir / "mesh.msh"
+    artifact.write_bytes(b"api verified mesh")
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    monkeypatch.setenv("EVA_ENGINEERING_ARTIFACT_ROOT", str(artifact_root))
+
+    response = routes.engineering_complete_job(
+        job_id, workspace_id="cad",
+        req=routes.JobCompletionRequest(
+            machine_id="machine-b", runner_id="runner-api",
+            lease_token=claimed["lease_token"],
+            output_manifest={"artifacts": [{"name": "mesh.msh", "sha256": digest}]},
+        ),
+        user_id="owner-1",
+    )
+    assert response["job"]["status"] == "succeeded"
+    data_id = response["job"]["output_manifest"]["artifacts"][0]["data_id"]
+    assert get_record(data_id)["sha256"] == digest
+
+def test_data_governance_rejects_caller_supplied_hash_or_size_mismatch(tmp_path, monkeypatch):
+    from src.data_governance import list_records, register_import
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "output.bin"
+    payload = b"trusted bytes must match the recorded digest"
+    source.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+
+    with pytest.raises(ValueError, match="does not match the current file bytes"):
+        register_import(
+            source, source="test", owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1", content_sha256="0" * 64,
+            content_size_bytes=len(payload),
+        )
+    with pytest.raises(ValueError, match="does not match the current file bytes"):
+        register_import(
+            source, source="test", owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1", content_sha256=digest,
+            content_size_bytes=len(payload) + 1,
+        )
+    with pytest.raises(ValueError, match="must be provided together"):
+        register_import(
+            source, source="test", owner_id="owner-1", workspace_id="cad",
+            actor_id="owner-1", content_sha256=digest,
+        )
+    assert list_records(owner_id="owner-1", workspace_id="cad") == []

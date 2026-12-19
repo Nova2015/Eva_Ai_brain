@@ -1,7 +1,7 @@
-"""Fail-closed CAD execution approvals, local FreeCAD CLI runtime, and Docker sandbox runtime.
+"""Fail-closed engineering execution approvals and restricted local runtimes.
 
-FreeCAD is owner-approved local CLI execution (not container-sandboxed). Gmsh is limited to a staged,
-digest-pinned, offline Docker job with one-use governance approval.
+FreeCAD uses owner-approved CLI execution. Gmsh and CalculiX use staged, digest-pinned,
+offline Docker jobs with one-use governance approval. Physical machine start is prohibited.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..data_governance import (
-    authorize_data_action, get_record, record_governance_event, sha256_file,
+    authorize_data_action, get_record, record_governance_event, register_import, sha256_file,
 )
 from . import tool_registry
 from .domain_validation import validate_step_file
@@ -124,8 +124,8 @@ def approve_execution(
     """Create a one-use approval bound to artifact, tool and optional runtime identity."""
     if approved is not True:
         raise PermissionError("Separate explicit approval is required for CAD execution")
-    if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight"}:
-        raise ValueError("Only the FreeCAD and Gmsh execution adapters are supported")
+    if tool_id not in {"freecad", "gmsh", "gmsh_geometry_preflight", "topology_optimization_2d", "calculix"}:
+        raise ValueError("Unsupported governed engineering execution tool")
     record = _validate_artifact_scope(
         artifact_data_id, owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id
     )
@@ -509,9 +509,12 @@ def stage_gmsh_job(
         with staged_geo.open("x", encoding="utf-8", newline="\n") as handle:
             handle.write(safe_geo)
         try:
-            staged_step.chmod(0o400)
-            staged_geo.chmod(0o400)
-            input_dir.chmod(0o500)
+            # Docker runs as UID 1000, which may differ from the host CI
+            # runner. The private job root protects the mount; make only the
+            # read-only input mount traversable/readable by the container user.
+            staged_step.chmod(0o444)
+            staged_geo.chmod(0o444)
+            input_dir.chmod(0o555)
             output_dir.chmod(0o700)
             job_root.chmod(0o700)
         except OSError:
@@ -1898,6 +1901,26 @@ def run_gmsh_job(
     # Add a host-side container ID file so timeout cleanup can target only this job.
     argv[3:3] = ["--cidfile=" + str(cid_file), "--label=eva.gmsh.job=" + staged_job["job_id"]]
 
+    source_record = get_record(staged_job["source_data_id"])
+    if (
+        source_record is None
+        or source_record.get("owner_id") != owner_id
+        or source_record.get("workspace_id") != workspace_id
+        or source_record.get("sha256") != staged_job["staged_step_sha256"]
+    ):
+        raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+    source_path = Path(source_record["file_path"])
+    if (
+        source_path.is_symlink() or not source_path.is_file()
+        or sha256_file(source_path) != source_record["sha256"]
+    ):
+        raise PermissionError("Governed Gmsh source STEP changed after registration")
+    if not authorize_data_action(
+        staged_job["source_data_id"], actor_id=actor_id,
+        workspace_id=workspace_id, action="execute",
+    ):
+        raise PermissionError("Execute permission is required for the governed Gmsh source STEP")
+
     # Consume approval only after all non-mutating preflight checks have passed.
     consume_execution_approval(
         approval_id, script_data_id, tool_id="gmsh",
@@ -1913,34 +1936,126 @@ def run_gmsh_job(
 
     process = None
     try:
-        process = subprocess.Popen(
-            argv, shell=False, cwd=str(job_root),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        try:
-            return_code = process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-            if cid_file.is_file() and not cid_file.is_symlink():
-                container_id = cid_file.read_text(encoding="ascii").strip()
-                if re.fullmatch(r"[0-9a-f]{64}", container_id):
-                    cleanup = subprocess.run(
-                        [str(docker), "rm", "--force", container_id],
-                        shell=False, check=False, stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
-                    )
-                    if cleanup.returncode != 0:
-                        raise RuntimeError("Gmsh timed out and Docker container cleanup failed")
+        # The hardened Gmsh container runs as UID/GID 1000. Keep the job
+        # private and grant write access only to its output bind mount.
+        output_dir.chmod(0o777)
+        stdout_path = job_root / "gmsh.stdout.log"
+        stderr_path = job_root / "gmsh.stderr.log"
+        output_limit_hit = threading.Event()
+        capture_errors: list[BaseException] = []
+        with stdout_path.open("xb") as stdout_handle, stderr_path.open("xb") as stderr_handle:
+            process = subprocess.Popen(
+                argv, shell=False, cwd=str(job_root),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+            readers = [
+                threading.Thread(
+                    target=_pump_limited_stream,
+                    args=(stream, handle, _MAX_GMSH_GEOMETRY_LOG_BYTES,
+                          output_limit_hit, capture_errors),
+                    daemon=True,
+                )
+                for stream, handle in (
+                    (process.stdout, stdout_handle),
+                    (process.stderr, stderr_handle),
+                )
+            ]
+            for reader in readers:
+                reader.start()
+
+            timed_out = False
+            deadline = time.monotonic() + timeout_seconds
+            while process.poll() is None:
+                if output_limit_hit.is_set() or capture_errors:
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                output_limit_hit.wait(_GMSH_POLL_SECONDS)
+
+            if timed_out or output_limit_hit.is_set() or capture_errors:
+                _stop_runner_process(process)
+
+            join_deadline = time.monotonic() + _GMSH_STREAM_JOIN_SECONDS
+            for reader in readers:
+                reader.join(timeout=max(0.0, join_deadline - time.monotonic()))
+
+            streams_open = any(reader.is_alive() for reader in readers)
+            if timed_out or output_limit_hit.is_set() or capture_errors or streams_open:
+                _stop_runner_process(process)
+                if cid_file.is_file() and not cid_file.is_symlink():
+                    container_id = cid_file.read_text(encoding="ascii").strip()
+                    if re.fullmatch(r"[0-9a-f]{64}", container_id):
+                        cleanup = subprocess.run(
+                            [str(docker), "rm", "--force", container_id],
+                            shell=False, check=False, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=_GMSH_CLEANUP_TIMEOUT_SECONDS,
+                        )
+                        if cleanup.returncode != 0:
+                            raise RuntimeError("Gmsh runner stopped and Docker container cleanup failed")
+                    else:
+                        raise RuntimeError("Gmsh runner stopped; Docker returned an invalid container ID")
                 else:
-                    raise RuntimeError("Gmsh timed out; Docker returned an invalid container ID")
-            else:
-                raise RuntimeError("Gmsh timed out before a container ID was recorded; cleanup requires review")
-            raise TimeoutError(f"Gmsh execution exceeded {timeout_seconds} seconds")
+                    raise RuntimeError("Gmsh runner stopped before a container ID was recorded; cleanup requires review")
+                if timed_out:
+                    raise TimeoutError(f"Gmsh execution exceeded {timeout_seconds} seconds")
+                if output_limit_hit.is_set():
+                    raise RuntimeError("Gmsh stdout or stderr exceeded the 10 MiB log limit")
+                if capture_errors:
+                    raise RuntimeError("Gmsh stdout/stderr capture failed") from capture_errors[0]
+                raise RuntimeError("Gmsh stdout/stderr streams did not close after runner exit")
+
+            return_code = process.returncode
+
         if return_code != 0:
-            raise RuntimeError(f"Gmsh Docker runner exited with code {return_code}")
+            stderr_tail = stderr_path.read_bytes()[-4096:].decode("utf-8", errors="replace").strip()
+            diagnostic = f"; stderr tail: {stderr_tail}" if stderr_tail else ""
+            raise RuntimeError(
+                f"Gmsh Docker runner exited with code {return_code}{diagnostic}"
+            )
         validated = validate_gmsh_output(output_dir, staged_job["output_filename"])
+        source_record = get_record(staged_job["source_data_id"])
+        if (
+            source_record is None
+            or source_record.get("owner_id") != owner_id
+            or source_record.get("workspace_id") != workspace_id
+            or source_record.get("sha256") != staged_job["staged_step_sha256"]
+        ):
+            raise PermissionError("Gmsh source STEP Data ID no longer matches the staged mesh job")
+        source_path = Path(source_record["file_path"])
+        if (
+            source_path.is_symlink() or not source_path.is_file()
+            or sha256_file(source_path) != source_record["sha256"]
+        ):
+            raise PermissionError("Governed Gmsh source STEP changed after registration")
+        if not authorize_data_action(
+            staged_job["source_data_id"], actor_id=actor_id,
+            workspace_id=workspace_id, action="execute",
+        ):
+            raise PermissionError("Execute permission is required for the governed Gmsh source STEP")
+        mesh_path = Path(validated["path"])
+        if (
+            mesh_path.is_symlink() or not mesh_path.is_file()
+            or mesh_path.resolve(strict=True).parent != output_dir
+            or sha256_file(mesh_path) != validated["sha256"]
+        ):
+            raise PermissionError("Validated Gmsh mesh changed or escaped its trusted output directory")
+        mesh_record = register_import(
+            mesh_path,
+            source=f"engineering_generated:gmsh_mesh:{staged_job['job_id']}",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            classification=source_record["classification"],
+            project_id=source_record.get("project_id"),
+            component_id=source_record.get("component_id"),
+            content_sha256=validated["sha256"],
+            content_size_bytes=validated["size_bytes"],
+        )
+        if sha256_file(mesh_path) != validated["sha256"]:
+            raise PermissionError("Gmsh mesh changed during Data Governance registration")
+        validated["data_id"] = mesh_record["data_id"]
+        validated["classification"] = source_record["classification"]
         result = {
             "job_id": staged_job["job_id"],
             "status": "completed",
@@ -1953,8 +2068,15 @@ def run_gmsh_job(
             script_data_id, "gmsh_execution_completed",
             owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
             details={"job_id": staged_job["job_id"], "mesh_sha256": validated["sha256"],
+                     "mesh_data_id": validated["data_id"],
                      "node_count": validated["node_count"],
                      "element_count": validated["element_count"]},
+        )
+        record_governance_event(
+            staged_job["source_data_id"], "gmsh_mesh_registered",
+            owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
+            details={"job_id": staged_job["job_id"], "mesh_data_id": validated["data_id"],
+                     "mesh_sha256": validated["sha256"]},
         )
         return result
     except Exception as exc:
@@ -1964,7 +2086,9 @@ def run_gmsh_job(
             details={"job_id": staged_job["job_id"], "error_type": type(exc).__name__},
         )
         raise
-
+    finally:
+        # Re-lock the output bind mount after success or any failure.
+        output_dir.chmod(0o700)
 
 
 _MAX_GMSH_GEOMETRY_LOG_BYTES = 10 * 1024 * 1024

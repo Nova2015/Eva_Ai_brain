@@ -58,6 +58,11 @@ def test_calculix_deck_uses_approved_material_and_passes_structural_validation(t
     assert manifest["solver_execution_performed"] is False
     assert manifest["engineering_approval"] == "not_granted"
     assert manifest["element_type"] == "C3D4"
+    assert "*NODE, NSET=NALL" in deck
+    assert "*NODE PRINT, NSET=NALL" in deck
+    assert "*EL PRINT, ELSET=EALL" in deck
+    assert "*NODE FILE" in deck
+    assert "*EL FILE" in deck
     assert manifest["validation"]["ok"] is True
     governed_deck = get_record(manifest["deck_data_id"])
     assert governed_deck["owner_id"] == "owner-1"
