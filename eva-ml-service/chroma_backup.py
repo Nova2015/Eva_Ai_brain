@@ -109,7 +109,11 @@ def create_chroma_persistent_backup(
     _reject_symlink_components(target.parent)
     if target.exists() or target.is_symlink():
         raise FileExistsError(f"Backup destination already exists: {target}")
-    common = os.path.commonpath((str(source), str(target)))
+    try:
+        common = os.path.commonpath((str(source), str(target)))
+    except ValueError:
+        # Different Windows drives cannot contain one another.
+        common = None
     if common in (str(source), str(target)):
         raise ValueError("Backup destination and live Chroma directory must not contain one another")
 
