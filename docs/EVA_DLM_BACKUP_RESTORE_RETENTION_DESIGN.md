@@ -78,12 +78,23 @@ No automatic expiry, purge, source deletion, or Governance retirement is enabled
 
 ## 8. Current implementation status
 
-The first two implementation slices now exist in `src/data_governance/backup.py`:
+### Governance SQLite snapshot
+
+Implemented in `src/data_governance/backup.py`:
 
 - `create_governance_database_backup(..., actor_id=..., approved=True)` creates an explicitly approved SQLite online-backup snapshot, verifies it with `PRAGMA integrity_check`, calculates SHA-256, and publishes the database plus a JSON manifest without overwriting either existing file.
-- The manifest records its format/version, backup ID, UTC creation time, database artifact filename/size/SHA-256/integrity result/table and Data Item counts, and the approving actor.
-- `verify_governance_database_backup(...)` validates manifest format/version/completion/approval metadata, artifact filename, size, SHA-256, and SQLite integrity. It optionally accepts an externally retained `expected_manifest_sha256` to detect manifest changes.
-- The manifest digest is an integrity pin, not a digital signature. Without keeping the expected digest separately in a trusted location, it does not prove who authored the manifest or prevent an attacker from replacing both the manifest and artifact.
-- Tests are in `tests/test_governance_backup.py`. Local test execution is pending.
+- The manifest records format/version, backup ID, UTC creation time, artifact filename/size/SHA-256/integrity result/table and Data Item counts, and approving actor.
+- `verify_governance_database_backup(...)` validates manifest format/version/completion/approval metadata, artifact filename, size, SHA-256, and SQLite integrity. An externally retained `expected_manifest_sha256` detects manifest changes.
+- The manifest digest is an integrity pin, not a digital signature. The expected digest must be retained separately in a trusted location.
 
-This remains a Governance-database-only artifact, not a complete EVA backup. Restore, source-file snapshots, Chroma snapshots, durable vectorless memory, signed manifests, and retention are still unimplemented.
+### Governed source-file snapshot
+
+Implemented in `src/data_governance/source_backup.py`:
+
+- `create_governed_source_file_backup(...)` backs up one current Data ID version per invocation. It requires explicit approval, exact owner/workspace scope, and the actor's explicit `read` ACL.
+- It verifies the current version-history row against the governed record, rejects missing/non-regular/symlinked source files, opens the source without following a final symlink, and checks the source's SHA-256 and size while copying. It rejects source changes detected during the copy.
+- Each backup uses a new private directory and a JSON manifest containing Data ID, owner/workspace, classification, version, actor/approval, artifact relative path, size, and SHA-256. Existing destinations are never overwritten.
+- `verify_governed_source_file_backup(...)` validates the manifest, safe relative artifact path, artifact containment, file type, size, and SHA-256. It optionally accepts a separately retained expected manifest digest.
+- This is a single-file primitive, not yet a batch snapshot. No live user source file has been copied by this implementation work.
+
+These are separate artifacts; there is not yet one coordinated manifest or maintenance lock tying the Governance database, all source files, and Chroma into a consistent recovery point. Chroma snapshots, durable vectorless memory, restore-to-staging, signed manifests, retention, source purge, and Governance retirement remain unimplemented and disabled. Local tests for the source-file snapshot are pending.
