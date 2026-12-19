@@ -792,7 +792,11 @@ async def rag_ingest_url(req: IngestURLRequest, user_id: str = Depends(get_user_
             )
 
         record_governance_event(
-            data_record["data_id"], action="rag_url_ingested", actor_id=user_id,
+            data_record["data_id"],
+            action="rag_url_ingested",
+            owner_id=user_id,
+            workspace_id=workspace_id,
+            actor_id=user_id,
             details={"source_url": url, "chunks": result.get("chunks", 0)},
         )
         return {
