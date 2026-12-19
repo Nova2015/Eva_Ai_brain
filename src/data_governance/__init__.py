@@ -42,6 +42,13 @@ from .identity_store import (
     record_reconciliation_event,
 )
 
+from .retention import (
+    set_retention_policy,
+    create_retention_hold,
+    release_retention_hold,
+    evaluate_retention_eligibility,
+)
+
 __all__ = [
     "create_governance_database_backup",
     "verify_governance_database_backup",
@@ -68,4 +75,8 @@ __all__ = [
     "list_reconciliation_events",
     "record_governance_event",
     "record_reconciliation_event",
+    "set_retention_policy",
+    "create_retention_hold",
+    "release_retention_hold",
+    "evaluate_retention_eligibility",
 ]

@@ -149,3 +149,45 @@ def test_coordinated_recovery_manifest_never_overwrites(tmp_path, monkeypatch):
         _create(root, governance, source, chroma)
 
     assert target.read_text(encoding="utf-8") == "preserve"
+
+
+def test_retention_accepts_only_verified_matching_recovery_point(
+    tmp_path, monkeypatch
+):
+    from src.data_governance.retention import (
+        evaluate_retention_eligibility,
+        set_retention_policy,
+    )
+
+    root, governance, source, chroma, record = _components(
+        tmp_path, monkeypatch
+    )
+
+    set_retention_policy(
+        owner_id="owner-1",
+        workspace_id="workspace-1",
+        retention_days=1,
+        policy_version=1,
+        time_basis="imported_at",
+        effective_at="2020-01-01T00:00:00+00:00",
+        actor_id="owner-1",
+        reason="integration test retention policy",
+    )
+
+    created = _create(root, governance, source, chroma)
+
+    result = evaluate_retention_eligibility(
+        record["data_id"],
+        recovery_manifest_path=created["manifest_path"],
+        expected_manifest_sha256=created["manifest_sha256"],
+        evaluation_time="2099-01-01T00:00:00+00:00",
+    )
+
+    assert result["retention_expired"] is True
+    assert result["recovery_point_verified"] is True
+    assert result["status"] == (
+        "expired_recovery_verified_but_not_purge_authorized"
+    )
+    assert result["recovery"]["recovery_id"] == created["recovery_id"]
+    assert result["deletion_eligible"] is False
+    assert result["deletion_performed"] is False
