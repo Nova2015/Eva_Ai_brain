@@ -51,7 +51,7 @@ def _components(tmp_path, monkeypatch):
     chroma_source.mkdir()
     (chroma_source / "chroma.sqlite3").write_bytes(b"fake chroma sqlite")
     chroma_backup_dir = root / "backups" / "chroma"
-    chroma_backup_dir.parent.mkdir(parents=True)
+    chroma_backup_dir.parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.setitem(
         sys.modules, "chromadb",
         SimpleNamespace(
