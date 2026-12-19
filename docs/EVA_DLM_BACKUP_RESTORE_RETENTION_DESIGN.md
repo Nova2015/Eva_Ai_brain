@@ -1,13 +1,13 @@
 # EVA Stage 1.3 — Backup, Restore and Retention Design
 
-**Status:** Design approved for implementation planning; no backup or restore operation is enabled by this document.
+**Status:** Design approved. Governance SQLite, governed single-source, and Chroma-only snapshot primitives are implemented; no coordinated full-EVA backup or restore operation is enabled.
 
 ## 1. Storage inventory
 
 | Store | Current location / behavior | Durability |
 |---|---|---|
 | Governance metadata | SQLite at `EVA_DATA_GOVERNANCE_DB`, default `data/eva_data_governance.db` | Persistent |
-| RAG vector index | Chroma `PersistentClient` at `src/rag/data/chroma_db`, collection selected by `CHROMA_COLLECTION` (default `eva_knowledge`) | Persistent |
+| RAG vector index | Active EVA ML Service: Chroma `PersistentClient` at `eva-ml-service/data/chroma_db`; `EVA_CHROMA_DIR` overrides the path and `EVA_LOCAL_ONLY=1` selects `data/chroma_local` unless overridden. Collection uses `CHROMA_COLLECTION` (default `eva_knowledge`, or `eva_knowledge_local` in local-only mode). `src/rag` contains a separate legacy implementation/store. | Persistent |
 | RAG vectorless chunks | Process-global `_vectorless_chunks` list | In-memory only; lost on process exit |
 | Governed source files | Paths recorded in Governance `data_items.file_path` and version history | External to the metadata DB; not copied by DB backup |
 
@@ -21,7 +21,7 @@ A database-only copy is not a complete EVA recovery point. The source files and 
 4. Create a new immutable backup directory; never overwrite an existing backup.
 5. A backup is marked `complete` only after every required artifact is captured, hashed, and verified.
 6. SQLite must be captured with SQLite's online backup API (not by copying a live database file). Run `PRAGMA integrity_check` against the captured database.
-7. Chroma must be quiesced for a consistent snapshot. The application must enter maintenance mode / stop writers before its persistent directory is copied. Do not assume a live recursive copy is consistent.
+7. Chroma must be quiesced for a consistent snapshot. The active EVA ML Service `.add()` writer path and snapshot utility share an exclusive cross-process atomic-directory lock. Direct external writers are not covered and must be stopped separately. Stale locks fail closed and are never automatically reclaimed. Do not assume an uncoordinated live recursive copy is consistent.
 8. Source files are copied only after validating their recorded SHA-256 and size. Re-hash the copied files and compare before marking the backup complete.
 9. The manifest records schema/version metadata, timestamps, configured collection name, artifact paths, byte sizes, SHA-256 hashes, Data IDs, owner/workspace scope, and backup tool version. Do not put file contents or secrets in the manifest.
 10. Restore is a separate explicit operation. It must never overwrite live paths by default. Restore into a new staging root, verify every artifact and database integrity, then require a separately approved cutover.
