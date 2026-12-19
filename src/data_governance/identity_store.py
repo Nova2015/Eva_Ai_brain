@@ -38,6 +38,13 @@ def _data_id() -> str:
     return f"EVA-DATA-{uuid.uuid4().hex.upper()}"
 
 
+def _source_path_key(file_path: str | os.PathLike[str]) -> str:
+    """Return a platform-aware key for one canonical absolute source path."""
+    expanded = os.path.expanduser(os.fspath(file_path))
+    normalized = os.path.normpath(os.path.abspath(expanded))
+    return os.path.normcase(normalized)
+
+
 def sha256_file(file_path: str | os.PathLike[str]) -> str:
     """Return the SHA-256 digest of a file without loading it all into memory."""
     digest = hashlib.sha256()
@@ -85,7 +92,8 @@ def _initialize(conn: sqlite3.Connection) -> None:
             component_id TEXT,
             training_approval TEXT NOT NULL DEFAULT 'pending',
             created_by TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            source_path_key TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_data_items_workspace
@@ -140,6 +148,36 @@ def _initialize(conn: sqlite3.Connection) -> None:
            WHERE idempotency_key IS NOT NULL"""
     )
 
+    data_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(data_items)").fetchall()
+    }
+    if "source_path_key" not in data_columns:
+        conn.execute("ALTER TABLE data_items ADD COLUMN source_path_key TEXT")
+
+    # Backfill one canonical key per owner/workspace/path. If legacy duplicates
+    # already exist, keep the earliest record as the idempotency target.
+    seen_source_paths: set[tuple[str, str, str]] = set()
+    legacy_rows = conn.execute(
+        """SELECT data_id, owner_id, workspace_id, file_path
+           FROM data_items WHERE source_path_key IS NULL
+           ORDER BY imported_at, data_id"""
+    ).fetchall()
+    for legacy in legacy_rows:
+        key = _source_path_key(legacy["file_path"])
+        scope_key = (legacy["owner_id"], legacy["workspace_id"], key)
+        if scope_key in seen_source_paths:
+            continue
+        seen_source_paths.add(scope_key)
+        conn.execute(
+            "UPDATE data_items SET source_path_key=? WHERE data_id=?",
+            (key, legacy["data_id"]),
+        )
+    conn.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_data_items_source_path
+           ON data_items(owner_id, workspace_id, source_path_key)
+           WHERE source_path_key IS NOT NULL"""
+    )
+
 
 def _audit(
     conn: sqlite3.Connection,
@@ -177,8 +215,13 @@ def register_import(
     component_id: Optional[str] = None,
     content_sha256: Optional[str] = None,
     content_size_bytes: Optional[int] = None,
+    deduplicate_source_path: bool = False,
 ) -> dict[str, Any]:
-    """Register a local file after verifying any caller-supplied content metadata."""
+    """Register a local file after verifying any caller-supplied content metadata.
+
+    When deduplicate_source_path is enabled, the database enforces one record
+    per canonical path within an owner/workspace, including concurrent callers.
+    """
     path = Path(file_path).expanduser()
     if (content_sha256 is None) != (content_size_bytes is None):
         raise ValueError("content_sha256 and content_size_bytes must be provided together")
@@ -243,20 +286,40 @@ def register_import(
     now = _now()
     data_id = _data_id()
     permission_data = permissions or {"read": [owner_id], "write": [owner_id]}
+    source_key = _source_path_key(path) if deduplicate_source_path else None
 
     with _connect() as conn:
-        conn.execute(
-            """INSERT INTO data_items
-               (data_id, source, file_name, file_path, owner_id, workspace_id,
-                imported_at, sha256, size_bytes, classification,
-                permissions_json, version, project_id, component_id,
-                training_approval, created_by, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', ?, ?)""",
-            (data_id, source, path.name, str(path), owner_id, workspace_id,
-             now, digest, size, classification,
-             json.dumps(permission_data, sort_keys=True), project_id,
-             component_id, actor_id, now),
-        )
+        try:
+            conn.execute(
+                """INSERT INTO data_items
+                   (data_id, source, file_name, file_path, owner_id, workspace_id,
+                    imported_at, sha256, size_bytes, classification,
+                    permissions_json, version, project_id, component_id,
+                    training_approval, created_by, updated_at, source_path_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', ?, ?, ?)""",
+                (data_id, source, path.name, str(path), owner_id, workspace_id,
+                 now, digest, size, classification,
+                 json.dumps(permission_data, sort_keys=True), project_id,
+                 component_id, actor_id, now, source_key),
+            )
+        except sqlite3.IntegrityError:
+            if source_key is None:
+                raise
+            existing = conn.execute(
+                """SELECT * FROM data_items
+                   WHERE owner_id=? AND workspace_id=? AND source_path_key=?""",
+                (owner_id, workspace_id, source_key),
+            ).fetchone()
+            if existing is None:
+                raise
+            if existing["sha256"] != digest or existing["size_bytes"] != size:
+                raise ValueError(
+                    "This source path is already registered with different content; "
+                    "use the governed revision workflow."
+                )
+            reused = _row_dict(existing)
+            reused["registration_created"] = False
+            return reused
         conn.execute(
             """INSERT INTO data_item_versions
                (data_id, version, sha256, size_bytes, file_path, changed_by, changed_at)
@@ -268,7 +331,9 @@ def register_import(
             "workspace_id": workspace_id, "sha256": digest,
         })
         row = conn.execute("SELECT * FROM data_items WHERE data_id = ?", (data_id,)).fetchone()
-    return _row_dict(row)  # type: ignore[return-value]
+    registered = _row_dict(row)
+    registered["registration_created"] = True
+    return registered
 
 
 def list_records(
