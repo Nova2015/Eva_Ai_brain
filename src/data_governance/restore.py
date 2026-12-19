@@ -62,15 +62,23 @@ def _new_staging_directory(destination: str | os.PathLike[str]) -> tuple[Path, P
 
 def _publish_staging(parent: Path, target: Path, writer) -> dict:
     staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=parent))
+    reserved = False
     try:
         report = writer(staging)
-        # Re-check immediately before publication; never replace an existing path.
-        if target.exists() or target.is_symlink():
-            raise FileExistsError(f"Staging destination already exists: {target}")
-        os.rename(staging, target)
+        # Reserve the final name atomically so an existing directory is never replaced.
+        os.mkdir(target, mode=0o700)
+        reserved = True
+        marker = target / ".restore_incomplete"
+        marker.write_text("Restore publication incomplete\\n", encoding="utf-8")
+        for child in staging.iterdir():
+            os.rename(child, target / child.name)
+        marker.unlink()
+        shutil.rmtree(staging, ignore_errors=True)
         return {"ok": True, "staging_path": str(target), **report}
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
+        if reserved:
+            shutil.rmtree(target, ignore_errors=True)
         raise
 
 
@@ -97,7 +105,7 @@ def restore_governance_database_to_staging(
         shutil.copyfile(source, artifact, follow_symlinks=False)
         if artifact.is_symlink() or not artifact.is_file():
             raise ValueError("Restored Governance artifact is not a regular file")
-        connection = sqlite3.connect(f"file:{artifact}?mode=ro", uri=True, timeout=30)
+        connection = sqlite3.connect(artifact.as_uri() + "?mode=ro", uri=True, timeout=30)
         try:
             result = connection.execute("PRAGMA integrity_check").fetchone()
             if not result or result[0] != "ok":
