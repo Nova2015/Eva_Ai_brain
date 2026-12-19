@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - feat/topology-optimization-engine
       - feat/topology-optimization-3d-hex8
   pull_request:
