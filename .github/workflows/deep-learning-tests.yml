@@ -47,6 +47,7 @@ on:
   pull_request:
     branches:
       - main
+      - feat/calculix-linear-static-stress-validation
       - feat/cad-geometry-kernel-execution
       - feat/engineering-core-foundation
       - feat/deep-learning-worker-crash-recovery

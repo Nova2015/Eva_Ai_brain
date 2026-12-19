@@ -863,9 +863,16 @@ def _validate_calculix_outputs(
             stress_summary,
         )
         material_safety_summary = None
+        material_allowable_stress_summary = None
         if material_record is not None:
-            from .calculix_material_safety import assess_calculix_material_safety_factor
+            from .calculix_material_safety import (
+                assess_calculix_allowable_stress,
+                assess_calculix_material_safety_factor,
+            )
             material_safety_summary = assess_calculix_material_safety_factor(
+                stress_summary, material_record,
+            )
+            material_allowable_stress_summary = assess_calculix_allowable_stress(
                 stress_summary, material_record,
             )
         force_balance_summary = _parse_calculix_dat_force_balance(dat_path)
@@ -891,6 +898,7 @@ def _validate_calculix_outputs(
             "stress": stress_summary,
             "stress_validation": stress_validation_summary,
             "material_safety": material_safety_summary,
+            "material_allowable_stress": material_allowable_stress_summary,
             "force_balance": force_balance_summary,
             "engineering_result_validation": "screening_not_certified",
         },
@@ -1155,6 +1163,12 @@ def run_calculix_job(
                 workspace_id=workspace_id, actor_id=actor_id,
                 action="fea_stress_safety_assessment_completed",
                 details=validated["result_summary"]["material_safety"],
+            )
+            record_material_analysis(
+                staged_job["material_id"], owner_id=owner_id,
+                workspace_id=workspace_id, actor_id=actor_id,
+                action="fea_allowable_stress_screening_completed",
+                details=validated["result_summary"]["material_allowable_stress"],
             )
         for artifact in [*validated["artifacts"], solver_log]:
             artifact_path = Path(artifact["path"])
