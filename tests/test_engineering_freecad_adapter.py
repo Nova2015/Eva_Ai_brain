@@ -840,6 +840,16 @@ def test_freecad_http_api_executes_governed_step_export_and_rejects_replay(
     assert macro["status"] == "prepared_for_review"
     assert macro_response.json()["execution_performed"] is False
 
+    # Execution remains Default Deny: this execution-positive test explicitly
+    # grants the owner execute permission before requesting one-use approval.
+    from src.data_governance import set_permissions
+    set_permissions(
+        macro["macro_data_id"],
+        {"read": ["owner-1"], "write": ["owner-1"],
+         "execute": ["owner-1"], "delete": []},
+        actor_id="owner-1",
+    )
+
     executable = tmp_path / "freecadcmd.exe"
     executable.write_bytes(b"FreeCAD CLI integration-test executable")
     executable_hash = hashlib.sha256(executable.read_bytes()).hexdigest()
