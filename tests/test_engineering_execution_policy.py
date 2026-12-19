@@ -28,6 +28,7 @@ def governed_step(tmp_path, monkeypatch):
         step, source="test:step", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1",
         classification="confidential",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
     return step, record
 
@@ -41,6 +42,7 @@ def governed_macro(tmp_path, monkeypatch):
     record = register_import(
         artifact, source="test:cad_artifact", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", classification="confidential",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
     return artifact, record
 
@@ -345,6 +347,7 @@ def _register_gmsh_source_step(tmp_path):
         source_path, source="test:step", owner_id="owner-1",
         workspace_id="cad", actor_id="owner-1", classification="confidential",
         project_id="project-1", component_id="component-1",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
 
 
