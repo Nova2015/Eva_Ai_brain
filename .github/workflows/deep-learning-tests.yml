@@ -3,6 +3,7 @@ name: EVA Deep Learning Tests
 on:
   push:
     branches:
+      - main
       - feat/engineering-core-foundation
       - feat/deep-learning-worker-crash-recovery
       - feat/deep-learning-secure-filesystem
