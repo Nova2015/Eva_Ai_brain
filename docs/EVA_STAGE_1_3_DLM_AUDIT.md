@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest user-reported targeted test result:** 41 passed for the governance/RAG/collector test set before the SQLite backup implementation. New SQLite backup tests have been added; local execution is pending.
+**Latest user-reported targeted test results:** 41 passed for the governance/RAG/collector set before the SQLite backup implementation; then 4 backup tests passed; then 30 backup + identity tests passed. The manifest/verifier additions are newer and still require local execution.
 
 ## Executive summary
 
@@ -83,17 +83,19 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - Regression tests cover allowed owner writes, unauthorized actors, wrong owner/workspace scope, and no-mutation guarantees after denial.
    - The API signatures changed: callers must now pass `owner_id` and `workspace_id`. All discovered direct test callers were updated; repository-wide caller verification and local tests remain pending.
 
-8. **Backup, restore, and retention — DESIGN DOCUMENTED; IMPLEMENTATION OPEN**
-   - Added `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md` describing the storage inventory, SQLite online backup, governed source snapshots, Chroma writer quiescence, manifest/hash verification, restore-to-staging, and fail-closed behavior. First code slice: `src/data_governance/backup.py` adds explicit-approval SQLite online backup, `PRAGMA integrity_check`, SHA-256 metadata, and no-overwrite publication; tests are in `tests/test_governance_backup.py`.
-   - Important discovery: vectorless RAG chunks are held only in process memory and are not recoverable after process exit. The design requires this limitation to be explicit until durable persistence is implemented.
-   - Only the SQLite backup primitive is implemented; it has not yet been locally tested or executed against the user's live database. It is not a full EVA backup. Restore, source/Chroma snapshots, retention, source purge, and Governance retirement remain disabled.
+8. **Backup, restore, and retention — SQLITE BACKUP + MANIFEST/VERIFIER IMPLEMENTED; FULL RECOVERY OPEN**
+   - Added `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md` describing the storage inventory, SQLite online backup, governed source snapshots, Chroma writer quiescence, manifest/hash verification, restore-to-staging, and fail-closed behavior.
+   - `src/data_governance/backup.py` now creates an explicitly approved SQLite online-backup snapshot plus a no-overwrite JSON manifest containing backup ID, UTC timestamp, actor/approval, artifact filename, size, SHA-256, integrity result, and table/Data Item counts. `verify_governance_database_backup` checks manifest schema/completion/approval, artifact identity/size/hash, and SQLite integrity; an optional separately retained manifest SHA-256 detects manifest changes.
+   - The manifest checksum is not a digital signature. A trusted, separately retained expected digest is required to detect replacement of the manifest itself.
+   - The latest user-reported local result before these additions was 30 passed across backup + identity tests. The expanded manifest/verifier tests still require local execution. No backup has been executed against the user's live database.
+   - Important discovery: vectorless RAG chunks are held only in process memory and are not recoverable after process exit. This is not a full EVA backup. Source-file snapshots, Chroma snapshots, restore-to-staging, signed manifests, retention, source purge, and Governance retirement remain disabled.
 
 ## Recommended implementation order
 
 1. Run the latest collector/governance tests and the new cross-file analyzer regression tests locally; then strengthen semantic validation.
 2. Run local verification for the new scoped governance mutation contracts; then inventory and update any external callers affected by the required owner/workspace arguments.
 3. Complete source deletion and governance retirement only after backup/restore, retention, and irreversible-delete approval policies are implemented.
-4. Implement and locally verify the backup/restore design in `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md`; keep retention and purge disabled until end-to-end recovery is proven.
+4. Run the expanded local backup manifest/verifier tests, then implement governed source-file snapshots and Chroma quiescence; keep restore, retention, and purge disabled until end-to-end recovery is proven.
 5. Add cross-file deduplication and stronger semantic validation.
 
 ## Scope and limitations
