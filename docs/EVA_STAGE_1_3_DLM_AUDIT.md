@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest verified test result:** 25 passed (collector, identity governance, and RAG URL-ingest audit)
+**Latest verified test result:** 25 passed before the current deletion-governance change; deletion regression tests are added and awaiting local execution
 
 ## Executive summary
 
@@ -27,7 +27,7 @@ DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the
 | 6. RAG and memory integration | Partial | RAG upload and URL ingestion register Data IDs and classification; retry reuses the Data ID; reconciliation compares governance, files, and index. URL-ingest audit scope mismatch is fixed in `c43147b`; regression test `tests/test_rag_url_ingest_audit.py` passed. |
 | 7. Training dataset preparation | Partial | Label review and explicit approval exist; current worker API accepts reviewed tabular classification/regression datasets. A general approved-dataset promotion pipeline across all supported data types was not established by this inspection. |
 | 8. Versioning and backup | Partial | Content revisions and version history are recorded. A complete backup/restore process for governed source files, SQLite metadata, and RAG indexes was not found in inspected paths. |
-| 9. Retention and deletion | Incomplete | Orphan RAG chunk cleanup requires explicit approval and records a reconciliation event. The ordinary RAG document-delete endpoint removes index chunks only, has no explicit approval/audit step, and does not delete the governed source file or record. No retention/expiry/purge workflow was found in inspected paths. |
+| 9. Retention and deletion | Incomplete | Orphan RAG chunk cleanup requires explicit approval and records a reconciliation event. The legacy unapproved RAG DELETE endpoint is now disabled (HTTP 410). A new governed Data ID endpoint supports explicitly approved index-only deletion and records request/completion audit events. Source deletion and governance retirement are deliberately rejected until their separate lifecycle policies are implemented. No retention/expiry/purge workflow was found in inspected paths. |
 | 10. Audit and source tracking | Partial | Governance and reconciliation audit tables exist, with idempotency support. URL-ingest audit scope mismatch is fixed; audit coverage remains inconsistent across other operations. |
 
 ## Findings requiring attention
@@ -49,10 +49,13 @@ DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the
 
 ### High priority — still open
 
-3. **Ordinary RAG deletion is not a governed lifecycle operation**
-   - `DELETE /document/{doc_id}` authenticates the user but does not request explicit approval or write a governance/reconciliation audit event.
-   - It removes index chunks, not the governed source file or governance record.
-   - `delete_indexed_document` catches vector-store deletion exceptions and can still return `ok: true`; vectorless chunks may already have been removed. Partial deletion needs explicit result semantics.
+3. **RAG deletion governance — INDEX-ONLY PATH IMPLEMENTED; SOURCE/RETIREMENT OPEN**
+   - The legacy `DELETE /document/{doc_id}` route now returns HTTP 410 and cannot perform an unapproved deletion.
+   - `POST /documents/{data_id}/delete` requires an authenticated owner/workspace match, an explicit `approved: true`, and `action: index_only`.
+   - The route writes request and completion governance audit events and returns explicit flags that the source file and governance record were not deleted/retired.
+   - The index deletion helper targets one exact Data ID and workspace; persistent vector deletion happens before vectorless-memory removal so a Chroma failure does not silently clear vectorless chunks.
+   - `source_delete` and `governance_retire` are currently rejected (HTTP 409). They must not be enabled until backup/restore, retention, irreversible-delete approval, and source-path safety policies are designed.
+   - New AST regression tests are in `tests/test_rag_document_deletion_governance.py`; local execution is pending.
 
 ### Medium priority — still open
 
@@ -80,12 +83,12 @@ DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the
 
 1. Add a governed collector handoff: validate → classify → register Data ID → pending approval → audit.
 2. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
-3. Define deletion states and explicit approval; distinguish index-only removal from source deletion and governance-record retirement. Make partial index-delete failures visible.
-4. Design backup/restore and retention policies before implementing purge or irreversible deletion.
+3. Complete source deletion and governance retirement only after backup/restore, retention, and irreversible-delete approval policies are implemented.
+4. Design backup/restore and retention policies before enabling purge or irreversible deletion.
 5. Add cross-file deduplication and stronger semantic validation.
 
 ## Scope and limitations
 
 This audit inspected the collector, identity store, governance package exports, RAG upload/URL-ingest/reconciliation/deletion paths, Deep Learning label-review/approval/start paths, and the governance identity tests. Search results did not provide a complete repository-wide inventory for backup/retention functions. Therefore, “not found” means not established in the inspected paths, not proof that no implementation exists anywhere in the repository.
 
-The latest 25-pass result covers only `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`; it is not a full repository suite.
+The latest 25-pass result covers only `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`; it is not a full repository suite. The RAG deletion-governance changes have not yet been executed locally.
