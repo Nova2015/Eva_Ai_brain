@@ -18,6 +18,7 @@ from src.data_governance import (
     record_governance_event,
     record_reconciliation_event,
     set_training_approval,
+    set_classification,
     update_location,
 )
 
@@ -115,7 +116,10 @@ def test_rename_and_move_preserves_data_id(tmp_path, monkeypatch):
 
     moved = tmp_path / "renamed.txt"
     original.rename(moved)
-    updated = update_location(record["data_id"], moved, actor_id="user-1")
+    updated = update_location(
+        record["data_id"], moved, owner_id="user-1",
+        workspace_id="workspace-1", actor_id="user-1",
+    )
 
     assert updated["data_id"] == record["data_id"]
     assert updated["file_name"] == "renamed.txt"
@@ -128,7 +132,10 @@ def test_content_change_creates_new_version(tmp_path, monkeypatch):
     source.write_text("revision one", encoding="utf-8")
     record = _register(source)
 
-    unchanged = record_revision(record["data_id"], actor_id="user-1")
+    unchanged = record_revision(
+        record["data_id"], owner_id="user-1",
+        workspace_id="workspace-1", actor_id="user-1",
+    )
     assert unchanged["changed"] is False
     assert unchanged["version"] == 1
 
@@ -602,4 +609,56 @@ def test_non_owner_requires_explicit_acl_grant_for_each_action(tmp_path, monkeyp
             record["data_id"], actor_id="reviewer-1",
             workspace_id="workspace-1", action=action,
         ) is False
+
+def test_governance_mutations_require_scoped_write_access(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "governed.txt"
+    source.write_text("version one", encoding="utf-8")
+    record = _register(source)
+
+    updated = set_classification(
+        record["data_id"], "confidential",
+        owner_id="user-1", workspace_id="workspace-1", actor_id="user-1",
+    )
+    assert updated["classification"] == "confidential"
+    assert list_audit_events(record["data_id"])[-1]["action"] == "classification_changed"
+
+    with pytest.raises(PermissionError, match="not authorized"):
+        set_classification(
+            record["data_id"], "restricted",
+            owner_id="user-1", workspace_id="workspace-1", actor_id="intruder",
+        )
+    with pytest.raises(KeyError):
+        set_classification(
+            record["data_id"], "restricted",
+            owner_id="other-owner", workspace_id="workspace-1", actor_id="user-1",
+        )
+    assert get_record(record["data_id"])["classification"] == "confidential"
+
+
+def test_location_and_revision_mutations_reject_wrong_scope_and_actor(tmp_path, monkeypatch):
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "source.txt"
+    source.write_text("version one", encoding="utf-8")
+    record = _register(source)
+    moved = tmp_path / "moved.txt"
+    moved.write_text("version one", encoding="utf-8")
+
+    with pytest.raises(PermissionError, match="not authorized"):
+        update_location(
+            record["data_id"], moved, owner_id="user-1",
+            workspace_id="workspace-1", actor_id="intruder",
+        )
+    with pytest.raises(KeyError):
+        record_revision(
+            record["data_id"], owner_id="user-1",
+            workspace_id="wrong-workspace", actor_id="user-1",
+        )
+    with pytest.raises(PermissionError, match="not authorized"):
+        record_revision(
+            record["data_id"], owner_id="user-1",
+            workspace_id="workspace-1", actor_id="intruder",
+        )
+    assert get_record(record["data_id"])["file_path"] == str(source.resolve())
+    assert get_record(record["data_id"])["version"] == 1
 
