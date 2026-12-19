@@ -272,7 +272,7 @@ def main():
                 owner_id=args.owner_id, workspace_id=args.workspace_id
             )
             registered_paths = {
-                os.path.normcase(os.path.abspath(record["file_path"]))
+                os.path.normcase(str(Path(record["file_path"]).resolve()))
                 for record in existing
             }
         except Exception as exc:
@@ -286,7 +286,7 @@ def main():
                 "CANDIDATE", "DOCUMENT_CANDIDATE"
             }:
                 continue
-            canonical_path = os.path.normcase(os.path.abspath(path))
+            canonical_path = os.path.normcase(str(path.resolve(strict=True)))
             if canonical_path in registered_paths:
                 item["governance_status"] = "ALREADY_REGISTERED"
                 item["governance_error"] = (
