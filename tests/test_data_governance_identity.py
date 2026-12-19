@@ -467,3 +467,80 @@ def test_governance_event_idempotency_key_is_safe_under_concurrency(tmp_path, mo
     ]
     assert len(events) == 1
     assert events[0]["details"] == kwargs["details"]
+
+def test_owner_default_acl_allows_read_write_but_denies_execute_delete(tmp_path, monkeypatch):
+    from src.data_governance import authorize_data_action
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "owner-default-acl.txt"
+    source.write_text("private data", encoding="utf-8")
+    record = _register(source)
+
+    for action in ("read", "write"):
+        assert authorize_data_action(
+            record["data_id"], actor_id="user-1",
+            workspace_id="workspace-1", action=action,
+        ) is True
+
+    for action in ("execute", "delete"):
+        assert authorize_data_action(
+            record["data_id"], actor_id="user-1",
+            workspace_id="workspace-1", action=action,
+        ) is False
+
+
+def test_owner_execute_and_delete_require_explicit_acl_grants(tmp_path, monkeypatch):
+    from src.data_governance import authorize_data_action, set_permissions
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "owner-explicit-acl.txt"
+    source.write_text("private data", encoding="utf-8")
+    record = _register(source)
+
+    set_permissions(
+        record["data_id"],
+        {
+            "read": ["user-1"],
+            "write": ["user-1"],
+            "execute": ["user-1"],
+            "delete": ["user-1"],
+        },
+        actor_id="user-1",
+    )
+
+    for action in ("execute", "delete"):
+        assert authorize_data_action(
+            record["data_id"], actor_id="user-1",
+            workspace_id="workspace-1", action=action,
+        ) is True
+
+
+def test_non_owner_requires_explicit_acl_grant_for_each_action(tmp_path, monkeypatch):
+    from src.data_governance import authorize_data_action, set_permissions
+
+    monkeypatch.setenv("EVA_DATA_GOVERNANCE_DB", str(tmp_path / "governance.db"))
+    source = tmp_path / "non-owner-acl.txt"
+    source.write_text("private data", encoding="utf-8")
+    record = _register(source)
+
+    set_permissions(
+        record["data_id"],
+        {
+            "read": ["user-1", "reviewer-1"],
+            "write": ["user-1"],
+            "execute": [],
+            "delete": [],
+        },
+        actor_id="user-1",
+    )
+
+    assert authorize_data_action(
+        record["data_id"], actor_id="reviewer-1",
+        workspace_id="workspace-1", action="read",
+    ) is True
+    for action in ("write", "execute", "delete"):
+        assert authorize_data_action(
+            record["data_id"], actor_id="reviewer-1",
+            workspace_id="workspace-1", action=action,
+        ) is False
+
