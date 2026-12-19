@@ -137,6 +137,9 @@ def _initialize(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Serialize schema migration so simultaneous first-time callers cannot
+    # race while adding columns, backfilling keys, or creating unique indexes.
+    conn.execute("BEGIN IMMEDIATE")
     columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(data_item_audit)").fetchall()
     }
@@ -154,23 +157,37 @@ def _initialize(conn: sqlite3.Connection) -> None:
     if "source_path_key" not in data_columns:
         conn.execute("ALTER TABLE data_items ADD COLUMN source_path_key TEXT")
 
-    # Backfill one canonical key per owner/workspace/path. If legacy duplicates
-    # already exist, keep the earliest record as the idempotency target.
-    seen_source_paths: set[tuple[str, str, str]] = set()
-    legacy_rows = conn.execute(
-        """SELECT data_id, owner_id, workspace_id, file_path
-           FROM data_items WHERE source_path_key IS NULL
-           ORDER BY imported_at, data_id"""
-    ).fetchall()
-    for legacy in legacy_rows:
-        key = _source_path_key(legacy["file_path"])
-        scope_key = (legacy["owner_id"], legacy["workspace_id"], key)
-        if scope_key in seen_source_paths:
-            continue
-        seen_source_paths.add(scope_key)
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS data_governance_schema_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )"""
+    )
+    migration = conn.execute(
+        "SELECT value FROM data_governance_schema_meta WHERE key='source_path_key_v1'"
+    ).fetchone()
+    if migration is None:
+        # Backfill once only. If legacy duplicates already exist, keep the
+        # earliest record as the idempotency target.
+        seen_source_paths: set[tuple[str, str, str]] = set()
+        legacy_rows = conn.execute(
+            """SELECT data_id, owner_id, workspace_id, file_path
+               FROM data_items WHERE source_path_key IS NULL
+               ORDER BY imported_at, data_id"""
+        ).fetchall()
+        for legacy in legacy_rows:
+            key = _source_path_key(legacy["file_path"])
+            scope_key = (legacy["owner_id"], legacy["workspace_id"], key)
+            if scope_key in seen_source_paths:
+                continue
+            seen_source_paths.add(scope_key)
+            conn.execute(
+                "UPDATE data_items SET source_path_key=? WHERE data_id=?",
+                (key, legacy["data_id"]),
+            )
         conn.execute(
-            "UPDATE data_items SET source_path_key=? WHERE data_id=?",
-            (key, legacy["data_id"]),
+            """INSERT INTO data_governance_schema_meta(key, value)
+               VALUES ('source_path_key_v1', 'complete')"""
         )
     conn.execute(
         """CREATE UNIQUE INDEX IF NOT EXISTS idx_data_items_source_path
