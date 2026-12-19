@@ -295,3 +295,110 @@ def verify_chroma_persistent_backup(
         "chromadb_version": chroma["chromadb_version"],
         "manifest_sha256": manifest_sha256,
     }
+
+
+def restore_chroma_persistent_backup_to_staging(
+    backup_path: str | os.PathLike[str],
+    staging_directory: str | os.PathLike[str],
+    *,
+    actor_id: str,
+    approved: bool = False,
+    expected_manifest_sha256: str | None = None,
+) -> dict:
+    """Restore a verified Chroma snapshot into an isolated, new staging root.
+
+    The restored Chroma store is opened and its configured collection is read
+    from the staging copy. No live Chroma directory is opened or modified.
+    """
+    if not isinstance(actor_id, str) or not actor_id.strip():
+        raise ValueError("actor_id is required")
+    if approved is not True:
+        raise PermissionError("Explicit restore approval is required")
+
+    verification = verify_chroma_persistent_backup(
+        backup_path, expected_manifest_sha256=expected_manifest_sha256
+    )
+    source_root = Path(backup_path).expanduser().absolute()
+    target_input = Path(staging_directory).expanduser()
+    if target_input.name in {"", ".", ".."}:
+        raise ValueError("A staging directory name is required")
+    target_parent_input = target_input.parent.absolute()
+    _reject_symlink_components(target_parent_input)
+    target_parent = target_parent_input.resolve(strict=True)
+    if not target_parent.is_dir():
+        raise ValueError("Staging parent must be an existing directory")
+    target = target_parent / target_input.name
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"Staging destination already exists: {target}")
+    try:
+        common = os.path.commonpath((str(source_root), str(target)))
+    except ValueError:
+        common = None
+    if common in (str(source_root), str(target)):
+        raise ValueError("Chroma backup and staging destination must not contain one another")
+
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=target_parent))
+    reserved = False
+    try:
+        restored_store = staging / "chroma"
+        shutil.copytree(source_root, restored_store, symlinks=False)
+        staged_verification = verify_chroma_persistent_backup(
+            restored_store, expected_manifest_sha256=verification["manifest_sha256"]
+        )
+
+        import chromadb
+        client = chromadb.PersistentClient(path=str(restored_store))
+        collection = client.get_collection(name=staged_verification["collection_name"])
+        restored_count = int(collection.count())
+        expected_count = staged_verification["collection_count"]
+        if restored_count != expected_count:
+            raise RuntimeError(
+                "Staged Chroma collection count differs from the snapshot manifest"
+            )
+
+        report = {
+            "format": "eva-chroma-restore-staging",
+            "restore_version": 1,
+            "complete": True,
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "actor_id": actor_id.strip(),
+            "source_backup_id": verification["backup_id"],
+            "chroma": {
+                "collection_name": staged_verification["collection_name"],
+                "collection_count": restored_count,
+                "chromadb_version": staged_verification["chromadb_version"],
+            },
+            "artifact": {
+                "path": "chroma",
+                "file_count": staged_verification["file_count"],
+                "total_size_bytes": staged_verification["total_size_bytes"],
+                "manifest_sha256": staged_verification["manifest_sha256"],
+            },
+            "cutover_performed": False,
+            "live_chroma_modified": False,
+        }
+        (staging / "restore_report.json").write_text(
+            json.dumps(report, sort_keys=True, separators=(",", ":")) + "\\n",
+            encoding="utf-8",
+        )
+
+        # Reserve the final name atomically; never replace an existing directory.
+        os.mkdir(target, mode=0o700)
+        reserved = True
+        marker = target / ".restore_incomplete"
+        marker.write_text("Restore publication incomplete\\n", encoding="utf-8")
+        for child in staging.iterdir():
+            os.rename(child, target / child.name)
+        marker.unlink()
+        shutil.rmtree(staging, ignore_errors=True)
+        return {
+            "ok": True,
+            "restore_type": "chroma_persistent_staging",
+            "staging_path": str(target),
+            "report": report,
+        }
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        if reserved:
+            shutil.rmtree(target, ignore_errors=True)
+        raise
