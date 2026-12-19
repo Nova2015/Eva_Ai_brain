@@ -1597,3 +1597,32 @@ def test_calculix_modal_output_validator_requires_eig_storage_file(tmp_path):
         calculix_execution._validate_calculix_outputs(
             output, digest, analysis_type="modal_frequency",
         )
+
+
+def test_calculix_output_validator_includes_approved_allowable_stress_screening(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    _write_valid_outputs(output)
+    deck_text = _deck_text()
+    (output / "model.inp").write_text(deck_text, encoding="utf-8")
+    digest = hashlib.sha256(deck_text.encode()).hexdigest()
+
+    material = {
+        "material_id": "mat-approved-1",
+        "properties": {
+            "yield_strength": {"value": 250, "unit": "MPa"},
+            "allowable_stress": {"value": 20, "unit": "MPa"},
+        },
+    }
+
+    result = calculix_execution._validate_calculix_outputs(
+        output, digest, material_record=material,
+    )
+    summary = result["result_summary"]
+
+    assert summary["material_safety"]["factor_of_safety"] == pytest.approx(25.0)
+    assert summary["material_allowable_stress"]["status"] == "assessed_screening"
+    assert summary["material_allowable_stress"]["allowable_stress_mpa"] == 20.0
+    assert summary["material_allowable_stress"]["factor_of_safety_against_allowable"] == pytest.approx(2.0)
+    assert summary["material_allowable_stress"]["design_acceptance"] == "not_granted"
+    assert summary["material_allowable_stress"]["engineering_approval"] == "not_granted"
