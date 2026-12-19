@@ -103,3 +103,12 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
 This audit inspected the collector, identity store, governance package exports, RAG upload/URL-ingest/reconciliation/deletion paths, Deep Learning label-review/approval/start paths, and the governance identity tests. Search results did not provide a complete repository-wide inventory for backup/retention functions. Therefore, “not found” means not established in the inspected paths, not proof that no implementation exists anywhere in the repository.
 
 The earlier user-reported 33-pass result covers `tests/test_rag_document_deletion_governance.py`, `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`, before the concurrent source-path idempotency changes. The latest identity/concurrency tests and complete affected test set still require local execution; this is not a full repository suite.
+
+
+## Coordinated staging recovery — IMPLEMENTED; LOCAL VERIFICATION PENDING
+
+- Added `src/data_governance/coordinated_restore.py`, exported as `restore_coordinated_recovery_to_staging`.
+- The orchestration boundary requires a nonblank actor and explicit approval. It verifies the coordinated manifest (including every referenced component) before creating staging output.
+- Governance SQLite, all governed source backups, and Chroma are restored through their existing component-level staging helpers beneath one isolated recovery root. An aggregate `recovery_report.json` records component reports and explicitly confirms no live cutover, no live data modification, and no Governance re-registration.
+- The aggregate root is published only after all components succeed; existing destinations are never overwritten. Ordinary failures clean unpublished staging output; an interrupted publication is detectable through `.restore_incomplete`.
+- Regression tests: `tests/test_dlm_coordinated_restore.py`. The previously reported 69 passing tests predate this orchestration change; the new tests and full affected DLM test set still require local execution. Retention, purge, source deletion, Governance retirement, and live cutover remain disabled.
