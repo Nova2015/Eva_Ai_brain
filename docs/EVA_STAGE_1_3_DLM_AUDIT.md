@@ -83,12 +83,12 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - Regression tests cover allowed owner writes, unauthorized actors, wrong owner/workspace scope, and no-mutation guarantees after denial.
    - The API signatures changed: callers must now pass `owner_id` and `workspace_id`. All discovered direct test callers were updated; repository-wide caller verification and local tests remain pending.
 
-8. **Backup, restore, and retention — SQLITE BACKUP + MANIFEST/VERIFIER IMPLEMENTED; FULL RECOVERY OPEN**
-   - Added `docs/EVA_DLM_BACKUP_RESTORE_RETENTION_DESIGN.md` describing the storage inventory, SQLite online backup, governed source snapshots, Chroma writer quiescence, manifest/hash verification, restore-to-staging, and fail-closed behavior.
-   - `src/data_governance/backup.py` now creates an explicitly approved SQLite online-backup snapshot plus a no-overwrite JSON manifest containing backup ID, UTC timestamp, actor/approval, artifact filename, size, SHA-256, integrity result, and table/Data Item counts. `verify_governance_database_backup` checks manifest schema/completion/approval, artifact identity/size/hash, and SQLite integrity; an optional separately retained manifest SHA-256 detects manifest changes.
-   - The manifest checksum is not a digital signature. A trusted, separately retained expected digest is required to detect replacement of the manifest itself.
-   - The latest user-reported local result before these additions was 30 passed across backup + identity tests. The expanded manifest/verifier tests still require local execution. No backup has been executed against the user's live database.
-   - Important discovery: vectorless RAG chunks are held only in process memory and are not recoverable after process exit. This is not a full EVA backup. Source-file snapshots, Chroma snapshots, restore-to-staging, signed manifests, retention, source purge, and Governance retirement remain disabled.
+8. **Backup, restore, and retention — SQLITE + SINGLE-FILE SOURCE BACKUP IMPLEMENTED; LOCAL VERIFICATION PENDING**
+   - `src/data_governance/backup.py` creates an explicitly approved SQLite online-backup snapshot plus a no-overwrite JSON manifest. The verifier checks manifest schema/completion/approval, artifact identity/size/SHA-256, and SQLite integrity; a separately retained manifest digest detects manifest changes.
+   - `src/data_governance/source_backup.py` adds one-file-per-call governed source snapshots. It requires explicit approval, exact Data ID/owner/workspace scope, and explicit actor read ACL; validates current version metadata; rejects symlink/non-regular sources; checks source bytes against the governed SHA-256/size during copy; and publishes into a new private destination directory without overwriting.
+   - Source backup manifests record Data ID, owner/workspace, classification, version, actor/approval, relative artifact path, size, and SHA-256. The source-backup verifier checks manifest format, path traversal/containment, symlinks, size, and artifact hash, with optional separately retained manifest SHA-256.
+   - New tests are in `tests/test_governed_source_backup.py`; local execution is pending. No live user source file has been copied.
+   - These are separate SQLite and single-source-file artifacts, not a coordinated full snapshot. Chroma snapshots, durable vectorless memory, maintenance/quiescence, restore-to-staging, signed manifests, retention, source purge, and Governance retirement remain unimplemented/disabled.
 
 ## Recommended implementation order
 
