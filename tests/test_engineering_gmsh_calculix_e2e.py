@@ -210,7 +210,7 @@ def test_real_governed_step_to_gmsh_to_calculix_end_to_end(tmp_path, monkeypatch
     assert force_balance["force_semantics"] == (
         "RF_external_forces_reactions_plus_applied_nodal_loads"
     )
-    assert result_summary["engineering_result_validation"] == "parsed_not_certified"
+    assert result_summary["engineering_result_validation"] == "screening_not_certified"
     assert {Path(item["name"]).suffix for item in solver_result["outputs"]["artifacts"]} >= {
         ".dat", ".frd", ".sta", ".log",
     }
