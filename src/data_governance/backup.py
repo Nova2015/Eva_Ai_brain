@@ -114,7 +114,7 @@ def create_governance_database_backup(
         source_conn.close()
         source_conn = None
 
-        with temporary.open("rb") as stream:
+        with temporary.open("rb+") as stream:
             os.fsync(stream.fileno())
         artifact_sha256 = _sha256_file(temporary)
         artifact_size = temporary.stat().st_size
