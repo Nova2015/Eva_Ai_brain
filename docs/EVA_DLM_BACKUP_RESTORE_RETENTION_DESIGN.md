@@ -78,4 +78,4 @@ No automatic expiry, purge, source deletion, or Governance retirement is enabled
 
 ## 8. Current implementation status
 
-This is a design document only. No backup, restore, source deletion, Chroma mutation, or retention action has been executed or enabled.
+The first implementation slice now exists: `src/data_governance/backup.py` creates an explicitly approved SQLite online-backup snapshot, verifies it with `PRAGMA integrity_check`, calculates SHA-256, and publishes without overwriting an existing destination. Tests are in `tests/test_governance_backup.py`. This is a Governance-database-only artifact, not a complete EVA backup. Restore, source-file snapshots, Chroma snapshots, durable vectorless memory, manifest signing, and retention are still unimplemented. Local test execution is pending.
