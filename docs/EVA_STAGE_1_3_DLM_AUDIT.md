@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest user-reported targeted test result:** 27 passed before the collector-to-governance handoff changes; the new handoff tests are awaiting local execution
+**Latest user-reported targeted test result:** 33 passed for the governed deletion, collector, identity, and URL-ingest tests before the concurrent source-path idempotency changes; the new concurrency tests are awaiting local execution
 
 ## Executive summary
 
@@ -13,13 +13,13 @@ Two previously identified high-priority defects have now been fixed and regressi
 - RAG URL ingestion now supplies the required owner/workspace scope to its governance audit event.
 - Owner status no longer bypasses the ACL for execute/delete; default owner permissions remain read/write, while execute/delete require explicit ACL grants.
 
-DLM is not yet a complete end-to-end lifecycle. The collector now has an explicit, identity-scoped governance registration mode with pending training approval and regression tests added; local execution is pending. Remaining major gaps include incomplete cross-file validation/deduplication, inconsistent authorization/audit behavior in lower-level governance mutation helpers, and the lack of a demonstrated retention/backup/restore lifecycle.
+DLM is not yet a complete end-to-end lifecycle. The collector now has an explicit, identity-scoped governance registration mode with pending training approval. Database-enforced source-path idempotency has been added; targeted local verification is pending. Remaining major gaps include incomplete cross-file validation/deduplication, inconsistent authorization/audit behavior in lower-level governance mutation helpers, and the lack of a demonstrated retention/backup/restore lifecycle.
 
 ## Ten-area status
 
 | Area | Status | Evidence / gap |
 |---|---|---|
-| 1. Data collection | Partial — handoff implemented, verification pending | `eva_dataset_agent/src/collector.py` scans only `workspace/incoming`. Default scan remains non-registering; `--register-governed` explicitly requires owner/workspace/actor IDs and optionally accepts classification. Eligible candidates are registered through `register_import`, receive independent Data IDs and `pending` training approval, and produce governance audit events. Same-path records are detected within the selected owner/workspace on sequential runs. Symlink/non-regular files are rejected. New tests are in `tests/test_eva_dataset_collector.py`; local execution is pending. |
+| 1. Data collection | Partial — handoff implemented, verification pending | `eva_dataset_agent/src/collector.py` scans only `workspace/incoming`. Default scan remains non-registering; `--register-governed` explicitly requires owner/workspace/actor IDs and optionally accepts classification. Eligible candidates are registered through `register_import`, receive independent Data IDs and `pending` training approval, and produce governance audit events. Same-path registration is enforced by a SQLite unique index scoped to owner/workspace/canonical path, so concurrent collector processes converge on one Data ID. Repeated registration with unchanged bytes reuses the record; changed bytes are rejected for the governed revision workflow. Symlink/non-regular files are rejected. Concurrency and scope regression tests are in `tests/test_data_governance_identity.py`; local execution is pending. |
 | 2. Data classification | Partial | Governance supports public/internal/confidential/restricted and records classification changes. The low-level `set_classification` function does not itself check actor authorization. |
 | 3. Validation and deduplication | Partial | Collector checks basic schemas and row hashes, but deduplication is only within a single file scan. Semantic validation is shallow; no cross-file/global deduplication flow was found in the inspected collector. |
 | 4. Local storage | Partial | Governance metadata is stored in SQLite; RAG sources are retained under a local persistent document directory. A complete governed storage policy covering quotas, storage tiers, and lifecycle transitions was not found in inspected paths. |
@@ -68,9 +68,9 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - Default scan remains scan-only and does not initialize the Governance database. `--dry-run` remains read-only and is rejected when combined with `--register-governed`.
    - Explicit registration requires non-empty `--owner-id`, `--workspace-id`, and `--actor-id`; classification is restricted to `public`, `internal`, `confidential`, or `restricted` and defaults to `internal`.
    - Only candidate/document-candidate files under the incoming root are registered. Symlinks and non-regular files are rejected. The Governance `register_import` API verifies file bytes, assigns a Data ID, stores version 1, defaults training approval to `pending`, and writes `import_registered`.
-   - The collector detects an already registered exact source path within the same owner/workspace on sequential runs and directs changed content to the governed revision workflow. This is not a cross-process atomic uniqueness guarantee; concurrent collector invocations still require a future database-level idempotency constraint.
+   - The Governance identity store now persists a canonical source-path key and enforces a partial unique index on `(owner_id, workspace_id, source_path_key)`. Legacy records are backfilled deterministically; if legacy duplicates already exist, the earliest record becomes the idempotency target. Concurrent same-path registrations with identical bytes return the same Data ID; changed bytes fail and require the governed revision workflow. The collector no longer relies on a pre-read/list-then-insert check.
    - CLI example: `python eva_dataset_agent/src/collector.py --register-governed --owner-id OWNER --workspace-id WORKSPACE --actor-id ACTOR --classification internal`.
-   - Regression coverage added for scan-only DB isolation, required identity, registration metadata/audit, sequential duplicate detection, symlink rejection, and dry-run conflict. Local test execution is pending.
+   - Regression coverage includes scan-only DB isolation, required identity, registration metadata/audit, sequential duplicate detection, symlink rejection, dry-run conflict, concurrent same-path registration, changed-content rejection, and owner/workspace isolation. Local test execution of the latest changes is pending.
 
 6. **Deduplication and validation are limited**
    - Hash deduplication is local to one file scan; repeated content across files or runs is not reconciled.
@@ -86,7 +86,7 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
 
 ## Recommended implementation order
 
-1. Verify the new governed collector handoff locally; then address database-level idempotency for concurrent runs and cross-file deduplication.
+1. Verify the governed collector handoff and database-level concurrent idempotency locally; then address cross-file content deduplication.
 2. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
 3. Complete source deletion and governance retirement only after backup/restore, retention, and irreversible-delete approval policies are implemented.
 4. Design backup/restore and retention policies before enabling purge or irreversible deletion.
@@ -96,4 +96,4 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
 
 This audit inspected the collector, identity store, governance package exports, RAG upload/URL-ingest/reconciliation/deletion paths, Deep Learning label-review/approval/start paths, and the governance identity tests. Search results did not provide a complete repository-wide inventory for backup/retention functions. Therefore, “not found” means not established in the inspected paths, not proof that no implementation exists anywhere in the repository.
 
-The latest user-reported 27-pass result covers `tests/test_rag_document_deletion_governance.py`, `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`, before the new collector-to-governance handoff tests were added. The new handoff tests and the complete affected test set still require local execution; this is not a full repository suite.
+The latest user-reported 33-pass result covers `tests/test_rag_document_deletion_governance.py`, `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`, before the concurrent source-path idempotency changes. The latest identity/concurrency tests and complete affected test set still require local execution; this is not a full repository suite.
