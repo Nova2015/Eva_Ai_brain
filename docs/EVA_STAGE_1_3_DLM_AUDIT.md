@@ -64,8 +64,13 @@ DLM is not yet a complete end-to-end lifecycle. The collector now has an explici
    - Regression test `test_dry_run_does_not_create_report_directory_or_file` verifies no report directory or file is created. Normal scan report writing is also tested.
    - Verification: included in the latest 25 passing targeted tests.
 
-5. **Collector-to-governance handoff is missing**
-   - The collector identifies candidate files but does not register them, assign Data IDs, classify them through governance, or create approval records.
+5. **Collector-to-governance handoff — IMPLEMENTED; LOCAL VERIFICATION PENDING**
+   - Default scan remains scan-only and does not initialize the Governance database. `--dry-run` remains read-only and is rejected when combined with `--register-governed`.
+   - Explicit registration requires non-empty `--owner-id`, `--workspace-id`, and `--actor-id`; classification is restricted to `public`, `internal`, `confidential`, or `restricted` and defaults to `internal`.
+   - Only candidate/document-candidate files under the incoming root are registered. Symlinks and non-regular files are rejected. The Governance `register_import` API verifies file bytes, assigns a Data ID, stores version 1, defaults training approval to `pending`, and writes `import_registered`.
+   - The collector detects an already registered exact source path within the same owner/workspace on sequential runs and directs changed content to the governed revision workflow. This is not a cross-process atomic uniqueness guarantee; concurrent collector invocations still require a future database-level idempotency constraint.
+   - CLI example: `python eva_dataset_agent/src/collector.py --register-governed --owner-id OWNER --workspace-id WORKSPACE --actor-id ACTOR --classification internal`.
+   - Regression coverage added for scan-only DB isolation, required identity, registration metadata/audit, sequential duplicate detection, symlink rejection, and dry-run conflict. Local test execution is pending.
 
 6. **Deduplication and validation are limited**
    - Hash deduplication is local to one file scan; repeated content across files or runs is not reconciled.
