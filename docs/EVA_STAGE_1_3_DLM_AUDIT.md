@@ -3,7 +3,7 @@
 **Branch:** `feat/eva-dlm-audit`  
 **Base:** `main`  
 **Audit type:** Source inspection plus targeted regression tests  
-**Latest verified test result:** 23 passed (identity governance and RAG URL-ingest audit)
+**Latest verified test result:** 25 passed (collector, identity governance, and RAG URL-ingest audit)
 
 ## Executive summary
 
@@ -56,9 +56,10 @@ DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the
 
 ### Medium priority — still open
 
-4. **Collector dry-run still writes a report**
-   - `--dry-run` changes the report mode label but the command still creates the reports directory and writes `incoming_scan_report.json`.
-   - This is not a no-write dry run.
+4. **Collector dry-run — FIXED**
+   - `--dry-run` now skips report-directory creation and report-file writes; it only scans and prints results.
+   - Regression test `test_dry_run_does_not_create_report_directory_or_file` verifies no report directory or file is created. Normal scan report writing is also tested.
+   - Verification: included in the latest 25 passing targeted tests.
 
 5. **Collector-to-governance handoff is missing**
    - The collector identifies candidate files but does not register them, assign Data IDs, classify them through governance, or create approval records.
@@ -77,15 +78,14 @@ DLM is not yet a complete end-to-end lifecycle. Remaining major gaps include the
 
 ## Recommended implementation order
 
-1. Make collector dry-run genuinely read-only and add collector tests.
-2. Add a governed collector handoff: validate → classify → register Data ID → pending approval → audit.
-3. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
-4. Define deletion states and explicit approval; distinguish index-only removal from source deletion and governance-record retirement. Make partial index-delete failures visible.
-5. Design backup/restore and retention policies before implementing purge or irreversible deletion.
-6. Add cross-file deduplication and stronger semantic validation.
+1. Add a governed collector handoff: validate → classify → register Data ID → pending approval → audit.
+2. Harden direct governance mutation helpers with explicit owner/workspace authorization contracts and tests.
+3. Define deletion states and explicit approval; distinguish index-only removal from source deletion and governance-record retirement. Make partial index-delete failures visible.
+4. Design backup/restore and retention policies before implementing purge or irreversible deletion.
+5. Add cross-file deduplication and stronger semantic validation.
 
 ## Scope and limitations
 
 This audit inspected the collector, identity store, governance package exports, RAG upload/URL-ingest/reconciliation/deletion paths, Deep Learning label-review/approval/start paths, and the governance identity tests. Search results did not provide a complete repository-wide inventory for backup/retention functions. Therefore, “not found” means not established in the inspected paths, not proof that no implementation exists anywhere in the repository.
 
-The collector dry-run behavior is a source-inspection finding and has not yet been changed or tested. The 23-pass result covers only the two named test files, not the full repository suite.
+The latest 25-pass result covers only `tests/test_eva_dataset_collector.py`, `tests/test_data_governance_identity.py`, and `tests/test_rag_url_ingest_audit.py`; it is not a full repository suite.
