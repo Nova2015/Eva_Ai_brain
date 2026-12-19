@@ -78,4 +78,12 @@ No automatic expiry, purge, source deletion, or Governance retirement is enabled
 
 ## 8. Current implementation status
 
-The first implementation slice now exists: `src/data_governance/backup.py` creates an explicitly approved SQLite online-backup snapshot, verifies it with `PRAGMA integrity_check`, calculates SHA-256, and publishes without overwriting an existing destination. Tests are in `tests/test_governance_backup.py`. This is a Governance-database-only artifact, not a complete EVA backup. Restore, source-file snapshots, Chroma snapshots, durable vectorless memory, manifest signing, and retention are still unimplemented. Local test execution is pending.
+The first two implementation slices now exist in `src/data_governance/backup.py`:
+
+- `create_governance_database_backup(..., actor_id=..., approved=True)` creates an explicitly approved SQLite online-backup snapshot, verifies it with `PRAGMA integrity_check`, calculates SHA-256, and publishes the database plus a JSON manifest without overwriting either existing file.
+- The manifest records its format/version, backup ID, UTC creation time, database artifact filename/size/SHA-256/integrity result/table and Data Item counts, and the approving actor.
+- `verify_governance_database_backup(...)` validates manifest format/version/completion/approval metadata, artifact filename, size, SHA-256, and SQLite integrity. It optionally accepts an externally retained `expected_manifest_sha256` to detect manifest changes.
+- The manifest digest is an integrity pin, not a digital signature. Without keeping the expected digest separately in a trusted location, it does not prove who authored the manifest or prevent an attacker from replacing both the manifest and artifact.
+- Tests are in `tests/test_governance_backup.py`. Local test execution is pending.
+
+This remains a Governance-database-only artifact, not a complete EVA backup. Restore, source-file snapshots, Chroma snapshots, durable vectorless memory, signed manifests, and retention are still unimplemented.
