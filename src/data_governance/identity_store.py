@@ -38,6 +38,12 @@ def _data_id() -> str:
     return f"EVA-DATA-{uuid.uuid4().hex.upper()}"
 
 
+def _source_path_key(file_path: str | os.PathLike[str]) -> str:
+    """Return a platform-aware key for one canonical absolute source path."""
+    canonical = Path(file_path).expanduser().resolve(strict=False)
+    return os.path.normcase(os.path.normpath(str(canonical)))
+
+
 def sha256_file(file_path: str | os.PathLike[str]) -> str:
     """Return the SHA-256 digest of a file without loading it all into memory."""
     digest = hashlib.sha256()
@@ -85,7 +91,8 @@ def _initialize(conn: sqlite3.Connection) -> None:
             component_id TEXT,
             training_approval TEXT NOT NULL DEFAULT 'pending',
             created_by TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            source_path_key TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_data_items_workspace
@@ -129,6 +136,9 @@ def _initialize(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Serialize schema migration so simultaneous first-time callers cannot
+    # race while adding columns, backfilling keys, or creating unique indexes.
+    conn.execute("BEGIN IMMEDIATE")
     columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(data_item_audit)").fetchall()
     }
@@ -139,6 +149,52 @@ def _initialize(conn: sqlite3.Connection) -> None:
            ON data_item_audit(idempotency_key)
            WHERE idempotency_key IS NOT NULL"""
     )
+
+    data_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(data_items)").fetchall()
+    }
+    if "source_path_key" not in data_columns:
+        conn.execute("ALTER TABLE data_items ADD COLUMN source_path_key TEXT")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS data_governance_schema_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )"""
+    )
+    migration = conn.execute(
+        "SELECT value FROM data_governance_schema_meta WHERE key='source_path_key_v1'"
+    ).fetchone()
+    if migration is None:
+        # Backfill once only. If legacy duplicates already exist, keep the
+        # earliest record as the idempotency target.
+        seen_source_paths: set[tuple[str, str, str]] = set()
+        legacy_rows = conn.execute(
+            """SELECT data_id, owner_id, workspace_id, file_path
+               FROM data_items WHERE source_path_key IS NULL
+               ORDER BY imported_at, data_id"""
+        ).fetchall()
+        for legacy in legacy_rows:
+            key = _source_path_key(legacy["file_path"])
+            scope_key = (legacy["owner_id"], legacy["workspace_id"], key)
+            if scope_key in seen_source_paths:
+                continue
+            seen_source_paths.add(scope_key)
+            conn.execute(
+                "UPDATE data_items SET source_path_key=? WHERE data_id=?",
+                (key, legacy["data_id"]),
+            )
+        conn.execute(
+            """INSERT INTO data_governance_schema_meta(key, value)
+               VALUES ('source_path_key_v1', 'complete')"""
+        )
+    conn.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_data_items_source_path
+           ON data_items(owner_id, workspace_id, source_path_key)
+           WHERE source_path_key IS NOT NULL"""
+    )
+    # Release the migration write lock before the caller performs its operation.
+    conn.commit()
 
 
 def _audit(
@@ -177,8 +233,13 @@ def register_import(
     component_id: Optional[str] = None,
     content_sha256: Optional[str] = None,
     content_size_bytes: Optional[int] = None,
+    deduplicate_source_path: bool = False,
 ) -> dict[str, Any]:
-    """Register a local file after verifying any caller-supplied content metadata."""
+    """Register a local file after verifying any caller-supplied content metadata.
+
+    When deduplicate_source_path is enabled, the database enforces one record
+    per canonical path within an owner/workspace, including concurrent callers.
+    """
     path = Path(file_path).expanduser()
     if (content_sha256 is None) != (content_size_bytes is None):
         raise ValueError("content_sha256 and content_size_bytes must be provided together")
@@ -243,20 +304,40 @@ def register_import(
     now = _now()
     data_id = _data_id()
     permission_data = permissions or {"read": [owner_id], "write": [owner_id]}
+    source_key = _source_path_key(path) if deduplicate_source_path else None
 
     with _connect() as conn:
-        conn.execute(
-            """INSERT INTO data_items
-               (data_id, source, file_name, file_path, owner_id, workspace_id,
-                imported_at, sha256, size_bytes, classification,
-                permissions_json, version, project_id, component_id,
-                training_approval, created_by, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', ?, ?)""",
-            (data_id, source, path.name, str(path), owner_id, workspace_id,
-             now, digest, size, classification,
-             json.dumps(permission_data, sort_keys=True), project_id,
-             component_id, actor_id, now),
-        )
+        try:
+            conn.execute(
+                """INSERT INTO data_items
+                   (data_id, source, file_name, file_path, owner_id, workspace_id,
+                    imported_at, sha256, size_bytes, classification,
+                    permissions_json, version, project_id, component_id,
+                    training_approval, created_by, updated_at, source_path_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', ?, ?, ?)""",
+                (data_id, source, path.name, str(path), owner_id, workspace_id,
+                 now, digest, size, classification,
+                 json.dumps(permission_data, sort_keys=True), project_id,
+                 component_id, actor_id, now, source_key),
+            )
+        except sqlite3.IntegrityError as exc:
+            if source_key is None or "data_items.owner_id" not in str(exc):
+                raise
+            existing = conn.execute(
+                """SELECT * FROM data_items
+                   WHERE owner_id=? AND workspace_id=? AND source_path_key=?""",
+                (owner_id, workspace_id, source_key),
+            ).fetchone()
+            if existing is None:
+                raise
+            if existing["sha256"] != digest or existing["size_bytes"] != size:
+                raise ValueError(
+                    "This source path is already registered with different content; "
+                    "use the governed revision workflow."
+                )
+            reused = _row_dict(existing)
+            reused["registration_created"] = False
+            return reused
         conn.execute(
             """INSERT INTO data_item_versions
                (data_id, version, sha256, size_bytes, file_path, changed_by, changed_at)
@@ -268,7 +349,9 @@ def register_import(
             "workspace_id": workspace_id, "sha256": digest,
         })
         row = conn.execute("SELECT * FROM data_items WHERE data_id = ?", (data_id,)).fetchone()
-    return _row_dict(row)  # type: ignore[return-value]
+    registered = _row_dict(row)
+    registered["registration_created"] = True
+    return registered
 
 
 def list_records(
@@ -300,10 +383,43 @@ def get_record(data_id: str) -> Optional[dict[str, Any]]:
     return _row_dict(row)
 
 
+def _require_scoped_write_access(
+    conn: sqlite3.Connection,
+    data_id: str,
+    *,
+    owner_id: str,
+    workspace_id: str,
+    actor_id: str,
+) -> sqlite3.Row:
+    """Return a scoped record only when actor has its explicit write capability."""
+    for field, value in (
+        ("data_id", data_id),
+        ("owner_id", owner_id),
+        ("workspace_id", workspace_id),
+        ("actor_id", actor_id),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field} is required")
+    row = conn.execute(
+        """SELECT * FROM data_items
+           WHERE data_id=? AND owner_id=? AND workspace_id=?""",
+        (data_id, owner_id, workspace_id),
+    ).fetchone()
+    if row is None:
+        raise KeyError(f"Unknown governed Data ID: {data_id}")
+    permissions = json.loads(row["permissions_json"])
+    principals = permissions.get("write", []) if isinstance(permissions, dict) else []
+    if not isinstance(principals, list) or actor_id not in principals:
+        raise PermissionError("Actor is not authorized to modify this governed Data ID")
+    return row
+
+
 def update_location(
     data_id: str,
     new_file_path: str | os.PathLike[str],
     *,
+    owner_id: str,
+    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
     """Update a moved/renamed file's location while preserving its Data ID."""
@@ -311,9 +427,10 @@ def update_location(
     if not path.is_file():
         raise ValueError("new_file_path must point to a regular file")
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM data_items WHERE data_id = ?", (data_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown Data ID: {data_id}")
+        row = _require_scoped_write_access(
+            conn, data_id, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+        )
         old_path = row["file_path"]
         conn.execute(
             "UPDATE data_items SET file_path=?, file_name=?, updated_at=? WHERE data_id=?",
@@ -385,13 +502,16 @@ def recover_location(
 def record_revision(
     data_id: str,
     *,
+    owner_id: str,
+    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
     """Record a new content version if the registered file's bytes changed."""
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM data_items WHERE data_id=?", (data_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown Data ID: {data_id}")
+        row = _require_scoped_write_access(
+            conn, data_id, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+        )
         path = Path(row["file_path"])
         if not path.is_file():
             raise FileNotFoundError(f"Registered file is missing: {path}")
@@ -485,14 +605,17 @@ def set_classification(
     data_id: str,
     classification: str,
     *,
+    owner_id: str,
+    workspace_id: str,
     actor_id: str,
 ) -> dict[str, Any]:
     if classification not in CLASSIFICATIONS:
         raise ValueError(f"Unsupported classification: {classification}")
     with _connect() as conn:
-        row = conn.execute("SELECT classification FROM data_items WHERE data_id=?", (data_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown Data ID: {data_id}")
+        row = _require_scoped_write_access(
+            conn, data_id, owner_id=owner_id,
+            workspace_id=workspace_id, actor_id=actor_id,
+        )
         previous = row["classification"]
         conn.execute("UPDATE data_items SET classification=?, updated_at=? WHERE data_id=?",
                      (classification, _now(), data_id))
@@ -740,8 +863,8 @@ def authorize_data_action(
         ).fetchone()
     if row is None:
         return False
-    if row["owner_id"] == actor_id:
-        return True
+    # Ownership does not implicitly grant every capability. Owners receive
+    # only the default read/write ACL; execute and delete require explicit grants.
     permissions = json.loads(row["permissions_json"])
     principals = permissions.get(action, [])
     if not isinstance(principals, list):

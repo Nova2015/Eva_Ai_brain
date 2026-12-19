@@ -1,10 +1,13 @@
-﻿from pathlib import Path
+from pathlib import Path
 from collections import Counter
 import hashlib
 import json
 import csv
 import argparse
 from datetime import datetime, timezone
+import os
+import stat
+import sys
 
 AGENT_ROOT = Path(__file__).resolve().parents[1]
 INCOMING = AGENT_ROOT / "workspace" / "incoming"
@@ -186,27 +189,128 @@ def inspect_file(path):
 
     return result
 
+def _governance_api():
+    # Keep the existing direct-script entry point working from the repository root.
+    repository_root = Path(__file__).resolve().parents[2]
+    root_text = str(repository_root)
+    if root_text not in sys.path:
+        sys.path.insert(0, root_text)
+    from src.data_governance import register_import, sha256_file
+    return register_import, sha256_file
+
+
+def _safe_incoming_file(path):
+    root = INCOMING.resolve(strict=True)
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    try:
+        path.resolve(strict=True).relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="EVA Dataset Agent - incoming-only read-only collector"
+        description="EVA Dataset Agent - incoming-only collector"
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--register-governed", action="store_true",
+        help="Explicitly register eligible incoming files with Data Governance",
+    )
+    parser.add_argument("--owner-id")
+    parser.add_argument("--workspace-id")
+    parser.add_argument("--actor-id")
+    parser.add_argument(
+        "--classification", default="internal",
+        choices=("public", "internal", "confidential", "restricted"),
+    )
     args = parser.parse_args()
+
+    if args.register_governed and args.dry_run:
+        parser.error("--dry-run cannot be combined with --register-governed")
+    if args.register_governed:
+        missing = [
+            name for name, value in (
+                ("--owner-id", args.owner_id),
+                ("--workspace-id", args.workspace_id),
+                ("--actor-id", args.actor_id),
+            ) if not isinstance(value, str) or not value.strip()
+        ]
+        if missing:
+            parser.error("--register-governed requires " + ", ".join(missing))
 
     if not INCOMING.exists():
         raise SystemExit(f"Incoming folder not found: {INCOMING}")
+    if INCOMING.is_symlink() or not INCOMING.is_dir():
+        raise SystemExit(f"Incoming root must be a real directory, not a symlink: {INCOMING}")
 
     files = sorted(
         p for p in INCOMING.rglob("*")
-        if p.is_file() and p.suffix.lower() in SUPPORTED
+        if p.suffix.lower() in SUPPORTED
     )
 
-    results = [inspect_file(p) for p in files]
+    results = []
+    for path in files:
+        if not _safe_incoming_file(path):
+            results.append({
+                "file": str(path.relative_to(INCOMING)),
+                "status": "ERROR",
+                "decision": "REVIEW_REQUIRED",
+                "error": "Rejected: file is not a regular non-symlink inside incoming root",
+            })
+            continue
+        results.append(inspect_file(path))
+
+    if args.register_governed:
+        try:
+            register_import, sha256_file = _governance_api()
+        except Exception as exc:
+            raise SystemExit(
+                f"Governance initialization failed; no files registered: "
+                f"{type(exc).__name__}: {str(exc)[:300]}"
+            )
+
+        for item, path in zip(results, files):
+            if item.get("status") == "ERROR" or item.get("decision") not in {
+                "CANDIDATE", "DOCUMENT_CANDIDATE"
+            }:
+                continue
+            safe_path = path.resolve(strict=True)
+            try:
+                record = register_import(
+                    safe_path,
+                    source="eva_dataset_agent",
+                    owner_id=args.owner_id,
+                    workspace_id=args.workspace_id,
+                    actor_id=args.actor_id,
+                    classification=args.classification,
+                    content_sha256=sha256_file(safe_path),
+                    content_size_bytes=safe_path.stat().st_size,
+                    deduplicate_source_path=True,
+                )
+                item["governance_status"] = (
+                    "REGISTERED" if record["registration_created"] else "ALREADY_REGISTERED"
+                )
+                item["data_id"] = record["data_id"]
+                item["classification"] = record["classification"]
+                item["training_approval"] = record["training_approval"]
+            except Exception as exc:
+                item["governance_status"] = "ERROR"
+                item["governance_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
 
     report = {
         "agent": "EVA Dataset Agent",
         "version": "1.0.0",
-        "mode": "DRY_RUN" if args.dry_run else "SCAN_ONLY",
+        "mode": (
+            "DRY_RUN" if args.dry_run else
+            "REGISTER_GOVERNED" if args.register_governed else "SCAN_ONLY"
+        ),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "source_scope": "workspace/incoming ONLY",
         "source_root": str(INCOMING),
@@ -223,15 +327,23 @@ def main():
             "errors": sum(r.get("status") == "ERROR" for r in results),
             "records": sum(r.get("records", 0) for r in results),
             "valid_records": sum(r.get("valid_records", 0) for r in results),
+            "registered": sum(r.get("governance_status") == "REGISTERED" for r in results),
+            "already_registered": sum(
+                r.get("governance_status") == "ALREADY_REGISTERED" for r in results
+            ),
+            "governance_errors": sum(
+                r.get("governance_status") == "ERROR" for r in results
+            ),
         },
     }
 
-    REPORTS.mkdir(parents=True, exist_ok=True)
     output = REPORTS / "incoming_scan_report.json"
-    output.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+    if not args.dry_run:
+        REPORTS.mkdir(parents=True, exist_ok=True)
+        output.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2),
+            encoding="utf-8"
+        )
 
     print("\n===== EVA DATASET AGENT =====")
     print("Mode:", report["mode"])
@@ -250,8 +362,18 @@ def main():
             f'records={item.get("records", 0)}'
         )
 
-    print("\nReport:", output)
+    if args.register_governed:
+        print("Governance registered:", report["summary"]["registered"])
+        print("Already registered:", report["summary"]["already_registered"])
+        print("Governance errors:", report["summary"]["governance_errors"])
+
+    if args.dry_run:
+        print("Report: not written (--dry-run is read-only)")
+    else:
+        print("\nReport:", output)
     print("Original incoming files were not modified.")
+    if report["summary"].get("governance_errors"):
+        raise SystemExit(2)
 
 if __name__ == "__main__":
     main()

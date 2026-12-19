@@ -86,6 +86,10 @@ except Exception as e:
     import traceback
     raise RuntimeError(f"hybrid_rag_v2 internal import failed: {e}\n{traceback.format_exc()}")
 
+# Every persistent Chroma mutation must coordinate with the snapshot lock.
+# Import failure is fatal: silently running without the guard would invalidate backups.
+from chroma_maintenance import chroma_write_lock
+
 # Config
 BASE_DIR = Path(__file__).resolve().parent
 CHROMA_DIR = BASE_DIR / "data" / "chroma_db"
@@ -408,12 +412,13 @@ def index_document(
                 local_ids.append(cid)
                 local_metadatas.append(meta)
 
-            chroma_collection.add(
-                ids=local_ids,
-                documents=chunks,
-                embeddings=embeddings,
-                metadatas=local_metadatas,
-            )
+            with chroma_write_lock(CHROMA_DIR):
+                chroma_collection.add(
+                    ids=local_ids,
+                    documents=chunks,
+                    embeddings=embeddings,
+                    metadatas=local_metadatas,
+                )
 
             local_ok = True
 

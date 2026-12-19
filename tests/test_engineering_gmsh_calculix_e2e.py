@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from src.data_governance import get_record, register_import
+from src.data_governance import get_record, register_import, set_permissions
 from src.engineering import (
     calculix_execution,
     calculix_mesh_converter,
@@ -58,6 +58,18 @@ def test_real_governed_step_to_gmsh_to_calculix_end_to_end(tmp_path, monkeypatch
         owner_id="owner-e2e", workspace_id="cad-e2e", actor_id="owner-e2e",
         classification="restricted", project_id="e2e-project",
         component_id="e2e-block",
+    )
+    # Imported governed files default to read/write only. This isolated E2E
+    # fixture explicitly grants its owner execute permission for Gmsh input.
+    set_permissions(
+        source["data_id"],
+        {
+            "read": ["owner-e2e"],
+            "write": ["owner-e2e"],
+            "execute": ["owner-e2e"],
+            "delete": [],
+        },
+        actor_id="owner-e2e",
     )
 
     script = gmsh_adapter.build_gmsh_mesh_script(

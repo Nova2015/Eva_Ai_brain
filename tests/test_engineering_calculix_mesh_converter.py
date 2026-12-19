@@ -46,6 +46,7 @@ def _governed_mesh(tmp_path, monkeypatch, *, classification="confidential"):
         mesh, source="engineering_generated:gmsh_mesh:test",
         owner_id="owner-1", workspace_id="cad", actor_id="owner-1",
         classification=classification, project_id="project-7", component_id="bracket-2",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
     return mesh, record
 

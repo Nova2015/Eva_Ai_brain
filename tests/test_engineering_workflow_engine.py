@@ -511,6 +511,7 @@ def test_workflow_jobs_inherit_governed_source_classification(tmp_path, monkeypa
     record = register_import(
         source, source="workflow-test", owner_id="owner-1", workspace_id="cad",
         actor_id="owner-1", classification="restricted",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
     monkeypatch.setitem(
         workflow_engine._WORKFLOWS,

@@ -4,6 +4,23 @@ This package provides persistent identity and audit primitives. It does not
 move, upload, expose, or delete user files.
 """
 
+from .backup import (
+    create_governance_database_backup,
+    verify_governance_database_backup,
+)
+
+from .source_backup import (
+    create_governed_source_file_backup,
+    verify_governed_source_file_backup,
+)
+
+from .restore import (
+    restore_governance_database_to_staging,
+    restore_governed_source_file_to_staging,
+)
+
+from .coordinated_restore import restore_coordinated_recovery_to_staging
+
 from .identity_store import (
     authorize_data_action,
     CLASSIFICATIONS,
@@ -26,6 +43,13 @@ from .identity_store import (
 )
 
 __all__ = [
+    "create_governance_database_backup",
+    "verify_governance_database_backup",
+    "create_governed_source_file_backup",
+    "verify_governed_source_file_backup",
+    "restore_governance_database_to_staging",
+    "restore_governed_source_file_to_staging",
+    "restore_coordinated_recovery_to_staging",
     "authorize_data_action",
     "CLASSIFICATIONS",
     "sha256_file",

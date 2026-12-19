@@ -458,6 +458,10 @@ def complete_runner_job(
                 workspace_id=workspace_id,
                 actor_id=actor_id,
                 classification=governance_classification,
+                permissions={
+                    "read": [owner_id], "write": [owner_id],
+                    "execute": [owner_id], "delete": [],
+                },
                 content_sha256=digest,
                 content_size_bytes=size_bytes,
             )

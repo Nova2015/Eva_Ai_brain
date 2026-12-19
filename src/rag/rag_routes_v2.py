@@ -37,6 +37,7 @@ try:
         answer,
         chunk_text,
         delete_indexed_document,
+        delete_indexed_data_id,
         delete_orphaned_data_id,
         hybrid_search,
         index_document,
@@ -275,6 +276,13 @@ def _require_authenticated_user(user_id: Optional[str]) -> str:
     if not user_id or user_id == "anonymous":
         raise HTTPException(status_code=401, detail="Authentication required")
     return user_id
+
+
+class DocumentDeletionRequest(BaseModel):
+    data_id: str
+    action: str = "index_only"  # index_only | source_delete | governance_retire
+    approved: bool = False
+    workspace_id: Optional[str] = None
 
 
 class OrphanIndexCleanupRequest(BaseModel):
@@ -792,7 +800,11 @@ async def rag_ingest_url(req: IngestURLRequest, user_id: str = Depends(get_user_
             )
 
         record_governance_event(
-            data_record["data_id"], action="rag_url_ingested", actor_id=user_id,
+            data_record["data_id"],
+            action="rag_url_ingested",
+            owner_id=user_id,
+            workspace_id=workspace_id,
+            actor_id=user_id,
             details={"source_url": url, "chunks": result.get("chunks", 0)},
         )
         return {
@@ -1203,14 +1215,81 @@ async def rag_stats(workspace_id: Optional[str] = None, user_id: str = Depends(g
         return {"total_documents": 0, "total_chunks": 0, "error": str(e)}
 
 
+@router.post("/documents/{data_id}/delete")
+async def rag_governed_document_delete(
+    data_id: str,
+    req: DocumentDeletionRequest,
+    user_id: str = Depends(get_user_id),
+):
+    """Perform an explicitly approved index-only deletion for one governed Data ID."""
+    _require_authenticated_user(user_id)
+    if req.data_id != data_id:
+        raise HTTPException(status_code=400, detail="Path and body Data IDs must match")
+    if req.action not in {"index_only", "source_delete", "governance_retire"}:
+        raise HTTPException(status_code=400, detail="Unsupported deletion action")
+    if req.approved is not True:
+        raise HTTPException(status_code=400, detail="Explicit approval is required before deletion")
+    if req.action != "index_only":
+        raise HTTPException(
+            status_code=409,
+            detail="Source deletion and governance retirement are not enabled; only index_only is currently supported",
+        )
+
+    workspace_id = effective_workspace_id(req.workspace_id, user_id)
+    record = get_record(data_id)
+    if not record or record.get("owner_id") != user_id or record.get("workspace_id") != workspace_id:
+        raise HTTPException(status_code=404, detail="Governed data item not found")
+
+    record_governance_event(
+        data_id,
+        "rag_index_delete_requested",
+        owner_id=user_id,
+        workspace_id=workspace_id,
+        actor_id=user_id,
+        details={"action": "index_only", "approved": True},
+    )
+    try:
+        result = delete_indexed_data_id(
+            data_id, user_id=user_id, workspace_id=workspace_id
+        )
+    except Exception:
+        logger.exception("Approved RAG index deletion failed")
+        raise HTTPException(status_code=500, detail="Index deletion failed; inspect reconciliation before retrying")
+
+    record_governance_event(
+        data_id,
+        "rag_index_deleted",
+        owner_id=user_id,
+        workspace_id=workspace_id,
+        actor_id=user_id,
+        details={
+            "action": "index_only",
+            "deleted_vector_chunks": result["deleted_vector_chunks"],
+            "deleted_vectorless_chunks": result["deleted_vectorless_chunks"],
+            "source_file_deleted": False,
+            "governance_record_retired": False,
+        },
+    )
+    return {
+        "ok": True,
+        "action": "index_only",
+        "approved": True,
+        **result,
+        "workspace_id": workspace_id,
+        "source_file_deleted": False,
+        "governance_record_retired": False,
+        "audit_recorded": True,
+    }
+
+
 @router.delete("/document/{doc_id}")
 async def rag_delete_document(doc_id: str, workspace_id: Optional[str] = None, user_id: str = Depends(get_user_id)):
-    """Delete a specific document chunk by ID."""
+    """Legacy unapproved deletion is disabled; use the governed Data ID endpoint."""
     _require_authenticated_user(user_id)
-    try:
-        return delete_indexed_document(doc_id, user_id, workspace_id=effective_workspace_id(workspace_id, user_id))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    raise HTTPException(
+        status_code=410,
+        detail="Unapproved document deletion is disabled; use POST /documents/{data_id}/delete with explicit approval",
+    )
 
 
 # ── Text extraction helpers ───────────────────────────────────────────────────

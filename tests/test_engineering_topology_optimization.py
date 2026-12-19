@@ -384,6 +384,7 @@ def test_governed_topology_rejects_caller_identity_fields_in_request(tmp_path, m
         path, source="test:topology_request", owner_id="owner-1",
         workspace_id="engineering", actor_id="owner-1",
         classification="confidential",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
     identity = build_topology_optimization_identity(
         record["data_id"], owner_id="owner-1",

@@ -315,6 +315,7 @@ def test_engineering_job_cannot_downgrade_governed_source_classification(tmp_pat
     record = register_import(
         source, source="test", owner_id="owner-1", workspace_id="cad",
         actor_id="owner-1", classification="restricted",
+        permissions={"read": ["owner-1"], "write": ["owner-1"], "execute": ["owner-1"], "delete": []},
     )
     base = dict(
         job_type="fea_solve", tool_id="freecad", owner_id="owner-1",

@@ -848,6 +848,10 @@ def build_freecad_macro(
                 macro_path, source="engineering_generated:freecad_macro",
                 owner_id=owner_id, workspace_id=workspace_id, actor_id=actor_id,
                 classification="confidential",
+                permissions={
+                    "read": [owner_id], "write": [owner_id],
+                    "execute": [owner_id], "delete": [],
+                },
             )
         except Exception:
             if directory_fd is not None:
